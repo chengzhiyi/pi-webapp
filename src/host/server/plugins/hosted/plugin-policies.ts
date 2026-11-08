@@ -57,16 +57,18 @@ const GITHUB: HostedPluginPolicy = {
   },
 };
 export const PENCIL_ID = "@chengzhiyi/pi-pencil";
-/** pi-pencil. The reviewed tool set is deliberately small; accepting a proposal stays human-only. */
+/** OpenPencil (pi-pencil). The reviewed tool set is deliberately small. Agent changes apply directly as new
+ * revisions; undoing one (`revert`), saving, syncing and locking stay human-only. `accept`/`reject` remain for
+ * proposals stored by older builds. */
 const PENCIL: HostedPluginPolicy = {
-  tools: { pencil_read_me: "reference", pencil_status: "status", pencil_inspect: "inspect", pencil_render: "render", pencil_propose_changes: "propose" },
+  tools: { pencil_read_me: "reference", pencil_status: "status", pencil_inspect: "inspect", pencil_render: "render", pencil_apply_changes: "apply" },
   readonlyActions: ["reference", "status", "inspect", "render"],
-  actions: ["list", "get", "accept", "reject", "save", "open", "create", "rename", "selection", "sync", "lock"],
+  actions: ["list", "get", "accept", "reject", "revert", "save", "open", "create", "rename", "selection", "sync", "lock"],
   // A freeze flushes a person's first edits in an empty workspace, which creates their design.
   checkpointActions: ["get", "list", "sync", "create"],
   contribution: {
-    entry: { label: "Pencil", description: { zh: "UI 设计", en: "UI design" }, kind: "workspace" },
-    panels: ["workspace", "editor"], artifactTools: ["pencil_propose_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "Pencil" },
+    entry: { label: "OpenPencil", description: { zh: "UI 设计", en: "UI design" }, kind: "workspace" },
+    panels: ["workspace", "editor"], artifactTools: ["pencil_apply_changes", "pencil_propose_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "OpenPencil" },
   },
   browser: { wasm: true },
   workspace: { files: [{ extension: ".fig", binary: true, maxBytes: MAX_WORKSPACE_FILE_BYTES, createDirectory: "designs" }] },

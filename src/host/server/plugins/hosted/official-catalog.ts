@@ -5,7 +5,7 @@ import { compareVersions, satisfiesHost, stableVersion } from "./versions.ts";
 export interface OfficialPlugin {
   id: string;
   name: string;
-  icon?: "drawing" | "github";
+  icon?: "drawing" | "design" | "github";
   description: { zh: string; en: string };
   registry: string;
   recommendedVersion: string;
@@ -18,8 +18,8 @@ export const OFFICIAL_PLUGINS: readonly OfficialPlugin[] = Object.freeze([Object
   registry: "https://registry.npmjs.org", recommendedVersion: "0.1.0",
   requiredCapabilities: ["state", "workspace", "legacy", "panels", "messages"],
 }), Object.freeze({
-  id: "@chengzhiyi/pi-pencil", name: "Pencil", icon: "drawing" as const,
-  description: { zh: "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 提出修改，由你确认。按需安装。", en: "UI design on OpenPencil: edit .fig designs in your workspace; the agent proposes changes and you accept them. Optional download." },
+  id: "@chengzhiyi/pi-pencil", name: "OpenPencil", icon: "design" as const,
+  description: { zh: "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 的修改直接出现在画布上，可随时撤销。按需安装。", en: "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download." },
   registry: "https://registry.npmjs.org", recommendedVersion: "0.0.1",
   requiredCapabilities: ["state", "workspace", "panels", "browser.wasm"],
 })]);
