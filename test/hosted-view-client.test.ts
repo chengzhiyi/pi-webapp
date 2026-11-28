@@ -101,7 +101,7 @@ test("a retained editor can acknowledge a server freeze after its local close fa
     return {};
   } } as unknown as FrameAdapter;
   const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 1, mountId: "editor" }, adapter,
-    { kind: "editor", sessionId: "session", locale: "en", theme: "light" }, assert.fail, assert.fail, poller);
+    { kind: "editor", sessionId: "session", locale: "en", theme: "light" }, assert.fail, error => assert.fail(String(error)), poller);
   await client.start(); client.connecting();
   await assert.rejects(client.close(), /Checkpoint failed/);
   await acknowledged;
