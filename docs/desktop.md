@@ -37,11 +37,34 @@ The staging directory is `.desktop/runtime/`:
   including Pi. It is outside ASAR, so Node and native PTY helpers run normally.
 - `build-info.json`: app/runtime versions, platform, architecture and Node checksum.
 
-Electron's renderer has no Node integration or preload bridge. It loads the same
-loopback HTTP page as a browser, with sandboxing, context isolation, normal CSP,
-and the existing bearer-token authentication. External HTTP(S) links require a
-native confirmation and open in the default browser. Other OS protocols, webviews,
-page-created windows, permission requests and downloads are not enabled.
+Electron's renderer has no Node integration. It loads the same loopback HTTP
+page as a browser, with sandboxing, context isolation, normal CSP, and the
+existing bearer-token authentication. Its preload exposes narrow desktop controls,
+with sender checks in the main process. Previewed pages run in a
+separate, in-memory session without that bridge. They can load HTTP(S) resources
+and WebSockets, but the Pi backend port is reserved across hostnames and URL
+aliases. The preview uses Chromium's normal network and certificate checks;
+popups, downloads and permission requests are blocked. The Pi workbench's
+external HTTP(S) links still go to the default browser.
+
+On macOS and Windows, select a local workspace file or folder and use **Open**
+in the top-right toolbar. Its arrow lists available apps from the system's file
+associations and includes Finder or File Explorer. Choosing an app changes the
+button without launching it or changing the operating system's default; Pi
+remembers the choice by file extension, with a separate preference for folders.
+Some types and folders only offer the file manager. For files that action
+selects the file; for folders it opens the directory. Right-click and the
+workspace's sidebar menu remain available. A browser opened by the local Pi
+launcher (or **Window → Open in Browser**) has the same actions, without
+installing the desktop app. A manually copied status URL, an SSH-forwarded
+session, or a headless or Linux host does not grant access to system apps.
+
+After `npm run desktop:prepare`, run `npm run desktop:smoke:web-preview` on a
+machine with a GUI to exercise the preview in a real Electron window using a
+temporary profile and a local development server. The omnibox smoke verifies
+query routing and result navigation with a fixture. Set `PI_WEB_PREVIEW_SMOKE_PUBLIC=1`
+to check a live public page, or `PI_WEB_PREVIEW_SMOKE_GOOGLE=1` to check live
+access to Google (which depends on your system network and Google's response).
 
 ## Create an installer
 
@@ -118,9 +141,9 @@ aggregate metadata must agree with the selected macOS arm64 receipt and its asse
   to 2 GiB / 15 minutes, and verify the exact byte count and SHA-256. Only fixed
   official GitHub URLs and release-asset redirects are accepted. Progress uses
   the OS window indicator; **取消桌面更新下载** aborts and cleans partial files.
-- An ad-hoc/unsigned current app or target, or a manifest without an update ZIP,
-  only downloads a checked DMG and reveals it in Finder for **manual installation**.
-  Checksums do not prove publisher identity; Gatekeeper is not bypassed.
+- Without a matching Developer ID update ZIP, this menu downloads a checked DMG
+  and reveals it in Finder for **manual installation**. Checksums alone do not
+  prove publisher identity. See the separate opt-in test updater below.
 - A publisher-signed current app and target ZIP still require a separate
   **安装并重启** confirmation before Squirrel.Mac sees an update. The native
   updater verifies the installed signing identity; a token-bound private loopback
@@ -134,12 +157,31 @@ aggregate metadata must agree with the selected macOS arm64 receipt and its asse
   A staged native update is guarded on normal exit too, because Squirrel may
   apply it then. Failed checks leave the original app and background work intact.
 
-Automatic installation is limited to publisher-signed macOS arm64 applications;
+The Squirrel updater is limited to publisher-signed macOS arm64 applications;
 Intel macOS, Windows/Linux, and source runs open official Releases instead.
-Actual signed replacement still needs signed old/new applications and separate
-release QA; unit tests and ad-hoc smoke do not certify it. Existing desktop builds
-without this updater need one manual upgrade. Public signing/notarization remains
-separately authorized; the wrapper does not discover certificates automatically.
+Actual Developer ID replacement needs signed old/new applications and separate
+release QA; ad-hoc tests do not certify it. Public signing and notarization
+remain separate from project signing.
+
+#### Auto-update on quit (macOS Apple Silicon test builds)
+
+Install a test build with the project's update public key manually once. Open
+`pi.app` from a writable `/Applications` or `~/Applications`, then enable
+**pi → Auto-Update Desktop on Quit (Test Builds)** (off by default).
+It downloads only project-authenticated test releases, verifies the Ed25519
+signature on the release manifest and the DMG's size and SHA-256, then stages
+and checks the app without running it. The regular Check for Desktop Updates
+menu is still available for manual installation.
+
+When the menu shows **Desktop Test Update Ready**, finish work and quit normally.
+The updater never stops a service itself. If you leave a bundled service
+running, an installation is deferred; a known external npm service can keep
+running. After the shell and its bundled processes are gone, a helper swaps the
+bundles on the same volume without admin privileges. It keeps the old app and
+does not touch `~/.pi` or relaunch the desktop. Filesystem or verification
+failures leave the installed app alone. Test builds are not Apple-notarized:
+quarantine remains active and macOS may ask you to explicitly allow the new app.
+See [test release setup and Finder recovery](desktop-testing.md#opt-in-desktop-updates-by-the-project).
 ### Business-package updates (independent of the desktop shell)
 
 Capable desktop shells set `PI_WEBAPP_DESKTOP_PACKAGE_UPDATES=1`. In these shells,
@@ -215,7 +257,7 @@ keeps its existing name; this rename is for the native desktop application.
 
 Download builds from **[GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases)**,
 not the npm package, source ZIP or an expired Actions artifact. The current
-[build 17 release](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.52-b17) offers macOS arm64/Intel, Windows x64, and Linux x64 test installers. Build 12 fixes quit responsiveness, loading-window shutdown alerts and backend-stop recovery. It also supports persistent stable/preview business-package updates from Settings; older build 10 shells need this one-time installer upgrade.
+[build 18 release](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.58-b18) offers macOS arm64/Intel, Windows x64, and Linux x64 test installers. Build 12 fixes quit responsiveness, loading-window shutdown alerts and backend-stop recovery. It also supports persistent stable/preview business-package updates from Settings; older build 10 shells need this one-time installer upgrade.
 Use each release's actual asset list and acceptance notes, not matrix configuration
 alone, to determine support.
 

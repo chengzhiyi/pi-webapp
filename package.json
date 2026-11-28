@@ -1,6 +1,6 @@
 {
   "name": "pi-webapp",
-  "version": "0.1.52",
+  "version": "0.1.58",
   "type": "module",
   "piWebappDesktopProtocol": 1,
   "piWebappDataVersion": 1,
@@ -44,6 +44,7 @@
     "assets/readme",
     "bin",
     "desktop/managed-release.mjs",
+    "desktop/local-file-grant.mjs",
     "desktop/stop-outcome.mjs",
     "desktop/launcher-handoff.mjs",
     "desktop/release-version.mjs",
@@ -78,6 +79,7 @@
     "desktop:prepare": "npm run build && node scripts/prepare-desktop.mjs",
     "desktop:start": "electron desktop",
     "desktop:smoke": "node scripts/smoke-desktop.mjs",
+    "desktop:smoke:web-preview": "node scripts/smoke-desktop-web-preview.mjs",
     "desktop:smoke:handoff": "node scripts/smoke-desktop-handoff.mjs",
     "desktop:smoke:legacy": "node scripts/smoke-desktop-legacy.mjs",
     "desktop:package": "node scripts/package-desktop.mjs",

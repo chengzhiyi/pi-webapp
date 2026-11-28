@@ -68,12 +68,47 @@ test("destroyed/dirty realm cannot fabricate a freeze ack or a clean close throu
   }) as typeof fetch;
   const poller = new HostedViewPoller(250, async () => ({ replies: [{ reply: { viewToken: "token", commands: [{ id: 1, type: "freeze" as const, generation: 1 }] } }] }));
   let failed!: () => void; const rejected = new Promise<void>(resolve => { failed = resolve; });
-  const adapter = { call: async () => { throw new Error("Realm gone; local draft uncertain"); } } as unknown as FrameAdapter;
+  const adapter = { frame: { isConnected: false }, call: async () => { throw new Error("Realm gone; local draft uncertain"); } } as unknown as FrameAdapter;
   const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 1, mountId: "tool" }, adapter, { kind: "tool", sessionId: "session", locale: "en", theme: "light" }, assert.fail, failed, poller);
   await client.start(); client.connecting(); client.listen(); await rejected;
   await assert.rejects(client.close(), /local draft uncertain/);
   assert.deepEqual(writes.map(x => x.operation), ["register", "ack"]);
   assert.equal(writes[1].ok, false);
+});
+
+test("a retained editor can acknowledge a server freeze after its local close fails", { timeout: 2_000 }, async t => {
+  const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation); else Reflect.deleteProperty(globalThis, "location");
+  });
+  const writes: string[] = [];
+  let acknowledge!: () => void;
+  const acknowledged = new Promise<void>(resolve => { acknowledge = resolve; });
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string);
+    writes.push(input.operation);
+    if (input.operation === "ack" && input.ok === true) acknowledge();
+    return Response.json({ viewToken: "retained-editor", commands: [] });
+  }) as typeof fetch;
+  const poller = new HostedViewPoller(5, async views => ({ replies: views.map(view => ({ reply: {
+    viewToken: "retained-editor", commands: view.after < 1 ? [{ id: 1, type: "freeze" as const, generation: 1 }] : [],
+  } })) }));
+  let freezes = 0;
+  const adapter = { frame: { isConnected: true }, call: async () => {
+    if (++freezes === 1) throw new Error("Checkpoint failed");
+    return {};
+  } } as unknown as FrameAdapter;
+  const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 1, mountId: "editor" }, adapter,
+    { kind: "editor", sessionId: "session", locale: "en", theme: "light" }, assert.fail, error => assert.fail(String(error)), poller);
+  await client.start(); client.connecting();
+  await assert.rejects(client.close(), /Checkpoint failed/);
+  await acknowledged;
+  assert.deepEqual(writes, ["register", "ack"]);
+  await client.close();
+  assert.equal(freezes, 2);
+  assert.deepEqual(writes, ["register", "ack", "close"]);
 });
 
 test("controller close retires its control capability without requiring an editor frame flush", async t => {

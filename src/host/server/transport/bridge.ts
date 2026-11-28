@@ -27,7 +27,10 @@ import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers } from "../plugins/hosted/routes.ts";
 
 import { readAssetManifest } from "./web-assets.ts";
+import { EventSubscribers } from "./event-subscribers.ts";
 import { desktopProtocolVersion } from "../../../../desktop/managed-release.mjs";
+import { matchesLocalFileGrant } from "../../../../desktop/local-file-grant.mjs";
+import { localFileActionHeader, localFileActionRoute, type FileActionPlatform } from "../../../contracts/local-file-actions.ts";
 import { HOSTED_FRAME_CSP } from "../plugins/hosted/frame-csp.ts";
 
 export interface BridgeHost {
@@ -65,6 +68,7 @@ export interface BridgeHost {
   newSessionInWorkspace(id: string): Promise<void>;
   removeWorkspace(id: string): Promise<void>;
   selectSession(workspaceId: string, id: string, path: string): Promise<void>;
+  subagentHistory?(workspaceId: string, id: string): Promise<SessionView["messages"] | null>;
   renameSession?(workspaceId: string, id: string, path: string, name: string): Promise<void>;
   deleteSession?(workspaceId: string, id: string, path: string): Promise<void>;
 }
@@ -146,23 +150,24 @@ async function listen(server: Server, requestedPort: number, listenHost: string)
   return address.port;
 }
 
-export async function startBridge(host: BridgeHost, webRoot: string, telemetry = new NodeTelemetry(), options: { pluginSettingsFile?: string } = {}): Promise<Bridge> {
+export async function startBridge(host: BridgeHost, webRoot: string, telemetry = new NodeTelemetry(), options: { pluginSettingsFile?: string; localFileGrant?: { platform: FileActionPlatform; key: Buffer } } = {}): Promise<Bridge> {
   telemetry.setState({ piVersion: VERSION });
   const fixedToken = process.env.PI_WEBAPP_RESTART_TOKEN;
   const tokenText = fixedToken && /^[A-Za-z0-9_-]{32}$/.test(fixedToken) ? fixedToken : randomBytes(24).toString("base64url");
   const token = Buffer.from(tokenText);
   const pickerKind = directoryPickerKind();
-  const streams = new Set<ServerResponse>();
+  const streams = new EventSubscribers();
   const preferences = new PluginPreferences(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json"));
   try { await preferences.load(); } catch (error) { await telemetry.close(); throw error; }
   const pluginRegistry = new ServerPluginRegistry(builtinServerPlugins(), preferences);
   const externalCatalog = async () => await host.plugins?.() ?? { plugins: [], errors: [] };
   const pluginState = () => ({ type: "plugin_state" as const, disabled: pluginRegistry.plugins.filter(plugin => !preferences.enabled(plugin.metadata.id)).map(plugin => plugin.metadata.id) });
-  const publishPluginState = () => { for (const stream of streams) stream.write(`${JSON.stringify(pluginState())}\n`); };
+  const publishPluginState = () => streams.publish(pluginState());
   const attachments = new Map<string, UploadedAttachment>();
   const logins = new ProviderLoginController((cause, context) => telemetry.capture(cause, context));
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
   const listenHost = process.env.PI_WEBAPP_LISTEN_HOST === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1";
+  const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;
   let origin = "";
   let restarting = false;
   let preparingUpdate = false;
@@ -246,6 +251,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         json(res, 401, { error: "访问令牌无效" });
         return;
       }
+      const localFileAllowed = () => !!nativeGrant
+        && originMatches && req.headers.host === new URL(origin).host && req.socket.remoteAddress === "127.0.0.1"
+        && matchesLocalFileGrant(nativeGrant.key, tokenText, req.headers[localFileActionHeader.toLowerCase()]);
+      if (req.method === "GET" && path === localFileActionRoute) {
+        if (nativeGrant && localFileAllowed()) json(res, 200, { platform: nativeGrant.platform });
+        else json(res, 403, { error: "系统文件操作仅限已授权的本机桌面" });
+        return;
+      }
       if (req.method === "GET" && path === "/api/hosted-plugins") {
         try { json(res, 200, await hostedApi(host.hosted, path, undefined)); }
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
@@ -307,6 +320,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         } catch (error) {
           fail(error, 400, error instanceof Error ? error.message : "上传失败");
         }
+        return;
+      }
+      if (req.method === "GET" && path === "/api/subagent-history") {
+        const params = new URL(req.url ?? path, origin).searchParams;
+        const workspaceId = params.get("workspaceId");
+        const id = params.get("id");
+        if (!workspaceId || !id || workspaceId.length > 256 || id.length > 256) { json(res, 400, { error: "子任务无效" }); return; }
+        try {
+          const messages = await host.subagentHistory?.(workspaceId, id);
+          if (!messages) json(res, 404, { error: "子任务记录不可用" });
+          else json(res, 200, messages);
+        } catch (cause) { fail(cause, 503, "无法读取子任务记录"); }
         return;
       }
       if (req.method === "GET" && path === "/api/session") {
@@ -375,9 +400,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         });
-        streams.add(res);
-        res.write(`${JSON.stringify({ type: "snapshot", session: initial })}\n`);
-        res.on("close", () => streams.delete(res));
+        streams.add(res, { type: "snapshot", session: initial });
         return;
       }
       if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
@@ -430,7 +453,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             return;
           }
           if (pluginRegistry.mutating && path !== "/api/abort") { json(res, 409, { error: "插件配置正在保存，请稍后重试" }); return; }
-          if (await pluginRegistry.dispatch({ path, body: body as { sessionId: string } & Record<string, unknown>, res, snapshot: () => host.snapshot(), busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], json: (status, value) => json(res, status, value) })) return;
+          const localFileRequest = path === localFileActionRoute && req.headers.origin === origin && localFileAllowed()
+            ? { workspaces: () => host.workspaces(), trusted: () => !restarting && !res.destroyed } : undefined;
+          if (await pluginRegistry.dispatch({ path, body: body as { sessionId: string } & Record<string, unknown>, res, snapshot: () => host.snapshot(), busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], localFileRequest, json: (status, value) => json(res, status, value) })) return;
           if (path === "/api/plugin-interaction") {
             if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("pluginId" in body) || typeof body.pluginId !== "string" || body.pluginId.length > 200 || !("requestId" in body) || typeof body.requestId !== "string" || body.requestId.length > 200 || !host.resolvePluginInteraction || !("value" in body)) {
@@ -738,14 +763,12 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (event.type === "error" && !event.errorCode) event = { ...event, errorCode: "unexpected_error", errorId: telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }) };
       if (event.type === "error") event = { ...event, errorReported: event.errorReported ?? telemetry.enabled };
       if (event.type === "snapshot") for (const [id, attachment] of attachments) if (attachment.sessionId !== event.session.sessionId) attachments.delete(id);
-      const line = `${JSON.stringify(event)}\n`;
-      for (const stream of streams) stream.write(line);
+      streams.publish(event);
     },
     async close(options) {
       logins.close();
       await pluginRegistry.close();
-      for (const stream of streams) stream.end(`${JSON.stringify({ type: "shutdown", reconnect: options?.reconnect ?? restarting })}\n`);
-      streams.clear();
+      streams.close(options?.reconnect ?? restarting);
       let force: ReturnType<typeof setTimeout> | undefined;
       try {
         await new Promise<void>((resolve, reject) => {

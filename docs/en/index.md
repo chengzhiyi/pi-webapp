@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: New in 0.1.55
-  text: OpenPencil plugin, UI design with Pi
-  link: /changelog#v0-1-55
+  label: pi 0.1.58
+  text: Subagent history and CLI service commands
+  link: /changelog#v0-1-58
 
 hero:
   name: pi-webapp

@@ -6,15 +6,15 @@ import { zh, en } from "../../../web/src/ui/shared/sidebar/locales.ts";
 import { Button } from "../../../web/src/ui/shared/primitives/Button.tsx";
 import { Tooltip } from "../../../web/src/ui/shared/primitives/Tooltip.tsx";
 import { useErrorToast } from "../../../web/src/ui/primitives/Toast.tsx";
-import { IconPanelLeftOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
+import { IconChevronRightOutlineMedium, IconPanelLeftOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
 import css from "../../../web/src/ui/shared/sidebar/SidebarRight.module.css";
 import expandCss from "../../../web/src/ui/shared/sidebar/ExpandButton.module.css";
 import { PluginBoundary, PluginSlot, type LoadedPlugin, type PluginHostProps } from "./plugin-runtime.tsx";
-import { localize } from "../../../web/src/ui/locale/preference.ts";
 import { randomUUID } from "./random-uuid.ts";
-import type { TabContextReport, TabResource, WorkbenchPanelProps } from "../../contracts/workbench.ts";
+import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchPanelProps } from "../../contracts/workbench.ts";
 import filesCss from "../../../web/src/ui/workbench/WorkspacePanel.module.css";
 import { hostedFrames } from "./hosted/frame-adapter.ts";
+import { desktopWebPreview, loadDesktopWorkbenchPlugin, WEB_PREVIEW_ID } from "../../plugins/builtin/client.ts";
 
 interface SessionDock {
   controller: DockController; resources: Map<string, TabResource>; owners: Map<string, string>;
@@ -84,8 +84,17 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-dockkit-content="${opened}"]`)?.focus());
     return opened;
   }, [controller, owners]);
+  const resourceFor = useCallback((tabId: string): WorkbenchPanelProps["resource"] => (create, dispose, activate) => {
+    let existing = resources.get(tabId);
+    if (!existing) {
+      const value = create();
+      existing = { value, dispose: () => dispose?.(value), activate: active => activate?.(value, active) };
+      resources.set(tabId, existing);
+    }
+    return existing.value as ReturnType<typeof create>;
+  }, [resources]);
   const contexts = owned.contexts;
-  return { controller, snapshot, panelId, resources, owners, contexts, contextVersion, reporterFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
+  return { controller, snapshot, panelId, owners, contexts, contextVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
 export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd }: {
@@ -94,17 +103,26 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
 }) {
   const { controller, snapshot, openContent: open } = panel;
   const { state } = snapshot;
+  const [desktopPlugin, setDesktopPlugin] = useState<LoadedPlugin>();
+  const previewAvailable = Boolean(desktopWebPreview());
+  useEffect(() => {
+    if (!previewAvailable) return;
+    let current = true;
+    void loadDesktopWorkbenchPlugin().then(plugin => { if (current) setDesktopPlugin(plugin); })
+      .catch(() => { if (current) setDesktopPlugin(undefined); });
+    return () => { current = false; };
+  }, [previewAvailable]);
   const [closeError, setCloseError] = useState("");
   useErrorToast("plugin-panel-close", closeError);
+  const panelRoot = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
   const intents = useMemo(() => new Proxy(controller, { get(target, key) {
     if (key === "closeTab") return (id: TabId) => {
       if (closing.current) return;
       closing.current = true;
       const sessionId = props.session?.sessionId ?? "";
-      void hostedFrames.flush(sessionId).then(async () => {
-        const content = document.querySelector(`[data-dockkit-content="${CSS.escape(id)}"]`);
-        if (content) await hostedFrames.retireWithin(sessionId, content);
+      const content = () => panelRoot.current?.querySelector(`[data-dockkit-content="${CSS.escape(id)}"]`);
+      void hostedFrames.retireWithin(sessionId, content, () => {
         setCloseError(""); target.closeTab(id);
       })
         .catch(error => setCloseError(error instanceof Error ? error.message : String(error)))
@@ -117,10 +135,20 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
   const dictionary: Record<string, string> = props.locale === "zh" ? zh : en;
   const t = (key: string) => dictionary[key] ?? key;
   const text = (value: string | { zh: string; en: string }) => typeof value === "string" ? value : value[props.locale];
-  const panels = plugins.flatMap(plugin => (plugin.definition.workbench?.panels ?? []).map(contribution => ({ plugin, contribution })));
+  const workbenchPlugins = plugins.filter(plugin => plugin.id !== WEB_PREVIEW_ID);
+  if (previewAvailable && desktopPlugin) workbenchPlugins.push(desktopPlugin);
+  const launchers = workbenchPlugins.flatMap(plugin => {
+    const entry = plugin.definition.workbench?.entry;
+    return entry ? [{ plugin, entry }] : [];
+  });
+  const groups = (["workspace", "design", "other"] as const).map(category => ({
+    category,
+    items: launchers.filter(({ entry }) => (isWorkbenchEntryCategory(entry.category) ? entry.category : "other") === category),
+  })).filter(group => group.items.length);
+  const panels = workbenchPlugins.flatMap(plugin => (plugin.definition.workbench?.panels ?? []).map(contribution => ({ plugin, contribution })));
   const collapse = () => { onExitFocus(); controller.setExpanded(false); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[data-sidebar-right-expand]")?.focus()); };
   const panelWidth = narrow ? "100vw" : width;
-  return <div className={css.panel} style={{ width: panelWidth, "--dsh-sidebar-width": typeof panelWidth === "number" ? `${panelWidth}px` : panelWidth } as CSSProperties}
+  return <div ref={panelRoot} className={css.panel} style={{ width: panelWidth, "--dsh-sidebar-width": typeof panelWidth === "number" ? `${panelWidth}px` : panelWidth } as CSSProperties}
     data-sidebar-right-session={props.session?.sessionId} data-sidebar-right-panel={fullscreen ? "fullscreen" : focus ? "focus" : "push"} data-sidebar-right-open={panel.shown || undefined} aria-hidden={!panel.shown || undefined}>
     <div className={css.panelBody}><DockLayout state={state} canSplit={snapshot.canSplit && dockPaneIds(state).length < 2} dropZones="horizontal" minPaneFraction={0.2}
       intents={intents} labels={dockLabels(t)} active keepMounted={() => true}
@@ -128,20 +156,28 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
         const paneId = findTabPane(state, tab.id).id;
         const visible = state.expanded && getPane(state, paneId).activeTabId === tab.id;
         if (tab.kind === "guide") return <div className={filesCss.guide}>
-          <div className={filesCss.guideGrid} role="group" aria-label={localize("工作区工具", "Workspace tools")}>
-            {plugins.map(plugin => {
-              const entry = plugin.definition.workbench?.entry;
-              if (!entry) return null;
-              const Icon = entry.icon;
-              return <button key={plugin.id} type="button" className={filesCss.guideEntry} disabled={!props.session || !cwd} aria-label={text(entry.label)} onClick={() => open(entry.kind, entry.multiple ? randomUUID() : "workspace", text(entry.panelTitle ?? entry.label), paneId, plugin.id)}>
-                <span className={filesCss.guideIcon} aria-hidden="true"><Icon size={24} /></span>
-                <span className={filesCss.guideCopy}>
-                  <span className={filesCss.guideLabel}>{text(entry.label)}</span>
-                  <span className={filesCss.guideDescription}>{text(entry.description)}</span>
-                </span>
-              </button>;
+          <div className={filesCss.guideGroups} role="group" aria-label={t("guide.tools")}>
+            {groups.map(({ category, items }) => {
+              const headingId = `${tab.id}-guide-${category}`;
+              return <div key={category} role="group" aria-labelledby={headingId}>
+                <h2 id={headingId} className={filesCss.guideHeading}>{t(`guide.group.${category}`)}</h2>
+                <div className={filesCss.guideGrid} data-category={category}>
+                  {items.map(({ plugin, entry }) => {
+                    const { icon: Icon, artwork: Artwork } = entry;
+                    return <button key={plugin.id} type="button" className={filesCss.guideEntry} disabled={!props.session || (!cwd && plugin.id !== WEB_PREVIEW_ID)} aria-label={text(entry.label)} onClick={() => open(entry.kind, entry.multiple ? randomUUID() : "workspace", text(entry.panelTitle ?? entry.label), paneId, plugin.id)}>
+                      <span className={filesCss.guideIcon} aria-hidden="true"><Icon size={16} /></span>
+                      <span className={filesCss.guideCopy}>
+                        <span className={filesCss.guideLabel}>{text(entry.label)}</span>
+                        <span className={filesCss.guideDescription}>{text(entry.description)}</span>
+                      </span>
+                      <span className={filesCss.guideCue} aria-hidden="true"><IconChevronRightOutlineMedium size={14} /></span>
+                      {Artwork && <span className={filesCss.guideArtwork} aria-hidden="true"><Artwork /></span>}
+                    </button>;
+                  })}
+                </div>
+              </div>;
             })}
-            {!plugins.some(plugin => plugin.definition.workbench?.entry) && <p className={filesCss.state}>{localize("没有已启用的工作区插件，可在设置中启用。", "No workspace plugins enabled. Enable one in Settings.")}</p>}
+            {!groups.length && <p className={filesCss.state}>{t("guide.empty")}</p>}
           </div>
         </div>;
         const registered = panels.find(item => item.contribution.kind === tab.kind);
@@ -149,16 +185,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
           const { plugin, contribution } = registered;
           panel.owners.set(tab.id, plugin.id);
           const Component = contribution.component;
-          const resource: WorkbenchPanelProps["resource"] = (create, dispose, activate) => {
-            let existing = panel.resources.get(tab.id);
-            if (!existing) {
-              const value = create();
-              existing = { value, dispose: () => dispose?.(value), activate: active => activate?.(value, active) };
-              panel.resources.set(tab.id, existing);
-            }
-            return existing.value as ReturnType<typeof create>;
-          };
-          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={resource} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
+          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
         }
         return <PluginSlot plugins={plugins} slot="rightbar.panel" props={{ ...props, panelId: tab.contentId }} />;
       }}

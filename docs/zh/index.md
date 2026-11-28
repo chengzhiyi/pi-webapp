@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp 使用指南
 
 release:
-  label: 0.1.55 新功能
-  text: OpenPencil 插件，让 Pi 做 UI 设计
-  link: /zh/changelog#v0-1-55
+  label: pi 0.1.58
+  text: 子代理任务历史与命令行服务管理
+  link: /zh/changelog#v0-1-58
 
 hero:
   name: pi-webapp

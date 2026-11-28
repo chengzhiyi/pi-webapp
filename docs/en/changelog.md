@@ -6,12 +6,43 @@ pi-webapp ships two ways. The npm package (the web launcher, and the service ins
 
 ## Unreleased {#unreleased}
 
+- On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It keeps the previous build for rollback and requires an installer with the project's update key.
+- In a compatible desktop build, links in conversations open in **Web Preview** by default. Use the preview toolbar to open the page in your system browser instead. See [Preview a website](./desktop#web-preview).
+
+## pi 0.1.58 · 2026-11-28 {#v0-1-58}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer; see [Desktop build 18](#build-18) for the separate test installer.
+
+### Highlights
+
+- **Subagent tasks under their parent chat.** Expand the parent in the session list or search by task name to see the saved task's status, result, and trajectory. The task history is read-only, and you can jump back to the parent chat. See [View subagent tasks](./sessions#view-subagent-tasks).
+- **Check for updates and manage the service from the CLI.** Use `pi-webapp update --check` to check for a stable update without installing it. Use `logs`, `doctor`, and `restart` to inspect logs, diagnose startup issues, or restart a supported background service. See the [CLI reference](./reference/cli).
+
 ### Improvements and fixes
 
+- If closing a plugin tab fails to save, the tab stays open and can still respond to later save requests from plugin updates or uninstall.
+- The workbench **Start** tab uses compact cards grouped by tool type. Cards reflow when you resize or split the pane, and **Web Preview** appears only where the desktop preview is available.
+- From a browser opened by the local Pi launcher, use the file **Open** menu to open workspace files in system apps or reveal them in the file manager on macOS and Windows.
+- Open conversation navigation from the sidebar toggle without leaving the fullscreen workspace.
+
+### For plugin developers
+
+- Launcher entries can set `category` to `workspace` or `design`. Existing entries without a category appear under **Other tools**.
+
+## Desktop build 18 · pi 0.1.58 · 2026-11-28 {#build-18}
+
+### Highlights
+
+- **Web Preview** opens sites and local development servers and searches Google right in the desktop workbench. See [Web Preview](./desktop#web-preview).
+- **Open workspace items with system apps.** On macOS and Windows, use the **Open** menu to choose a compatible app or reveal the item in Finder or File Explorer.
+
+### Improvements and fixes
+
+- In the Git panel, adding pi-webapp as a co-author is now optional and off by default. The diff toolbar stays visible in short panes.
 - Start `pi-webapp` with `--port` to use a fixed listening port, and opt in to `--host 0.0.0.0` for local Docker port mappings. See [Fixed ports and Docker](./reference/cli#fixed-ports-and-docker).
 - **Open design files in OpenPencil.** **File → Open…** (⌘/Ctrl+O), or dropping a file onto the editor, opens a Figma (`.fig`), FigJam (`.jam`), Pencil (`.pen`) or draw.io (`.drawio`) file from your computer as a new design, up to 32 MB. Before, OpenPencil answered that this pi-webapp version couldn't open files yet. See [Open a file from your computer](./design#open-files).
 - The **Plugins** page is quieter. Unsaved drafts left by closed plugin views are a single line below the list, not a banner above it, when they block nothing. The warning that does block updates and uninstalls is unchanged.
-- When the desktop app can't connect to an existing service, it now says whether the service timed out or couldn't be reached, shows which one it is (version, how it was started, process ID, working directory), and offers its exact stop command to copy. This arrives with the next desktop build. See [Desktop app](./desktop#cannot-connect).
+- When the desktop app can't connect to an existing service, it now says whether the service timed out or couldn't be reached, shows which one it is (version, how it was started, process ID, working directory), and offers its exact stop command to copy. See [Desktop app](./desktop#cannot-connect).
 
 ### For plugin developers
 
