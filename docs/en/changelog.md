@@ -4,13 +4,26 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
-## Unreleased
+## Unreleased {#unreleased}
+
+- On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It keeps the previous build for rollback and requires an installer with the project's update key.
+- In a compatible desktop build, links in conversations open in **Web Preview** by default. Use the preview toolbar to open the page in your system browser instead. See [Preview a website](./desktop#web-preview).
+
+## pi 0.1.58 · 2026-11-28 {#v0-1-58}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer; see [Desktop build 18](#build-18) for the separate test installer.
+
+### Highlights
+
+- **Subagent tasks under their parent chat.** Expand the parent in the session list or search by task name to see the saved task's status, result, and trajectory. The task history is read-only, and you can jump back to the parent chat. See [View subagent tasks](./sessions#view-subagent-tasks).
+- **Check for updates and manage the service from the CLI.** Use `pi-webapp update --check` to check for a stable update without installing it. Use `logs`, `doctor`, and `restart` to inspect logs, diagnose startup issues, or restart a supported background service. See the [CLI reference](./reference/cli).
+
+### Improvements and fixes
 
 - If closing a plugin tab fails to save, the tab stays open and can still respond to later save requests from plugin updates or uninstall.
 - The workbench **Start** tab uses compact cards grouped by tool type. Cards reflow when you resize or split the pane, and **Web Preview** appears only where the desktop preview is available.
 - From a browser opened by the local Pi launcher, use the file **Open** menu to open workspace files in system apps or reveal them in the file manager on macOS and Windows.
 - Open conversation navigation from the sidebar toggle without leaving the fullscreen workspace.
-- On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It leaves a rollback copy and doesn't bypass macOS security. The option requires a test installer with the project's update key.
 
 ### For plugin developers
 
