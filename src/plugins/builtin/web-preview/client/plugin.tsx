@@ -2,12 +2,9 @@ import { defineWebPlugin } from "@chengzhiyi/pi-web-protocol";
 import { IconGlobeOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
 import type { WorkbenchPluginDefinition } from "../../../../contracts/workbench.ts";
 import { desktopWebPreview } from "./desktop-api.ts";
-import { PreviewModel } from "./preview-model.ts";
+import { webPreviewModel } from "./preview-model.ts";
 import { WebPreview } from "./WebPreview.tsx";
-import { WEB_PREVIEW_ID } from "./metadata.ts";
-
-const label = { zh: "网页预览", en: "Web Preview" };
-const kind = "web-preview";
+import { WEB_PREVIEW_ID, WEB_PREVIEW_KIND as kind, WEB_PREVIEW_LABEL as label } from "./metadata.ts";
 
 export default defineWebPlugin<WorkbenchPluginDefinition>({
   id: WEB_PREVIEW_ID, apiVersion: 1, activate() {},
@@ -17,7 +14,7 @@ export default defineWebPlugin<WorkbenchPluginDefinition>({
     panels: [{ kind, component: p => {
       const api = desktopWebPreview();
       if (!api) return null;
-      const model = p.resource(() => new PreviewModel(api), model => model.dispose());
+      const model = webPreviewModel(api, p.resource);
       return <WebPreview model={model} visible={p.visible} locale={p.locale} />;
     } }],
   },

@@ -83,7 +83,9 @@ Arch Linux 用户可以使用 [`packaging/arch`](https://github.com/chengzhiyi/p
 
 ### 预览网页 {#web-preview}
 
-在工作台打开 **网页预览**。可以输入 `example.com`、`localhost:5173` 或 `192.168.1.20:8080` 等网址，也可以输入关键词后按回车，在同一面板查看 Google 搜索结果。要搜索看起来像网址的内容，可以加 `? ` 前缀，例如 `? site:github.com pi-webapp`。关键词只在提交时发送给 Google。
+点击对话中的 HTTP(S) 链接，默认在右侧 **网页预览** 中打开，并复用当前会话的预览标签页。需要使用系统默认浏览器时，按住 `⌘`（macOS）或 `Ctrl`（Windows/Linux）点击链接。
+
+也可以从工作台手动打开 **网页预览**。可以输入 `example.com`、`localhost:5173` 或 `192.168.1.20:8080` 等网址，也可以输入关键词后按回车，在同一面板查看 Google 搜索结果。要搜索看起来像网址的内容，可以加 `? ` 前缀，例如 `? site:github.com pi-webapp`。关键词只在提交时发送给 Google。
 
 普通域名默认用 HTTPS；IP、本地域名和明确指定端口的地址默认用 HTTP。只有一个词的局域网主机名，请写上 `http://` 或 `https://`。
 

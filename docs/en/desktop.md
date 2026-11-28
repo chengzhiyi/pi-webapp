@@ -83,7 +83,9 @@ After the first start, confirm the version: on macOS choose **pi → 关于 pi**
 
 ### Preview a website {#web-preview}
 
-Open **Web Preview** in the workbench. Enter an address such as `example.com`, `localhost:5173`, or `192.168.1.20:8080`, or type keywords and press Enter to search Google in the same panel. To search for something that looks like a URL, start with `? `, for example `? site:github.com pi-webapp`. Keywords are sent to Google only when you submit them.
+Click an HTTP(S) link in the conversation to open it in **Web Preview** on the right, reusing the conversation's preview tab. To use your system browser instead, hold `Command` (macOS) or `Ctrl` (Windows/Linux) while clicking.
+
+You can also open **Web Preview** from the workbench. Enter an address such as `example.com`, `localhost:5173`, or `192.168.1.20:8080`, or type keywords and press Enter to search Google in the same panel. To search for something that looks like a URL, start with `? `, for example `? site:github.com pi-webapp`. Keywords are sent to Google only when you submit them.
 
 Bare domains default to HTTPS; IPs, local domains and addresses with an explicit port default to HTTP. For a single-word network hostname, include `http://` or `https://`.
 
