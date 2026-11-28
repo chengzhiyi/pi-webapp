@@ -1,8 +1,13 @@
 import { randomUUID } from "../../../../host/client/random-uuid.ts";
+import type { WorkbenchPanelProps } from "../../../../contracts/workbench.ts";
 import type { Action, Bounds, State, WebPreviewDesktop } from "./desktop-api.ts";
 
 type Snapshot = { state: State; draft: string | null; submitted: string; pending: boolean; ipcFailed: boolean };
 const idle: State = { status: "idle", url: "", canGoBack: false, canGoForward: false };
+
+export function webPreviewModel(api: WebPreviewDesktop, resource: WorkbenchPanelProps["resource"]) {
+  return resource(() => new PreviewModel(api), model => model.dispose());
+}
 
 /** Owned by the workbench tab, not by a particular mount of the panel. */
 export class PreviewModel {

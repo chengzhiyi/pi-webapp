@@ -84,8 +84,17 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-dockkit-content="${opened}"]`)?.focus());
     return opened;
   }, [controller, owners]);
+  const resourceFor = useCallback((tabId: string): WorkbenchPanelProps["resource"] => (create, dispose, activate) => {
+    let existing = resources.get(tabId);
+    if (!existing) {
+      const value = create();
+      existing = { value, dispose: () => dispose?.(value), activate: active => activate?.(value, active) };
+      resources.set(tabId, existing);
+    }
+    return existing.value as ReturnType<typeof create>;
+  }, [resources]);
   const contexts = owned.contexts;
-  return { controller, snapshot, panelId, resources, owners, contexts, contextVersion, reporterFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
+  return { controller, snapshot, panelId, owners, contexts, contextVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
 export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd }: {
@@ -176,16 +185,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
           const { plugin, contribution } = registered;
           panel.owners.set(tab.id, plugin.id);
           const Component = contribution.component;
-          const resource: WorkbenchPanelProps["resource"] = (create, dispose, activate) => {
-            let existing = panel.resources.get(tab.id);
-            if (!existing) {
-              const value = create();
-              existing = { value, dispose: () => dispose?.(value), activate: active => activate?.(value, active) };
-              panel.resources.set(tab.id, existing);
-            }
-            return existing.value as ReturnType<typeof create>;
-          };
-          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={resource} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
+          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
         }
         return <PluginSlot plugins={plugins} slot="rightbar.panel" props={{ ...props, panelId: tab.contentId }} />;
       }}
