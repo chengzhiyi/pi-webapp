@@ -765,7 +765,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await shared.workspaceSessions?.session?.modelRuntime.refresh({ allowNetwork: false });
             },
             commands() {
-              return shared.selected === "tui" ? (shared.pi?.getCommands() ?? []).filter((command) => command.name !== "web" && command.name !== "web-dev-reload").map((command) => ({ name: command.name, description: command.description })) : [];
+              const commands = shared.selected === "tui"
+                ? shared.pi?.getCommands() ?? []
+                : (shared.workspaceSessions?.session?.extensionRunner.getRegisteredCommands() ?? [])
+                  .map(({ invocationName, description }) => ({ name: invocationName, description }));
+              return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload")
+                .map(({ name, description }) => ({ name, description }));
             },
             async compact(sessionId) {
               activeSession(sessionId);
