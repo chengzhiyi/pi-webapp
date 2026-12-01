@@ -830,6 +830,9 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
   }, [transcript.error]);
   const sendWithEcho: ComposerSend = async (text, attachments, files, delivery, context) => {
     if (!session) return;
+    // Slash submissions may be consumed by an extension without creating a user
+    // message. Wait for the real transcript, and leave command arguments untouched.
+    if (text.trimStart().startsWith("/")) { await onSend(text, attachments, delivery); return; }
     // The tab reference rides after the user's text; the transcript hides it again.
     const wire = withWorkspaceContext(text, context);
     // Queued prompts stay out of the transcript until Pi actually consumes them.

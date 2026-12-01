@@ -83,8 +83,11 @@ test("slash menu follows the active workspace and invokes its installed extensio
     expect(await get("/api/commands")).toEqual([{ name: "workspace-greet", description }]);
 
     await editor.fill("/workspace-greet");
-    await expect(option(`workspace-greet ${description}`)).toBeVisible();
-    await option(`workspace-greet ${description}`).click();
+    const workspaceCommand = option(`workspace-greet ${description}`);
+    await expect(workspaceCommand).toBeVisible();
+    await expect(workspaceCommand.locator('[aria-hidden="true"] svg')).toBeVisible();
+    await expect(workspaceCommand.getByText(description)).toHaveAttribute("title", description);
+    await workspaceCommand.click();
     await expect(editor).toHaveText("/workspace-greet");
     await editor.press("End");
     await page.keyboard.insertText("from menu");
@@ -92,6 +95,8 @@ test("slash menu follows the active workspace and invokes its installed extensio
     const calls = async () => (await readFile(marker, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
     await expect.poll(calls).toEqual([{ sessionId: sdkId, args: "from menu" }]);
     await expect(editor).toHaveText("");
+    await expect(page.locator("[data-agent-activity]")).toHaveCount(0);
+    await expect(page.getByText("/workspace-greet from menu", { exact: true })).toHaveCount(0);
 
     await editor.fill("/workspace-greet typed directly");
     await editor.press("Enter");
