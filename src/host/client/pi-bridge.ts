@@ -54,7 +54,8 @@ export function usePiBridge() {
   const [error, setError] = useState("");
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatus>("loading");
-  const [commands, setCommands] = useState<CommandOption[]>([]);
+  const [commandCatalog, setCommandCatalog] = useState<{ sessionId: string; items: CommandOption[] } | null>(null);
+  const sessionId = session?.sessionId;
   const [workspaces, setWorkspaces] = useState<WorkspaceListView>({ items: [], activeId: null, sessions: [] });
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
@@ -200,9 +201,17 @@ export function usePiBridge() {
     void get<ModelOption[]>("/api/models").then((items) => { if (active) { setModels(items); setModelsStatus("ready"); } }).catch((cause) => {
       if (active) { setModelsStatus("error"); setError(cause instanceof Error ? cause.message : t("无法获取模型列表", "Could not load the model list")); }
     });
-    void get<CommandOption[]>("/api/commands").then((items) => { if (active) setCommands(items); }).catch(() => { if (active) setCommands([]); });
     return () => { active = false; };
-  }, [connection, session?.sessionId]);
+  }, [connection, sessionId]);
+
+  useEffect(() => {
+    if (connection !== "connected" || !sessionId) return;
+    const controller = new AbortController();
+    void get<CommandOption[]>("/api/commands", controller.signal).then((items) => {
+      if (!controller.signal.aborted) setCommandCatalog({ sessionId, items });
+    }).catch(() => { if (!controller.signal.aborted) setCommandCatalog(null); });
+    return () => controller.abort();
+  }, [connection, sessionId]);
 
   useEffect(() => {
     if (connection !== "connected") return;
@@ -218,7 +227,7 @@ export function usePiBridge() {
     error,
     models,
     modelsStatus,
-    commands,
+    commands: connection === "connected" && commandCatalog?.sessionId === sessionId ? commandCatalog?.items ?? [] : [],
     workspaces,
     directoryPickerKind,
     async resolvePluginInteraction(pluginId: string, requestId: string, value: unknown): Promise<void> {
