@@ -52,6 +52,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  box-sizing: border-box;
   width: 100%;
   min-height: 34px;
   padding: 6px 8px;
@@ -100,9 +101,16 @@
   height: 14px;
 }
 
+.commandTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 60%;
+}
+
 .itemName {
-  flex: none;
-  max-width: 40%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -111,8 +119,8 @@
 /* The command name beside a localized title, in the description's ink so
    the row reads title first. */
 .itemAlias {
-  flex: none;
-  max-width: 20%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -126,6 +134,7 @@
 .itemDescription {
   flex: 1;
   min-width: 0;
+  margin-left: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -1268,6 +1268,13 @@ export const IconInfoOutlineMedium = (props: IconProps) => (
   <IconInfoOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 )
 
+/** Puzzle piece, for Pi extension commands without a custom icon. */
+export const IconExtensionOutlineRegular = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M3 3.5h3.25V2.75a1.75 1.75 0 0 1 3.5 0v.75H13v3.25h.75a1.5 1.5 0 0 1 0 3H13V13H9.75v-.75a1.75 1.75 0 0 0-3.5 0V13H3V9.75h.75a1.5 1.5 0 0 0 0-3H3V3.5Z" stroke="currentColor" strokeWidth={ICON_REGULAR_STROKE} strokeLinejoin="round" />
+  </svg>
+);
+
 const IconPluginPinwheelOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" strokeWidth={strokeWidth}>
     <path d="M7.84457 5.06199C11.6605 4.93876 14.7962 6.14848 14.8484 7.76397C14.8875 8.97461 13.1838 10.0696 10.7215 10.5942" stroke="currentColor" />

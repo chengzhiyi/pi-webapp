@@ -23,3 +23,18 @@ test("hides the floating composer's workspace tab reference and keeps it for dis
   assert.deepEqual(displayUserMessage(`Note\n\n${typed}`), { text: `Note\n\n${typed}`, attachments: [] });
   assert.deepEqual(displayUserMessage(`${sent}\n\nmore`).text, `${sent}\n\nmore`);
 });
+
+test("shows a skill invocation and arguments instead of the stored instructions", () => {
+  const token = "/skill:find-skills";
+  const expanded = '<skill name="find-skills" location="/tmp/find-skills/SKILL.md">\nReferences are relative to /tmp/find-skills.\n\nInternal instructions\n</skill>';
+  const args = "Find a tool\nfor editing audio";
+  const context = { title: "File", kind: "file", contentId: "file-1" };
+  const file = `/tmp/pi-web/attachments/${"b".repeat(64)}/report.md`;
+  assert.deepEqual(displayUserMessage(expanded), { text: token, attachments: [], skill: { token, args: "" } });
+  assert.deepEqual(displayUserMessage(`${withWorkspaceContext(`${expanded}\n\n${args}`, context)}\n\n附件 "report.md"：${file}`), {
+    text: `${token} ${args}`, attachments: [{ name: "report.md", image: false }], context, skill: { token, args },
+  });
+  for (const text of [`Example:\n${expanded}`, expanded.replace("</skill>", ""), '<skill name="example" location="file">\nOrdinary markup\n</skill>']) {
+    assert.deepEqual(displayUserMessage(text), { text, attachments: [] });
+  }
+});
