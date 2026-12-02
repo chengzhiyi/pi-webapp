@@ -1,7 +1,8 @@
 import { Fragment, useLayoutEffect, useRef } from "react";
 import type { ComposerCommand } from "../../../../src/host/client/composer-commands.ts";
-import { IconCompactOutlineRegular, IconDataOutlineRegular, IconNewChatOutlineRegular, IconPaperclipOutlineRegular, IconPluginPinwheelOutlineRegular } from "../shared/primitives/icons/index.tsx";
+import { IconCompactOutlineRegular, IconDataOutlineRegular, IconNewChatOutlineRegular, IconPaperclipOutlineRegular } from "../shared/primitives/icons/index.tsx";
 import { useAnchoredMaxHeight } from "../primitives/useAnchoredMaxHeight.ts";
+import { commandBadgeView } from "./CommandBadge.tsx";
 import { MenuSurface } from "../shared/primitives/MenuSurface.tsx";
 import css from "./MenuView.module.css";
 import { localize as t } from "../locale/preference.ts";
@@ -30,7 +31,7 @@ export function PiCommandMenu({ commands, active, onHover, onPick, grouped = tru
   return <MenuSurface ref={menu} className={css.menu} data-trigger-menu="" style={{ maxHeight }}>
     <div className={css.viewport} role="listbox" aria-label={t("指令", "Commands")} aria-activedescendant={commands[active] ? `pi-command-${active}` : undefined}>
       {commands.map((command, index) => {
-        const Icon = command.icon ?? IconPluginPinwheelOutlineRegular;
+        const Icon = commandBadgeView(`/${command.name}`, command.label, command.icon).icon;
         return <Fragment key={`${command.pluginId ?? "pi"}:${command.name}`}>
           {grouped && (index === 0 || command.section !== commands[index - 1]?.section) && <div className={css.sectionTitle} role="presentation">{command.section === "add" ? t("添加", "Add") : t("指令", "Commands")}</div>}
           <button

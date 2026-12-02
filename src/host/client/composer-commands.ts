@@ -10,6 +10,7 @@ export interface ComposerCommand extends CommandOption {
   action?: string;
   menuOnly?: boolean;
   input?: WebCommandInput;
+  fromCatalog?: boolean;
 }
 export function commandText(text: WebLocalizedText | undefined, locale: 'zh' | 'en'): string | undefined {
   return typeof text === 'string' ? text : text?.[locale];
@@ -18,7 +19,7 @@ export function commandText(text: WebLocalizedText | undefined, locale: 'zh' | '
 /** Browser contributions supply the presentation for their matching Pi command. */
 export function buildComposerCommands(builtins: readonly ComposerCommand[], catalog: readonly CommandOption[], plugins: readonly { id: string; definition: WebPluginDefinition }[], locale: 'zh' | 'en'): ComposerCommand[] {
   const unique = new Map<string, ComposerCommand>();
-  for (const command of [...builtins, ...catalog.map(command => ({ ...command, section: 'commands' as const }))]) if (!unique.has(command.name)) unique.set(command.name, { ...command, section: command.section ?? 'commands' });
+  for (const command of [...builtins, ...catalog.map(command => ({ ...command, section: 'commands' as const, fromCatalog: true }))]) if (!unique.has(command.name)) unique.set(command.name, { ...command, section: command.section ?? 'commands' });
   for (const plugin of plugins) {
     for (const command of plugin.definition.commands ?? []) {
       unique.set(command.id, { name: command.id, label: commandText(command.presentation?.label, locale) ?? command.title,

@@ -118,13 +118,16 @@ export function projectEntry(entry: SessionEntry): ViewMessage | null {
   return null;
 }
 
-export function sessionTitle(name: string | undefined, messages: ViewMessage[]): string {
+export function sessionTitleFromPrompt(name: string | undefined, prompt: string | undefined): string {
   const explicit = name?.trim();
   if (explicit) return explicit;
-  const firstUser = messages.find((message) => message.role === "user");
-  const text = displayUserMessage(firstUser?.blocks.find((block) => block.kind === "text")?.text ?? "").text.replace(/\s+/g, " ").trim();
   // Untitled chats stay empty here; the browser shows a localized placeholder.
-  return text.slice(0, 50);
+  return displayUserMessage(prompt ?? "").text.replace(/\s+/g, " ").trim().slice(0, 50);
+}
+
+export function sessionTitle(name: string | undefined, messages: ViewMessage[]): string {
+  const firstUser = messages.find((message) => message.role === "user");
+  return sessionTitleFromPrompt(name, firstUser?.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n"));
 }
 
 export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = []): SessionView {
