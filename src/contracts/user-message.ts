@@ -38,8 +38,14 @@ function parseContext(line: string): WorkspaceTabContext | null {
   } catch { return null; }
 }
 
-/** Separate pi-web's agent-facing attachment paths and tab reference from the user's message. */
-export function displayUserMessage(text: string): { text: string; attachments: Array<{ name: string; image: boolean }>; context?: WorkspaceTabContext } {
+/** Pi persists explicit skill invocations as a leading envelope plus the user's arguments. */
+function expandedSkill(text: string): { token: string; args: string } | undefined {
+  const match = /^<skill name="([^"\s<>]+)" location="[^"\r\n]+">\r?\nReferences are relative to [^\r\n]+\.\r?\n\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/u.exec(text);
+  if (match) return { token: `/skill:${match[1]}`, args: match[2]?.trim() ?? "" };
+}
+
+/** Separate agent-facing metadata from the user's message without changing the stored prompt. */
+export function displayUserMessage(text: string): { text: string; attachments: Array<{ name: string; image: boolean }>; context?: WorkspaceTabContext; skill?: ReturnType<typeof expandedSkill> } {
   const attachments: Array<{ name: string; image: boolean }> = [];
   let visible = text;
   while (true) {
@@ -52,9 +58,12 @@ export function displayUserMessage(text: string): { text: string; attachments: A
     visible = visible.slice(0, match.index);
   }
   const marker = visible.lastIndexOf(CONTEXT_MARKER);
-  if (marker !== -1 && (marker === 0 || visible.slice(marker - 2, marker) === "\n\n") && !visible.slice(marker).includes("\n")) {
-    const context = parseContext(visible.slice(marker + CONTEXT_MARKER.length));
-    if (context) return { text: visible.slice(0, Math.max(0, marker - 2)), attachments, context };
-  }
-  return { text: visible, attachments };
+  const context = marker !== -1 && (marker === 0 || visible.slice(marker - 2, marker) === "\n\n") && !visible.slice(marker).includes("\n")
+    ? parseContext(visible.slice(marker + CONTEXT_MARKER.length)) : null;
+  if (context) visible = visible.slice(0, Math.max(0, marker - 2));
+  const skill = expandedSkill(visible);
+  return {
+    text: skill ? [skill.token, skill.args].filter(Boolean).join(" ") : visible, attachments,
+    ...(context ? { context } : {}), ...(skill ? { skill } : {}),
+  };
 }

@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
-import { contentBlocks, projectSession, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
+import { contentBlocks, projectSession, sessionTitleFromPrompt, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
 import { sessionsForWorkspace } from "../sessions/sessions-for-workspace.ts";
@@ -207,7 +207,7 @@ async function workspaceList(): Promise<WorkspaceListView> {
       else shared.bridge?.reportError?.(cause, { stage: "workspace_sessions" });
       return [];
     });
-    const rows: WorkspaceSessionView[] = saved.map((session) => ({ id: session.id, workspaceId: workspace.id, path: session.path, name: session.name || session.firstMessage?.slice(0, 50) || "", modified: session.modified.toISOString(), idle: true }));
+    const rows: WorkspaceSessionView[] = saved.map((session) => ({ id: session.id, workspaceId: workspace.id, path: session.path, name: sessionTitleFromPrompt(session.name, session.firstMessage), modified: session.modified.toISOString(), idle: true }));
     for (const session of retained.filter(session => session.cwd === workspace.path)) {
       // Empty chats appear only while open, so "New session" never leaves blank rows behind.
       if (session.blank && session.sessionId !== active.sessionId) continue;
@@ -765,10 +765,13 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await shared.workspaceSessions?.session?.modelRuntime.refresh({ allowNetwork: false });
             },
             commands() {
-              const commands = shared.selected === "tui"
-                ? shared.pi?.getCommands() ?? []
-                : (shared.workspaceSessions?.session?.extensionRunner.getRegisteredCommands() ?? [])
-                  .map(({ invocationName, description }) => ({ name: invocationName, description }));
+              const workspace = shared.workspaceSessions?.session;
+              const commands = shared.selected === "tui" ? shared.pi?.getCommands() ?? [] : [
+                ...(workspace?.extensionRunner.getRegisteredCommands() ?? [])
+                  .map(({ invocationName, description }) => ({ name: invocationName, description })),
+                ...(workspace?.settingsManager.getEnableSkillCommands() ? workspace.resourceLoader.getSkills().skills : [])
+                  .map(({ name, description }) => ({ name: `skill:${name}`, description })),
+              ];
               return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload")
                 .map(({ name, description }) => ({ name, description }));
             },

@@ -8,6 +8,7 @@ import inputCss from "../../../web/src/ui/conversation/InputBar.module.css";
 import heroCss from "../../../web/src/ui/conversation/HeroShell.module.css";
 import chatCss from "../../../web/src/ui/chat/ChatView.module.css";
 import messageCss from "../../../web/src/ui/chat/MessageItem.module.css";
+import { CommandBadge, commandBadgeView } from "../../../web/src/ui/conversation/CommandBadge.tsx";
 import type { AttachmentReceipt, ConnectionState, ModelsStatus, SessionView, ViewMessage, ViewBlock } from "./pi-bridge.ts";
 import type { CommandOption, ModelOption } from "./pi-bridge.ts";
 import { PiMarkdown } from "./PiMarkdown.tsx";
@@ -134,7 +135,10 @@ function PiMessage({ message, results, loadImage, running = false, onInspect, cw
             {images.map(({ index }, ordinal) => <PiHistoryImage key={index} name={imageNames[ordinal]?.name ?? imageFiles?.[ordinal]?.name ?? t("图片", "Image")} messageId={message.id} index={index} file={imageFiles?.[ordinal]} tile={images.length > 1 || displayed.attachments.length > images.length} loadImage={loadImage} />)}
             {displayed.attachments.filter((attachment) => !attachment.image).map((attachment, index) => <span key={`${attachment.name}-${index}`} className={messageCss.fileCard} title={attachment.name}><FileTypeIcon path={attachment.name} className={messageCss.fileIcon} /><span className={messageCss.fileContent}><span className={messageCss.fileName}>{attachment.name}</span><span className={messageCss.fileMeta}>{fileExtension(attachment.name).toUpperCase()} {t("文件", "file")}</span></span></span>)}
           </div>}
-          {displayed.text && <div className={messageCss.bubble}>{displayed.text}</div>}
+          {displayed.text && <div className={messageCss.bubble}>{displayed.skill ? <>
+            <CommandBadge view={commandBadgeView(displayed.skill.token)} />
+            {displayed.skill.args && <div className={messageCss.skillArguments}>{displayed.skill.args}</div>}
+          </> : displayed.text}</div>}
           {displayed.context && <div className="pi-message-context" data-message-context title={t("发送时正在查看的工作区标签页", "Workspace tab in view when this was sent")}>
             <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M2 6h12" stroke="currentColor" strokeWidth="1.3" /></svg>
             <span>{t(`来自 ${displayed.context.detail ?? displayed.context.title}`, `From ${displayed.context.detail ?? displayed.context.title}`)}</span>
@@ -319,8 +323,14 @@ function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, 
   const availableCommands = useMemo(() => buildComposerCommands(builtInCommands(), commands, plugins, locale), [commands, plugins, locale]);
   const commandMatch = resolveComposerCommand(draft, availableCommands);
   const pluginCommand = commandMatch?.command.pluginId ? commandMatch.command : undefined;
-  const claimToken = commandMatch?.command.input ? `${commandMatch.token}${/\s$/.test(draft) || commandMatch.text ? " " : ""}` : null;
-  const claimHint = commandMatch?.command.input && !commandMatch.text ? commandText(commandMatch.command.input.hint, locale) ?? null : null;
+  // Keep a typed query editable while the slash menu is open. Selecting an
+  // option or typing a separator turns the recognized command into an atom.
+  const commandBadge = commandMatch && commandMenu !== "slash" && draft.startsWith(commandMatch.token)
+    && (commandMatch.command.fromCatalog || commandMatch.command.pluginId)
+    ? commandBadgeView(commandMatch.token, commandMatch.command.label, commandMatch.command.icon) : null;
+  const claimHint = commandBadge && !commandMatch?.text
+    ? commandText(commandMatch?.command.input?.hint, locale) ?? (commandBadge.token.startsWith("/skill:") ? t("　输入参数（可选）", "  Add optional arguments") : null)
+    : null;
   const canSend = canAttach && !session?.interactions?.length && !(running && draft.trimStart().startsWith("/"))
     && (modelsStatus === "ready" && modelSelected || !running && (localCommand || !!pluginCommand))
     && (draft.trim().length > 0 || attachments.length > 0) && attachments.every((item) => item.status === "ready")
@@ -595,13 +605,13 @@ function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, 
   const railView = attachments.length > 0 && <div className="pi-attachment-rail" role="group" aria-label={t("待发送附件", "Pending attachments")}>
           {attachments.map((item) => <PiAttachmentItem key={item.key} file={item.file} status={item.status} error={item.error} onRemove={() => removeAttachment(item)} onRetry={() => { setAttachmentError(""); setAttachments((current) => current.map((entry) => entry.key === item.key ? { ...entry, status: "uploading", error: undefined } : entry)); uploadAttachment(item.key, item.file); }} />)}
         </div>;
-  const editorView = <PiComposerEditor ref={textarea} value={draft} claimToken={claimToken} hint={claimHint}
+  const editorView = <PiComposerEditor ref={textarea} value={draft} commandBadge={commandBadge} hint={claimHint}
           editable={ready && !working && !suspended} placeholder={ready && !noModels && modelsStatus === "ready" && modelSelected && isFloating ? (chipContext ? t(`询问 Pi 关于「${chipLabel}」…`, `Ask Pi about ${chipLabel}…`) : t("询问 Pi…", "Ask Pi…")) : noModels ? t("先连接模型，再开始对话", "Connect a model to start chatting") : ready && modelsStatus === "ready" && !modelSelected ? t("先选择模型，再开始对话", "Choose a model to start chatting") : ready ? (session && plugins.map((plugin) => plugin.definition.composerPlaceholder?.(session, locale)).find(Boolean) || t("给 Pi 发送消息", "Message Pi")) : t("打开 Pi 中 /web 给出的完整地址", "Open the full address provided by /web in Pi")}
           ariaLabel={t("给当前 Pi 会话发送消息", "Send a message to the current Pi session")}
           menuOpen={commandMenu !== null} activeOption={commandMenu !== null && visibleCommands[activeCommand] ? `pi-command-${activeCommand}` : undefined}
           onChange={(next) => {
             setDraft(next);
-            if (canCommand && /^\/[^\s]*$/.test(next)) { setCommandMenu("slash"); setActiveCommand(0); }
+            if (canCommand && /^\/[^\s]*$/.test(next) && next !== commandBadge?.token) { setCommandMenu("slash"); setActiveCommand(0); }
             else if (commandMenu === "slash") setCommandMenu(null);
           }}
           onPaste={(event) => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); addFiles(files); } }}

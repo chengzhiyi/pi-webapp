@@ -40,6 +40,10 @@
   word-break: break-word;
 }
 
+.skillArguments {
+  margin-top: 4px;
+}
+
 .referenceSummary {
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--piw-content-font-size-secondary, 13px);
