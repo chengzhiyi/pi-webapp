@@ -5,7 +5,7 @@ import { compareVersions, satisfiesHost, stableVersion } from "./versions.ts";
 export interface OfficialPlugin {
   id: string;
   name: string;
-  icon?: "drawing" | "design" | "github";
+  icon?: "drawing" | "design" | "github" | "video";
   description: { zh: string; en: string };
   registry: string;
   recommendedVersion: string;
@@ -22,6 +22,11 @@ export const OFFICIAL_PLUGINS: readonly OfficialPlugin[] = Object.freeze([Object
   description: { zh: "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 的修改直接出现在画布上，可随时撤销。按需安装。", en: "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download." },
   registry: "https://registry.npmjs.org", recommendedVersion: "0.0.1",
   requiredCapabilities: ["state", "workspace", "panels", "browser.wasm"],
+}), Object.freeze({
+  id: "@chengzhiyi/pi-video", name: "Video", icon: "video" as const,
+  description: { zh: "基于 OpenFilm 的视频：agent 生成视频，你在 Studio 里手动调整，agent 接着改也不会丢掉你的修改。需要 ffmpeg；首次使用时下载 OpenFilm 和它的浏览器（约 130 MB）。", en: "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use." },
+  registry: "https://registry.npmjs.org", recommendedVersion: "0.1.0",
+  requiredCapabilities: ["panels", "jobs", "browser.frames", "tool.images"],
 })]);
 export function officialPlugin(id: string, catalog = OFFICIAL_PLUGINS): OfficialPlugin {
   const found = catalog.find(p => p.id === id);

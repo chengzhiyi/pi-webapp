@@ -1,5 +1,6 @@
 import type { HostedContribution } from "../../../../contracts/hosted-plugins.ts";
 import { HostedPluginError } from "./errors.ts";
+import type { JobsPolicy } from "./capabilities/jobs.ts";
 
 /** Reviewed, host-owned trust data for one catalog plugin. The package cannot widen it: its tools, UI actions and contribution are fixed here. */
 export interface HostedPluginPolicy {
@@ -13,7 +14,9 @@ export interface HostedPluginPolicy {
   checkpointActions: readonly string[];
   contribution: HostedContribution;
   /** Reviewed browser permissions. `wasm` adds 'wasm-unsafe-eval' to this plugin's served resources only. */
-  browser?: { wasm?: boolean };
+  browser?: { wasm?: boolean; frames?: readonly string[]; allow?: readonly FrameFeature[] };
+  /** Reviewed host-run toolchain: which commands and services this plugin may ask the host to run. */
+  jobs?: JobsPolicy;
   /** Reviewed workspace file rules. Absent = the historical `.excalidraw` text rule. */
   workspace?: { files: readonly WorkspaceFileRule[] };
   /** Reviewed per-invocation timeout (default 30 s, max 180 s). */
@@ -28,6 +31,12 @@ export interface WorkspaceFileRule {
   maxBytes: number;
   /** The single missing first-level directory the broker may create on commit. */
   createDirectory?: string;
+}
+/** Browser features a reviewed policy may delegate to a plugin's frames (and on to the services they embed). */
+export const FRAME_FEATURES = ["microphone", "clipboard-read", "clipboard-write", "fullscreen"] as const;
+export type FrameFeature = typeof FRAME_FEATURES[number];
+export function frameAllowFor(policies: ReadonlyMap<string, HostedPluginPolicy>, id: string): string[] {
+  return [...new Set(policies.get(id)?.browser?.allow ?? [])].filter(f => (FRAME_FEATURES as readonly string[]).includes(f));
 }
 export const MAX_WORKSPACE_FILE_BYTES = 64 * 1024 * 1024;
 /** Exactly the pre-rule behavior: text `.excalidraw`, 512 KiB, may create `diagrams/`. */
@@ -74,8 +83,27 @@ const PENCIL: HostedPluginPolicy = {
   workspace: { files: [{ extension: ".fig", binary: true, maxBytes: MAX_WORKSPACE_FILE_BYTES, createDirectory: "designs" }] },
   runtime: { invokeTimeoutMs: 120_000 },
 };
+export const VIDEO_ID = "@chengzhiyi/pi-video";
+/** pi-video on OpenFilm. The agent edits film.html and pages with its own file tools; these tools only run the
+ * reviewed OpenFilm commands through the host's job runner, and the frame shows the host's own Studio. The person's
+ * frame may also start the toolchain install (`setup`), list and cancel jobs; it holds no unsaved work. */
+const VIDEO: HostedPluginPolicy = {
+  tools: { video_open: "open", video_look: "look", video_render: "render", video_job: "job", video_manual: "manual" },
+  readonlyActions: ["look", "job", "manual"],
+  // `films`: the workspace's films for the panel's home; `create`: a new film the person starts by hand.
+  actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+  checkpointActions: [],
+  contribution: {
+    entry: { label: "Video", description: { zh: "视频", en: "Video" }, kind: "workspace" },
+    panels: ["workspace"], artifactTools: [], toolViews: [], panelAlias: { prefix: "video:", kind: "workspace", title: "Video" },
+  },
+  // Studio records voice-over, copies and goes full screen inside the panel.
+  browser: { frames: ["studio"], allow: ["microphone", "clipboard-write", "fullscreen"] },
+  jobs: { toolchain: "openfilm", commands: ["open", "look", "render", "manual"], services: ["studio"] },
+  runtime: { invokeTimeoutMs: 60_000 },
+};
 /** Policies are inert without a matching catalog entry, so shipping GitHub's here shows no card by itself. */
-export const DEFAULT_POLICIES: ReadonlyMap<string, HostedPluginPolicy> = new Map([[EXCALIDRAW_ID, EXCALIDRAW], [GITHUB_PLUGIN_ID, GITHUB], [PENCIL_ID, PENCIL]]);
+export const DEFAULT_POLICIES: ReadonlyMap<string, HostedPluginPolicy> = new Map([[EXCALIDRAW_ID, EXCALIDRAW], [GITHUB_PLUGIN_ID, GITHUB], [PENCIL_ID, PENCIL], [VIDEO_ID, VIDEO]]);
 
 export function policyFor(policies: ReadonlyMap<string, HostedPluginPolicy>, id: string): HostedPluginPolicy {
   const policy = policies.get(id);

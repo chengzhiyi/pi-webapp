@@ -4,6 +4,8 @@ import type { CapabilityBrokerOptions } from "./broker.ts";
 import { ExecuteApprovals } from "./execute-approvals.ts";
 import { FileSecretStore } from "./secrets.ts";
 import { workspaceSessionsHost } from "./workspace-sessions-host.ts";
+import { HostedJobRunner } from "./jobs.ts";
+import { DEFAULT_POLICIES } from "../plugin-policies.ts";
 import type { WorkspaceSessions } from "../../../sessions/workspace-sessions.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
@@ -37,7 +39,14 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): { capabiliti
   };
   return {
     approvals,
-    capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)) },
+    capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
+      // Inert unless a reviewed policy names a toolchain (pi-video's OpenFilm); installs on first use, not at startup.
+      jobs: new HostedJobRunner({ root: join(wiring.root, "toolchains"), policy: id => DEFAULT_POLICIES.get(id)?.jobs,
+        // Set by the person running the host: a registry mirror and an offline folder of tarballs (integrity still decides),
+        // and Playwright's browser download host.
+        ...(process.env.PI_WEBAPP_TOOLCHAIN_REGISTRY ? { registry: process.env.PI_WEBAPP_TOOLCHAIN_REGISTRY } : {}),
+        ...(process.env.PI_WEBAPP_TOOLCHAIN_TARBALLS ? { tarballDir: process.env.PI_WEBAPP_TOOLCHAIN_TARBALLS } : {}),
+        ...(process.env.PI_WEBAPP_BROWSER_DOWNLOAD_HOST ? { browserDownloadHost: process.env.PI_WEBAPP_BROWSER_DOWNLOAD_HOST } : {}) }) },
     scheduledScope: () => {
       const cwd = wiring.activeWorkspace();
       if (!cwd) return null;

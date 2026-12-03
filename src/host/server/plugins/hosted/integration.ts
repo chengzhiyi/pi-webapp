@@ -8,8 +8,8 @@ import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "./views.ts";
 import type { HostedBridgeHandlers } from "./routes.ts";
 import { HostedStateBroker } from "./state-broker.ts";
-import { DEFAULT_POLICIES, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "./plugin-policies.ts";
-import { hostedFrameCsp, manifestRequestsWasm } from "./frame-csp.ts";
+import { DEFAULT_POLICIES, frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "./plugin-policies.ts";
+import { hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "./frame-csp.ts";
 import { toToolResult } from "./tool-result.ts";
 import type { ExecuteApprovals } from "./capabilities/execute-approvals.ts";
 import { parseDeclarations } from "./capabilities/declarations.ts";
@@ -168,7 +168,10 @@ export class HostedPluginIntegration {
         if (!asset) return null;
         // Both the reviewed host policy and the served package must ask for WebAssembly.
         const wasm = this.trusted.get(asset.pluginId)?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
-        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm }) };
+        // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
+        const services = (this.trusted.get(asset.pluginId)?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
+        const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
+        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, frames }) };
       },
     };
   }
@@ -304,6 +307,7 @@ export class HostedPluginIntegration {
       ...(this.recovery.has(p.id) || p.error ? { error: this.recovery.get(p.id) instanceof Error ? (this.recovery.get(p.id) as Error).message : p.error?.message ?? "Recovery required", errorCode: this.recovery.has(p.id) ? "reconnect_required" : p.error?.code } : {}),
       ...(p.enabled && p.assetBase && this.documents.has(p.id) && this.trusted.has(p.id) ? {
         documentUrl: p.assetBase + this.documents.get(p.id)!.document, controllerUrl: p.assetBase + this.documents.get(p.id)!.controller, contribution: structuredClone(this.trusted.get(p.id)!.contribution),
+        ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
       } : {}),
     })), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
   }
@@ -397,6 +401,8 @@ export class HostedPluginIntegration {
     this.stopping = this.enqueue(async () => {
       for (const view of this.views.values()) view.allowImmediateReopen(true);
       await this.manager.shutdown();
+      // Host-run toolchain jobs and services (e.g. the host's own OpenFilm Studio) end with the host.
+      await this.options.capabilities?.jobs?.dispose();
       for (const view of this.views.values()) view.dispose();
     }, true).then(() => this.devWatcher?.idle()).catch(error => {
       for (const view of this.views.values()) view.allowImmediateReopen(false);

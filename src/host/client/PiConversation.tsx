@@ -65,8 +65,11 @@ interface FloatingStatus {
 
 type ComposerSend = (text: string, attachments: string[], files: File[], delivery?: PromptDelivery, context?: WorkspaceTabContext | null) => Promise<void>;
 
+export interface ComposerFillRequest { id: number; sessionId: string; text: string }
+
 interface Props {
   floating?: FloatingTarget | null;
+  composerFill?: ComposerFillRequest;
   composerInteraction?: ReactNode;
   rightbarControl?: ReactNode;
   renderPluginSlot: (slot: WebSlotName, turn?: TurnReference) => ReactNode;
@@ -215,7 +218,7 @@ interface ComposerDraft {
  * (draft, uploads, commands, send rules) into the floating shell instead of the
  * docked card, so nothing is copied between two composers.
  */
-function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction }: Pick<Props, "session" | "connection" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; onSend: ComposerSend }) {
+function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerFill, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction }: Pick<Props, "session" | "composerFill" | "connection" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; onSend: ComposerSend }) {
   const locale = useLocale();
   // Keep unsent text and uploads scoped to their session for this tab's lifetime.
   // Setters capture the originating key, so late async replies cannot edit another chat.
@@ -246,6 +249,22 @@ function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, 
   const removedKeys = useRef(new Set<string>());
   const form = useRef<HTMLFormElement>(null);
   const textarea = useRef<ComposerEditorHandle>(null);
+  const lastFill = useRef<{ id: number; sessionId: string; base: string; filled: string } | undefined>(undefined);
+  const fillId = composerFill?.sessionId === draftKey ? composerFill?.id : undefined;
+  useEffect(() => {
+    if (!composerFill || composerFill.sessionId !== draftKey || lastFill.current?.id === composerFill.id) return;
+    const old = draftsRef.current[draftKey] ?? { text: "", attachments: [], error: "" };
+    const previous = lastFill.current;
+    // Replace an unchanged starter rather than stacking templates. User edits and uploads stay intact.
+    const base = previous?.sessionId === draftKey && old.text === previous.filled ? previous.base : old.text;
+    const filled = base.trim() ? `${base}\n\n${composerFill.text}` : composerFill.text;
+    lastFill.current = { id: composerFill.id, sessionId: draftKey, base, filled };
+    setDrafts(current => ({ ...current, [draftKey]: { ...(current[draftKey] ?? old), text: filled } }));
+    setCommandMenu(null);
+    if (floating) return; // The floating shell reveals and focuses its own input.
+    const frame = requestAnimationFrame(() => textarea.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [composerFill, draftKey, !!floating]);
   const currentSessionId = useRef(session?.sessionId);
   currentSessionId.current = session?.sessionId;
   const primaryInFlight = useRef(false);
@@ -650,7 +669,7 @@ function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, 
     const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
     return <FloatingComposer host={floating.host} bounds={floating.panel} status={commandMenu === null ? status : null} iconState={iconState} iconLabel={iconLabel}
       labels={{ region: t("询问 Pi", "Ask Pi"), grip: t("移动输入框：方向键移动，Home 复位", "Move composer: arrow keys move, Home resets"), snapHint: t("拖动以移动，双击复位", "Drag to move, double-click to reset") }}
-      focusInput={() => textarea.current?.focus()}
+      focusInput={() => textarea.current?.focus()} revealSignal={fillId}
       onContentPointerDown={() => setReply(current => current && !current.compact ? { ...current, compact: true } : current)}>
       {api => {
         floatingApi.current = api;
@@ -735,7 +754,7 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
   return { working, label, elapsedSeconds, tail, queued, latestReply };
 }
 
-export function PiConversation({ floating = null, rightbarControl, composerInteraction, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, plugins, onPluginAction }: Props) {
+export function PiConversation({ floating = null, composerFill, rightbarControl, composerInteraction, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, plugins, onPluginAction }: Props) {
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<{ id: string; sessionId: string; text: string; wire: string; files: File[]; knownIds: Set<string>; timestamp: string } | null>(null);
@@ -850,7 +869,7 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
               {empty && <HeroShell t={heroText} renderSlot={(_key: string, _props: unknown, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null} />}
               {empty && <div className={conversationCss.heroWorkspaceRow}><span className={heroCss.workspace}><IconFolderOpen16 size={16} /><span className={heroCss.workspaceLabel}>{workspace}</span></span></div>}
               {!floating && composerInteraction}
-              <PiInputBar interaction={floating ? composerInteraction : undefined} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} />
+              <PiInputBar interaction={floating ? composerInteraction : undefined} floating={floating} composerFill={composerFill} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} />
             </div>
           </div>
           {showLatest && <div className={chatCss.toBottomSlot}>
