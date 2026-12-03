@@ -18,7 +18,7 @@ const publicDns = async () => ["140.82.112.5"];
 test("declarations require capability string and valid concrete entries", () => {
   const d = parseDeclarations(manifest);
   assert.deepEqual([d.secrets, d.networkHosts, d.sessions, d.schedules.length], [["github-token"], ["api.github.com"], true, 1]);
-  assert.deepEqual(parseDeclarations({ ...manifest, capabilities: [] }), { secrets: [], networkHosts: [], schedules: [], sessions: false });
+  assert.deepEqual(parseDeclarations({ ...manifest, capabilities: [] }), { secrets: [], networkHosts: [], schedules: [], sessions: false, jobs: false });
   for (const bad of [{ network: { hosts: ["*.github.com"] } }, { network: { hosts: ["127.0.0.1"] } }, { schedules: [{ id: "a", intervalSec: 5, action: "x" }] }, { secrets: [{ name: "Bad Name" }] }])
     assert.throws(() => parseDeclarations({ ...manifest, ...bad }));
 });

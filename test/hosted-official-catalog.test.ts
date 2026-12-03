@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { parseCatalog, parseCatalogEntry } from "../src/host/server/plugins/hosted/catalog-schema.ts";
 import { DEFAULT_POLICIES, OFFICIAL_ENTRIES, OFFICIAL_PLUGINS } from "../src/host/server/plugins/hosted/official-catalog.ts";
 
-const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil";
+const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video";
 const invalid = (pattern: RegExp) => (error: unknown) => (error as { code?: string }).code === "invalid_catalog" && pattern.test((error as Error).message);
 // biome-ignore lint/suspicious/noExplicitAny: these tests deliberately corrupt arbitrary nested fields.
 type Loose = Record<string, any>;
 const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!) as unknown as Loose;
 
-test("official-plugins.json lists exactly the released plugins, in order", () => {
-  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"]]);
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL]);
+test("official-plugins.json lists the reviewed plugins, in order", () => {
+  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"]]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
 
@@ -62,6 +62,20 @@ test("the validator rejects malformed entries with the field that is wrong", () 
   reject(e => { e.policy.browser.wasm = "yes"; }, /browser\.wasm must be a boolean/);
   reject(e => { e.policy.secrets = { token: { provider: "github", scope: "repo", createUrl: "https://evil.example/new" } }; }, /createUrl must be an https URL on github\.com/);
   assert.doesNotThrow(() => parseCatalogEntry(entry(), where));
+});
+
+test("Video jobs and browser delegation require the reviewed catalog", () => {
+  const source = structuredClone(OFFICIAL_ENTRIES.find(e => e.id === VIDEO)!) as unknown as Loose;
+  assert.deepEqual(parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json")[0]?.policy.jobs?.services, ["studio"]);
+  assert.throws(() => parseCatalogEntry(source, "dev package"), invalid(/policy\.jobs is not a known field/));
+  const { jobs, ...policy } = source.policy;
+  void jobs;
+  assert.throws(() => parseCatalogEntry({ ...source, policy }, "dev package"), invalid(/browser\.frames is not a known field/));
+  source.policy.browser.allow = ["geolocation"];
+  assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), invalid(/browser\.allow.*supported browser features/));
+  source.policy.browser.allow = ["fullscreen"];
+  source.policy.browser.frames = ["other"];
+  assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), invalid(/browser\.frames.*reviewed job services/));
 });
 
 test("catalog launchers can omit a category or declare the workspace category", () => {

@@ -1,5 +1,6 @@
 import type { HostedContribution } from "../../../../contracts/hosted-plugins.ts";
 import { HostedPluginError } from "./errors.ts";
+import type { JobsPolicy } from "./capabilities/jobs.ts";
 
 /** Reviewed, host-owned trust data for one catalog plugin. The package cannot widen it: its tools, UI actions and contribution are fixed here. */
 export interface HostedPluginPolicy {
@@ -13,7 +14,9 @@ export interface HostedPluginPolicy {
   checkpointActions: readonly string[];
   contribution: HostedContribution;
   /** Reviewed browser permissions. `wasm` adds 'wasm-unsafe-eval' to this plugin's served resources only. */
-  browser?: { wasm?: boolean };
+  browser?: { wasm?: boolean; frames?: readonly string[]; allow?: readonly FrameFeature[] };
+  /** Reviewed host-run toolchain: which commands and services this plugin may ask the host to run. */
+  jobs?: JobsPolicy;
   /** Reviewed workspace file rules. Absent = the historical `.excalidraw` text rule. */
   workspace?: { files: readonly WorkspaceFileRule[] };
   /** Reviewed per-invocation timeout (default 30 s, max 180 s). */
@@ -40,6 +43,12 @@ export interface WorkspaceFileRule {
   maxBytes: number;
   /** The single missing first-level directory the broker may create on commit. */
   createDirectory?: string;
+}
+/** Browser features a reviewed policy may delegate to a plugin's frames (and on to the services they embed). */
+export const FRAME_FEATURES = ["microphone", "clipboard-read", "clipboard-write", "fullscreen"] as const;
+export type FrameFeature = typeof FRAME_FEATURES[number];
+export function frameAllowFor(policies: ReadonlyMap<string, HostedPluginPolicy>, id: string): string[] {
+  return [...new Set(policies.get(id)?.browser?.allow ?? [])].filter(f => (FRAME_FEATURES as readonly string[]).includes(f));
 }
 export const MAX_WORKSPACE_FILE_BYTES = 64 * 1024 * 1024;
 /** Exactly the pre-rule behavior: text `.excalidraw`, 512 KiB, may create `diagrams/`. */

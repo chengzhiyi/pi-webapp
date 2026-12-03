@@ -2,14 +2,14 @@ import type { HostedContribution } from "../../../../contracts/hosted-plugins.ts
 import { isWorkbenchEntryCategory } from "../../../../contracts/workbench.ts";
 import { HostedPluginError } from "./errors.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
-import { MAX_WORKSPACE_FILE_BYTES, type HostedPluginPolicy, type SecretAuthPolicy, type WorkspaceFileRule } from "./plugin-policies.ts";
+import { FRAME_FEATURES, MAX_WORKSPACE_FILE_BYTES, type FrameFeature, type HostedPluginPolicy, type SecretAuthPolicy, type WorkspaceFileRule } from "./plugin-policies.ts";
 import { stableVersion } from "./versions.ts";
 
 /** One plugin's complete host-side data: what the settings page shows, where to download it, and what it may do. */
 export interface CatalogEntry extends OfficialPlugin { policy: HostedPluginPolicy }
 
 /** Artwork keys the host ships. Anything else would be plugin-supplied markup, which the catalog never carries. */
-export const CATALOG_ICONS = ["drawing", "design"] as const;
+export const CATALOG_ICONS = ["drawing", "design", "video"] as const;
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const CAPABILITY = /^[a-z][a-z0-9.-]{0,79}$/;
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
@@ -100,9 +100,9 @@ function secrets(r: Reader, value: unknown, path: string): Record<string, Secret
 }
 
 /** Validates one reviewed policy. The package itself can never widen what is accepted here. */
-export function parsePolicy(value: unknown, where: string, path = "policy"): HostedPluginPolicy {
+function parsePolicy(value: unknown, where: string, path: string, reviewed: boolean): HostedPluginPolicy {
   const r: Reader = new Reader(where);
-  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets"], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
+  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", ...(reviewed ? ["jobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
   const tools = r.object(p.tools, `${path}.tools`, Object.keys(p.tools && typeof p.tools === "object" ? p.tools : {}), []);
   if (Object.keys(tools).length > 128) r.fail(`${path}.tools`, "declares more than 128 tools");
   for (const [name, action] of Object.entries(tools)) { r.string(name, `${path}.tools key`, 64, TOOL); r.string(action, `${path}.tools.${name}`, 64, ACTION); }
@@ -117,9 +117,26 @@ export function parsePolicy(value: unknown, where: string, path = "policy"): Hos
   r.subset(contributes.toolViews, toolNames, `${path}.contribution.toolViews`, "tools");
   const policy: HostedPluginPolicy = { tools: tools as Record<string, string>, readonlyActions, actions, checkpointActions, contribution: contributes };
   if (p.browser !== undefined) {
-    const browser = r.object(p.browser, `${path}.browser`, ["wasm"], []);
+    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "frames", "allow"] : ["wasm"], []);
     if (browser.wasm !== undefined && typeof browser.wasm !== "boolean") r.fail(`${path}.browser.wasm`, "must be a boolean");
     policy.browser = browser.wasm === undefined ? {} : { wasm: browser.wasm as boolean };
+    if (browser.frames !== undefined) policy.browser.frames = r.strings(browser.frames, `${path}.browser.frames`, ACTION, 16);
+    if (browser.allow !== undefined) {
+      const allow = r.strings(browser.allow, `${path}.browser.allow`, ACTION, FRAME_FEATURES.length);
+      r.subset(allow, FRAME_FEATURES, `${path}.browser.allow`, "supported browser features");
+      policy.browser.allow = allow as FrameFeature[];
+    }
+  }
+  if (p.jobs !== undefined) {
+    const jobs = r.object(p.jobs, `${path}.jobs`, ["toolchain", "commands", "services"]);
+    policy.jobs = {
+      toolchain: r.string(jobs.toolchain, `${path}.jobs.toolchain`, 64, ACTION),
+      commands: r.strings(jobs.commands, `${path}.jobs.commands`, ACTION, 16),
+      services: r.strings(jobs.services, `${path}.jobs.services`, ACTION, 16),
+    };
+    r.subset(policy.browser?.frames ?? [], policy.jobs.services, `${path}.browser.frames`, "reviewed job services");
+  } else if (policy.browser?.frames?.length) {
+    r.fail(`${path}.browser.frames`, "requires reviewed job services");
   }
   if (p.workspace !== undefined) policy.workspace = { files: workspaceFiles(r, r.object(p.workspace, `${path}.workspace`, ["files"]).files, `${path}.workspace.files`) };
   if (p.runtime !== undefined) {
@@ -132,7 +149,7 @@ export function parsePolicy(value: unknown, where: string, path = "policy"): Hos
 
 const ENTRY_KEYS = ["id", "name", "icon", "description", "registry", "recommendedVersion", "requiredCapabilities", "reviewed", "policy"] as const;
 /** Validates one catalog entry: the shape shared by the bundled official file and a dev package's own `piWebappCatalog` block. */
-export function parseCatalogEntry(value: unknown, where: string, path = "plugin"): CatalogEntry {
+export function parseCatalogEntry(value: unknown, where: string, path = "plugin", reviewed = false): CatalogEntry {
   const r: Reader = new Reader(where);
   const e = r.object(value, path, ENTRY_KEYS, ["id", "name", "description", "registry", "recommendedVersion", "requiredCapabilities", "policy"]);
   const id = r.string(e.id, `${path}.id`, 214, PACKAGE_NAME);
@@ -146,7 +163,7 @@ export function parseCatalogEntry(value: unknown, where: string, path = "plugin"
     id, name: r.string(e.name, `${path}.name`, 64), ...(e.icon !== undefined ? { icon: e.icon as CatalogEntry["icon"] } : {}),
     description: r.text(e.description, `${path}.description`), registry, recommendedVersion,
     requiredCapabilities: r.strings(e.requiredCapabilities, `${path}.requiredCapabilities`, CAPABILITY),
-    policy: parsePolicy(e.policy, where, `${path}.policy`),
+    policy: parsePolicy(e.policy, where, `${path}.policy`, reviewed),
   };
 }
 
@@ -156,7 +173,7 @@ export function parseCatalog(value: unknown, where: string): CatalogEntry[] {
   const doc = r.object(value, "catalog", ["schemaVersion", "plugins"]);
   if (doc.schemaVersion !== 1) r.fail("catalog.schemaVersion", "must be 1");
   if (!Array.isArray(doc.plugins) || doc.plugins.length > 64) r.fail("catalog.plugins", "must be an array of at most 64 entries");
-  const entries = doc.plugins.map((item, i) => parseCatalogEntry(item, where, `catalog.plugins[${i}]`));
+  const entries = doc.plugins.map((item, i) => parseCatalogEntry(item, where, `catalog.plugins[${i}]`, true));
   const ids = entries.map(entry => entry.id);
   for (const [i, id] of ids.entries()) if (ids.indexOf(id) !== i) r.fail(`catalog.plugins[${i}].id`, `duplicates ${id}`);
   return entries;

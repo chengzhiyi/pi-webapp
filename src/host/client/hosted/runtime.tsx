@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../plugin-manager.ts";
 import type { WorkbenchPanelProps, ToolViewProps } from "../../../contracts/workbench.ts";
-import type { HostedExecuteApproval, HostedMount, HostedPluginCard, HostedViewIdentity } from "../../../contracts/hosted-plugins.ts";
+import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedViewIdentity } from "../../../contracts/hosted-plugins.ts";
 import { hostedApi } from "./api.ts";
 import { retainHostedCards } from "./catalog.ts";
 import { FrameAdapter, hostedFrames } from "./frame-adapter.ts";
@@ -32,15 +32,15 @@ function viewRecovered(pluginId: string, owner: object) {
 
 interface HostedCallbacks { current: { openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> } }
 
-function HostedFrame({ card, mount, update, open, sendMessage, reconnect, abort }: {
+function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, reconnect, abort }: {
   card: HostedPluginCard; mount: HostedMount; update?: unknown;
-  open(kind: string, id: string, title: string): void; sendMessage(text: string): Promise<void>; reconnect(): void; abort?(): Promise<void>;
+  open(kind: string, id: string, title: string): void; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reconnect(): void; abort?(): Promise<void>;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const adapter = useRef<FrameAdapter | null>(null);
   const viewClient = useRef<HostedViewClient | null>(null);
   const ready = useRef<Promise<unknown>>(Promise.resolve());
-  const callbacks = useRef({ open, sendMessage, reconnect, abort }); callbacks.current = { open, sendMessage, reconnect, abort };
+  const callbacks = useRef({ open, sendMessage, fillComposer, reconnect, abort }); callbacks.current = { open, sendMessage, fillComposer, reconnect, abort };
   const owner = useRef({}).current;
   const mounted = useRef(false);
   const [attempt, setAttempt] = useState(0);
@@ -86,6 +86,10 @@ function HostedFrame({ card, mount, update, open, sendMessage, reconnect, abort 
         callbacks.current.open(value.kind, value.contentId, typeof value.title === "string" ? value.title : card.name); return null;
       }
       if (method === "sendMessage" && typeof value?.text === "string") { await callbacks.current.sendMessage(value.text); return null; }
+      if (method === "fillComposer" && callbacks.current.fillComposer) {
+        if (typeof value?.text !== "string" || !value.text.trim() || value.text.length > 8_000) throw new Error("Invalid composer draft");
+        callbacks.current.fillComposer(value.text); return null;
+      }
       throw new Error(`Unsupported frame host method: ${method}`);
     });
     client = new HostedViewClient(identity, frame, mount, () => callbacks.current.reconnect(), report);
@@ -94,7 +98,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, reconnect, abort 
       await client.start();
       if (!alive) throw new Error("Frame mount cancelled");
       client.connecting();
-      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, { ...mount, theme: theme(), hostUi: { toolCard: true, autoResize: true, notifications: true } });
+      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, { ...mount, theme: theme(), palette: hostedPalette(), hostUi: { toolCard: true, autoResize: true, notifications: true } });
       client.listen();
       mounted.current = true;
       viewRecovered(card.pluginId, owner);
@@ -115,18 +119,33 @@ function HostedFrame({ card, mount, update, open, sendMessage, reconnect, abort 
       const target = adapter.current;
       // A generation switch freezes and later disposes the old frame, rejecting its pending
       // update after the new frame has recovered. Only the live frame's failures count.
-      return target?.call("update", { ...mount, ...(update as object ?? {}), theme: currentTheme }).catch(cause => { if (adapter.current === target) fail.current(cause); });
+      return target?.call("update", { ...mount, ...(update as object ?? {}), theme: currentTheme, palette: hostedPalette() }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
   }, [update, mount.locale, currentTheme, mount.visible, mount.title]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
   const content = <div data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
-    <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
+    <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} allow={mount.kind === "controller" ? undefined : frameAllow(card.frameAllow)} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
   </div>;
   return mount.kind === "tool" ? <HostedToolCard title={presentation?.title} tool={update as ToolViewProps} locale={mount.locale}>{content}</HostedToolCard> : content;
 }
+/** Reviewed features the host delegates (iframe `allow`); only the known names, never a value from the plugin itself. */
+const FRAME_FEATURES = new Set(["microphone", "clipboard-read", "clipboard-write", "fullscreen"]);
+const frameAllow = (features: readonly string[] | undefined) => {
+  const allowed = (features ?? []).filter(f => FRAME_FEATURES.has(f));
+  return allowed.length ? allowed.join("; ") : undefined;
+};
 const theme = (): "light" | "dark" => document.body.hasAttribute("data-ds-dark-theme") ? "dark" : "light";
+const paletteTokens: Record<keyof HostedPalette, string> = {
+  background: "bg-layer-1", surface: "bg-layer-2", text: "label-primary", muted: "label-secondary",
+  border: "border-l3", hover: "interactive-bg-hover-solid", accent: "button-primary-fill",
+  accentText: "label-primary-foreground", danger: "state-error-primary",
+};
+function hostedPalette(): HostedPalette {
+  const style = getComputedStyle(document.body);
+  return Object.fromEntries(Object.entries(paletteTokens).map(([key, token]) => [key, style.getPropertyValue(`--dsw-alias-${token}`).trim()])) as unknown as HostedPalette;
+}
 
 function definition(card: HostedPluginCard, reconnect: () => void, callbacks: HostedCallbacks): LoadedPlugin {
   const contribution = card.contribution!;
@@ -139,7 +158,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
       entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), icon: props => <HostedPluginIcon card={card} {...props} />,
         artwork: card.icon === "drawing" ? DrawingArtwork : card.icon === "design" ? DesignArtwork : undefined },
       panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-        mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(kind, id, title) => props.open(panelKind(kind), id, title)} sendMessage={props.sendMessage} /> })),
+        mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(kind, id, title) => props.open(panelKind(kind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} /> })),
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session ? <HostedFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
         mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} update={{ call: props.call, result: props.result, running: props.running }}
         open={(kind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} /> : null }] : [],
