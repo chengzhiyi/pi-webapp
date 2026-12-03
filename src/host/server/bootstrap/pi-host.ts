@@ -237,7 +237,7 @@ async function publishWorkspaces(): Promise<void> {
   catch (cause) { shared.bridge?.reportError?.(cause, { stage: "workspace_list" }); }
 }
 
-async function selectWorkspace(id: string, fresh = false): Promise<void> {
+async function selectWorkspace(id: string, fresh = false): Promise<string> {
   const workspace = shared.workspaces?.get(id);
   if (!workspace) throw new Error("工作区不存在");
   await requireWorkspaceDirectory(workspace.path);
@@ -245,16 +245,17 @@ async function selectWorkspace(id: string, fresh = false): Promise<void> {
     shared.selected = "tui";
     shared.activeWorkspaceId = id;
     shared.bridge?.publish({ type: "stream", message: null });
-    shared.bridge?.publish({ type: "snapshot", session: snapshot() });
   } else {
     if (!shared.workspaceSessions) throw new Error("Pi 工作区服务不可用");
     // Repeated "new session" clicks reuse the untouched chat instead of piling up empty ones.
     if (!fresh || !await shared.workspaceSessions.reuseBlank(workspace.path)) await shared.workspaceSessions.open(workspace.path, fresh ? "new" : "continue");
     shared.selected = "sdk";
     shared.activeWorkspaceId = id;
-    shared.bridge?.publish({ type: "snapshot", session: snapshot() });
   }
+  const session = snapshot();
+  shared.bridge?.publish({ type: "snapshot", session });
   await publishWorkspaces();
+  return session.sessionId;
 }
 
 /** A chat may be renamed or deleted only through the workspace that lists it. */
@@ -620,11 +621,11 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             async workspaces() { return workspaceList(); },
             async addWorkspace(path, create) {
               const workspace = await shared.workspaces!.add(path, create);
-              try { await selectWorkspace(workspace.id, true); }
+              try { return await selectWorkspace(workspace.id, true); }
               catch (error) { await publishWorkspaces(); throw error; }
             },
             async selectWorkspace(id) { await selectWorkspace(id); },
-            async newSessionInWorkspace(id) { await selectWorkspace(id, true); },
+            async newSessionInWorkspace(id) { return selectWorkspace(id, true); },
             async removeWorkspace(id) {
               if (id === shared.activeWorkspaceId) throw new Error("请先切换到其他工作区");
               await shared.workspaces!.remove(id);
