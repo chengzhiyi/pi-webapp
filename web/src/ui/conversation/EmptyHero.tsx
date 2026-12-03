@@ -1,9 +1,9 @@
 // The composer remains in ConversationRoot so switching out of the blank-draft
 // phase does not remount its textarea.
 
-import type { ReactNode, RefObject } from 'react'
+import type { ComponentPropsWithRef, ReactNode } from 'react'
 import {
-  PiLogo, IconChevronDownOutline14, IconFolderClose16, IconFolderOpen16,
+  PiLogo, IconChevronDownOutline14, IconFolderOpen16,
 } from '../primitives/index.ts'
 import { workspaceTitleOf } from '../workspace-path.ts'
 import type { SlotRenderer } from '../contract.ts'
@@ -26,35 +26,15 @@ export function workspaceLabel(cwd: string): string {
 /**
  * The workspace chip (folder + label + chevron), always interactive: before
  * the first message the workspace stays switchable — picking another one
- * moves the New Session flow to that workspace's blank session. Without a
- * label the chip renders its placeholder state: closed folder + the
- * "Choose workspace" call to action.
- * @param props.label - chip label (see {@link workspaceLabel}); omitted → placeholder.
- * @param props.menuOpen - menu expansion echo.
- * @param props.onClick - menu toggle.
+ * moves the New Session flow to that workspace's blank session.
+ * @param props.label - chip label (see {@link workspaceLabel}).
  * @returns the chip button element.
  */
-export function WorkspaceChip({ buttonRef, label, menuOpen = false, onClick, t }: {
-  buttonRef?: RefObject<HTMLButtonElement | null>
-  label?: string | undefined
-  menuOpen?: boolean
-  onClick?: () => void
-  t: HeroTranslate
-}) {
+export function WorkspaceChip({ label, ...button }: Omit<ComponentPropsWithRef<'button'>, 'className' | 'children'> & { label: string }) {
   return (
-    <button
-      ref={buttonRef}
-      type="button"
-      className={css.workspace}
-      aria-label={t('hero.chooseWorkspace')}
-      aria-haspopup="menu"
-      aria-expanded={menuOpen}
-      onClick={onClick}
-    >
-      {label === undefined
-        ? <IconFolderClose16 className={css.folder} size={16} />
-        : <IconFolderOpen16 className={css.folder} size={16} />}
-      <span className={css.workspaceLabel}>{label ?? t('hero.chooseWorkspace')}</span>
+    <button {...button} type="button" className={css.workspace} aria-haspopup="menu">
+      <IconFolderOpen16 className={css.folder} size={16} />
+      <span className={css.workspaceLabel}>{label}</span>
       <IconChevronDownOutline14 className={css.chevron} size={12} />
     </button>
   )
