@@ -1,6 +1,6 @@
 // pi-video: the host job runner. Part 1 uses a fake toolchain (built here as an npm-style tarball) for the security
-// edges, install states and downloads; part 2 runs the REAL pinned OpenFilm (tarballs from PI_OPENFILM_TARBALLS,
-// else the npm registry; PI_VIDEO_REAL=0 skips it).
+// edges, install states and downloads; part 2 runs the REAL pinned OpenFilm with local tarballs
+// (PI_OPENFILM_TARBALLS) or from the npm registry (PI_VIDEO_REAL=1), and requires ffmpeg and Chromium.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -47,7 +47,7 @@ test("job runner: install states, reviewed commands only, workspace-bound folder
   await mkdir(join(root, "outside"));
   await symlink(join(root, "outside"), join(workspace, "link"));
   const echo = (...a: string[]) => ({ argv: () => a, maxRunMs: 10_000, concurrency: 1 });
-  const fake = (system: string[] = ["ffmpeg"]): ToolchainDefinition => ({
+  const fake = (system: string[] = []): ToolchainDefinition => ({
     id: "fake", packages: [{ name: "fake-tool", version: "1.0.0", integrity: integrityOf(tarball), tarball: "https://registry.npmjs.org/fake-tool/-/fake-tool-1.0.0.tgz" }],
     entry: "fake-tool/bin.mjs", node: [22, 2], system, systemHelp: "install it", env: home => ({ FAKE_HOME: home }),
     prepare: [{ label: "Prepare", entry: "fake-tool/prepare.mjs", args: [], maxRunMs: 10_000 }],
@@ -173,7 +173,8 @@ test("toolchain download: mirror registry, resumes after a stall from where it s
 });
 
 const TARBALLS = process.env.PI_OPENFILM_TARBALLS ?? "";
-test("job runner with the real pinned OpenFilm: install, look, kept Studio port, adoption, render, frame CSP, shutdown", { timeout: 900_000, skip: process.env.PI_VIDEO_REAL === "0" ? "PI_VIDEO_REAL=0" : false }, async t => {
+const realOpenFilm = process.env.PI_VIDEO_REAL !== "0" && (Boolean(TARBALLS) || process.env.PI_VIDEO_REAL === "1");
+test("job runner with the real pinned OpenFilm: install, look, kept Studio port, adoption, render, frame CSP, shutdown", { timeout: 900_000, skip: !realOpenFilm && "set PI_OPENFILM_TARBALLS or PI_VIDEO_REAL=1 with ffmpeg available" }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "video-openfilm-")));
   const workspace = join(root, "ws"), film = join(workspace, "videos", "hello");
   await mkdir(film, { recursive: true });
