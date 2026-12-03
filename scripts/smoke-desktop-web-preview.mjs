@@ -52,7 +52,7 @@ function fixtureServer(workspace) {
       response.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/details` }).end();
       return;
     }
-    const asset = { "/": "index.html", "/details": "index.html", "/api/data": "data.json" }[request.url];
+    const asset = { "/": "index.html", "/details": "index.html", "/api/data": "data.json" }[request.url.split("?")[0]];
     if (!asset) { response.writeHead(404).end(); return; }
     try {
       const body = await readFile(join(workspace, asset));
@@ -185,6 +185,11 @@ async function guestClick(id, selector) {
 }
 
 const visibleView = view => view.visible && view.bounds.width > 0 && view.bounds.height > 0;
+const visibleGuestIds = async () => (await nativeViews()).filter(visibleView).map(view => view.id);
+const guestDestroyed = id => bounded(electron.evaluate(({ webContents }, id) => {
+  const guest = webContents.fromId(id);
+  return !guest || guest.isDestroyed();
+}, id));
 
 try {
   await mkdir(workspace);
@@ -229,7 +234,16 @@ try {
   if (await expand.isVisible()) await expand.click();
   const launcher = rightbar.getByRole("group", { name: /^(Workspace tools|工作区工具)$/ })
     .getByRole("button", { name: previewName });
-  await launcher.click();
+  const tabTitle = tab => tab.locator("[data-dockkit-tab-title]");
+  async function openPreviewTab() {
+    await launcher.click();
+    const newPreview = rightbar.getByRole("tab").filter({ has: tabTitle(page).filter({ hasText: previewName }) });
+    const id = await newPreview.getAttribute("data-dockkit-tab");
+    assert.ok(id, "Web Preview tab has a stable dock ID");
+    return rightbar.locator(`[data-dockkit-tab=${JSON.stringify(id)}]`);
+  }
+  const previewTab = await openPreviewTab();
+  const host = new URL(origin).host;
   const panel = rightbar.getByRole("region", { name: previewName });
   const address = panel.getByRole("textbox", { name: /^(Search or enter a URL|搜索或输入网址)$/ });
   const go = panel.getByRole("button", { name: /^(Go|打开)$/ });
@@ -251,10 +265,12 @@ try {
   await address.fill(`localhost:${port}`);
   await address.press("Enter");
   await expect(address).toHaveValue(`${origin}/`);
-  await poll(async () => (await nativeViews()).filter(visibleView).length, "one visible native guest").toBe(1);
-  const guestId = (await nativeViews()).find(visibleView).id;
-  const guestShows = (path, selector, text) => poll(() => guestDocument(guestId, selector), `guest shows ${path}: ${text}`)
+  await poll(async () => (await visibleGuestIds()).length, "one visible native guest").toBe(1);
+  const [guestId] = await visibleGuestIds();
+  const previewVisible = async () => (await visibleGuestIds()).includes(guestId);
+  const guestShows = (path, selector, text, id = guestId) => poll(() => guestDocument(id, selector), `guest ${id} shows ${path}: ${text}`)
     .toEqual({ url: `${origin}${path}`, text, bridge: "undefined", node: "undefined" });
+  await expect(tabTitle(previewTab)).toHaveText(host);
   await guestShows("/", "h1", "Fixture home");
   await guestShows("/", "#fixture-data", "Workspace fixture data v1");
   assert.equal(await page.locator("#fixture-data").count(), 0, "fixture DOM must not be in the shell");
@@ -264,6 +280,7 @@ try {
   await guestClick(guestId, "#details");
   await guestShows("/details", "h1", "Fixture detail");
   await expect(address).toHaveValue(`${origin}/details`);
+  await expect(tabTitle(previewTab)).toHaveText(`${host}/details`);
   await back.click();
   await guestShows("/", "h1", "Fixture home");
   await expect(address).toHaveValue(`${origin}/`);
@@ -286,17 +303,94 @@ try {
   await refresh.click();
   await guestShows("/details", "#fixture-data", "Workspace fixture data v2");
 
-  phase("switch workbench tabs without reloading the native document");
+  phase("open an independent Web Preview tab and retain the original guest");
   await guestClick(guestId, "#counter");
   await guestShows("/details", "#counter", "Clicks: 1");
-  const previewTab = rightbar.getByRole("tab", { name: /Web Preview|网页预览/ });
   const newTab = rightbar.getByRole("button", { name: /^(New tab|新标签页)$/ });
+  const closeTab = tab => tab.getByRole("button", { name: /^(Close|关闭)$/ });
+  await newTab.click();
+  const secondTab = await openPreviewTab();
+  await expect(secondTab).toHaveAttribute("aria-selected", "true");
+  await expect(previewTab).toHaveAttribute("aria-selected", "false");
+  await expect(address).toHaveValue("");
+  await expect(back).toBeDisabled();
+  await expect(forward).toBeDisabled();
+  await navigate(`${origin}/`);
+  await poll(async () => {
+    const ids = await visibleGuestIds();
+    return ids.length === 1 && ids[0] !== guestId;
+  }, "only the new tab's distinct native guest is visible").toBe(true);
+  const [secondGuestId] = await visibleGuestIds();
+  await guestShows("/", "#counter", "Clicks: 0", secondGuestId);
+  await expect(back).toBeDisabled();
+  const secondPath = "/details?tab=second#fixture";
+  await navigate(`${origin}${secondPath}`);
+  await guestShows(secondPath, "h1", "Fixture detail", secondGuestId);
+  await expect(tabTitle(secondTab)).toHaveText(`${host}/details`);
+  await back.click();
+  await guestShows("/", "h1", "Fixture home", secondGuestId);
+  await expect(tabTitle(secondTab)).toHaveText(host);
+  await expect(forward).toBeEnabled();
+
+  await previewTab.click();
+  await expect(previewTab).toHaveAttribute("aria-selected", "true");
+  await poll(visibleGuestIds, "switching back shows only the original native guest").toEqual([guestId]);
+  await expect(address).toHaveValue(`${origin}/details`);
+  await expect(back).toBeEnabled();
+  await expect(forward).toBeDisabled();
+  await guestShows("/details", "#counter", "Clicks: 1");
+
+  await secondTab.click();
+  await poll(visibleGuestIds, "the second tab also keeps its native guest").toEqual([secondGuestId]);
+  await expect(address).toHaveValue(`${origin}/`);
+  await expect(forward).toBeEnabled();
+  await closeTab(secondTab).click();
+  await expect(secondTab).toHaveCount(0);
+  await poll(() => guestDestroyed(secondGuestId), "closing the second tab destroys only its guest").toBe(true);
+  await expect(previewTab).toHaveAttribute("aria-selected", "true");
+  await poll(visibleGuestIds, "the first guest remains visible after closing the second tab").toEqual([guestId]);
+  await guestShows("/details", "#counter", "Clicks: 1");
+
+  phase("use the floating Chat composer above the fullscreen native guest");
+  await rightbar.getByRole("button", { name: /^(Fullscreen|全屏)$/ }).click();
+  await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "fullscreen");
+  const floating = page.getByRole("region", { name: "Ask Pi", exact: true });
+  const editor = floating.getByRole("textbox", { name: "Send a message to the current Pi session" });
+  const askPi = floating.getByRole("button", { name: /^Ask Pi/ });
+  async function guestEndsAbove(control) {
+    // Playwright reports CSS pixels; native WebContentsView bounds use DIPs.
+    const zoom = await bounded(electron.evaluate(({ webContents }, id) => webContents.fromId(id).getZoomFactor(), shellId));
+    await poll(async () => {
+      const view = (await nativeViews()).find(view => view.id === guestId && visibleView(view));
+      const box = await control.boundingBox();
+      return view && box ? box.y * zoom - (view.bounds.y + view.bounds.height) : -Infinity;
+    }, "the visible native guest ends above the floating composer control").toBeGreaterThanOrEqual(0);
+  }
+  await expect(floating).toHaveAttribute("data-floating-composer", "expanded");
+  await guestEndsAbove(floating);
+  await editor.click();
+  const draft = "Keep this Web Preview draft";
+  await editor.fill(draft);
+  await expect(editor).toHaveText(draft);
+  await floating.getByRole("button", { name: "Collapse composer", exact: true }).click();
+  await expect(floating).toHaveAttribute("data-floating-composer", "collapsed");
+  await guestEndsAbove(askPi);
+  await guestShows("/details", "#counter", "Clicks: 1");
+  await askPi.click();
+  await expect(floating).toHaveAttribute("data-floating-composer", "expanded");
+  await guestEndsAbove(floating);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText(draft);
+  await guestShows("/details", "#counter", "Clicks: 1");
+  await rightbar.getByRole("button", { name: /^(Exit fullscreen|退出全屏)$/ }).click();
+  await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "push");
+
+  phase("switch workbench tabs without reloading the native document");
   await newTab.click();
   await expect(previewTab).toHaveAttribute("aria-selected", "false");
   await rightbar.getByRole("button", { name: /^(Open terminal|打开终端)$/ }).click();
   const terminalTab = rightbar.getByRole("tab", { name: /Terminal|终端/ });
   await expect(terminalTab).toHaveAttribute("aria-selected", "true");
-  const previewVisible = async () => (await nativeViews()).some(view => view.id === guestId && visibleView(view));
   await poll(previewVisible, "inactive tab hides the native view").toBe(false);
   await previewTab.click();
   await expect(previewTab).toHaveAttribute("aria-selected", "true");
@@ -418,12 +512,9 @@ try {
   }
 
   phase("closing the tab destroys its native guest");
-  await previewTab.getByRole("button", { name: /^(Close|关闭)$/ }).click();
+  await closeTab(previewTab).click();
   await expect(previewTab).toHaveCount(0);
-  await poll(() => bounded(electron.evaluate(({ webContents }, id) => {
-    const guest = webContents.fromId(id);
-    return !guest || guest.isDestroyed();
-  }, guestId)), "the closed guest WebContents is destroyed, not just detached").toBe(true);
+  await poll(() => guestDestroyed(guestId), "the closed guest WebContents is destroyed, not just detached").toBe(true);
   assert.equal(new URL(page.url()).origin, backendOrigin);
   console.log("Web Preview smoke passed.");
 } catch (error) {

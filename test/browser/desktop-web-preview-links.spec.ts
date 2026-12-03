@@ -36,7 +36,11 @@ for (const desktop of [true, false]) test(`conversation links ${desktop ? "prefe
       if (!desktop) return;
       const opens: { id: string; url: string }[] = [];
       const api: WebPreviewDesktop = {
-        async open(id, url) { opens.push({ id, url }); return { status: "ready", url, canGoBack: opens.length > 1, canGoForward: false }; },
+        async open(id, url) {
+          const canGoBack = opens.some(open => open.id === id);
+          opens.push({ id, url });
+          return { status: "ready", url, canGoBack, canGoForward: false };
+        },
         async command() { return { status: "idle", url: "", canGoBack: false, canGoForward: false }; },
         layout() {}, close() {}, onState() { return () => {}; },
       };
@@ -45,20 +49,26 @@ for (const desktop of [true, false]) test(`conversation links ${desktop ? "prefe
     await page.goto(bridge.url);
     const prLink = page.getByRole("link", { name: "View PR" });
     const ciLink = page.getByRole("link", { name: "View CI" });
-    const tab = page.getByRole("tab", { name: "Web Preview" });
+    const prTab = page.getByRole("tab", { name: `${new URL(pr).host}/pull/115` });
+    const ciTab = page.getByRole("tab", { name: `${new URL(ci).host}/actions/runs/42` });
     const address = page.getByRole("textbox", { name: "Search or enter a URL" });
+    const back = page.getByRole("button", { name: "Back", exact: true });
     if (desktop) {
-      await expect(tab).toHaveCount(0);
+      await expect(prTab).toHaveCount(0);
       await prLink.click();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await expect(prTab).toHaveAttribute("aria-selected", "true");
       await expect(address).toHaveValue(pr);
       await expect(page.getByText("Preview ready")).toBeAttached();
-      await page.getByRole("button", { name: "New tab", exact: true }).click();
-      await expect(tab).toHaveAttribute("aria-selected", "false");
+      await address.fill(`${pr}?draft=1`); // Unsubmitted edits also belong to the tab.
       await ciLink.focus();
       await ciLink.press("Enter");
-      await expect(tab).toHaveCount(1);
-      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await expect(ciTab).toHaveAttribute("aria-selected", "true");
+      await expect(prTab).toHaveAttribute("aria-selected", "false");
+      await expect(address).toHaveValue(ci);
+      await expect(back).toBeDisabled();
+      await prTab.click();
+      await expect(address).toHaveValue(`${pr}?draft=1`);
+      await ciTab.click();
       await expect(address).toHaveValue(ci);
       expect(page.context().pages()).toHaveLength(1);
     }
@@ -72,9 +82,9 @@ for (const desktop of [true, false]) test(`conversation links ${desktop ? "prefe
     if (desktop) {
       const opens = await page.evaluate(() => Reflect.get(window, "previewOpens") as { id: string; url: string }[]);
       expect(opens.map(open => open.url)).toEqual([pr, ci]);
-      expect(opens[0].id).toBe(opens[1].id);
+      expect(opens[0].id).not.toBe(opens[1].id);
       await expect(address).toHaveValue(ci);
-    } else await expect(tab).toHaveCount(0);
+    } else await expect(address).toHaveCount(0);
   } finally {
     await bridge?.close();
     await new Promise<void>(resolve => destination.close(() => resolve()));

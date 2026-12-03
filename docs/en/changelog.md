@@ -6,6 +6,7 @@ pi-webapp ships two ways. The npm package (the web launcher, and the service ins
 
 ## Unreleased
 
+- Open multiple **Web Preview** tabs in the desktop workbench, and keep using the same chat while browsing in fullscreen.
 - The `/` menu in Web workspaces now shows the Pi extension commands registered in the current session. Select a command from the menu or type it directly; commands that require terminal UI still need the terminal.
 - If closing a plugin tab fails to save, the tab stays open and can still respond to later save requests from plugin updates or uninstall.
 - The workbench **Start** tab uses compact cards grouped by tool type. Cards reflow when you resize or split the pane, and **Web Preview** appears only where the desktop preview is available.
