@@ -17,7 +17,7 @@ test("slash menu follows the active workspace and invokes its installed extensio
   const terminal = join(root, "terminal");
   const workspace = join(root, "workspace");
   const marker = join(root, "command-calls.jsonl");
-  const env = { PI_CODING_AGENT_DIR: agentDir, PI_WEBAPP_LISTEN_PORT: "0", PI_WEBAPP_RESTART_PORT: "0", PI_WEB_SENTRY_ENABLED: "false", OPENAI_API_KEY: "fixture-key" };
+  const env = { PI_CODING_AGENT_DIR: agentDir, PI_WEBAPP_LISTEN_PORT: "", PI_WEBAPP_RESTART_PORT: "0", PI_WEB_SENTRY_ENABLED: "false", OPENAI_API_KEY: "fixture-key" };
   const saved = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
   Object.assign(process.env, env);
   const handlers = new ExtensionHandlers();
