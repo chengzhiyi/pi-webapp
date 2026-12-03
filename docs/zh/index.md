@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp 使用指南
 
 release:
-  label: 桌面构建 18
-  text: 网页预览与用系统应用打开文件
-  link: /zh/changelog#build-18
+  label: pi 0.1.58
+  text: 子代理任务历史与命令行服务管理
+  link: /zh/changelog#v0-1-58
 
 hero:
   name: pi-webapp

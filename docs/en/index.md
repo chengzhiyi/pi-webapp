@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: Desktop build 18
-  text: Web Preview and opening files with system apps
-  link: /changelog#build-18
+  label: pi 0.1.58
+  text: Subagent history and CLI service commands
+  link: /changelog#v0-1-58
 
 hero:
   name: pi-webapp

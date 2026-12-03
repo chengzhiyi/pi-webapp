@@ -20,7 +20,7 @@ A new chat is named after your first message, and shows **New chat** until you s
 
 Chats run independently. Switching to another chat, workspace or page does not stop one that is working: when you return, its output, history and any waiting interaction are there.
 
-## View subagent tasks
+## View subagent tasks {#view-subagent-tasks}
 
 Saved subagent histories with a verified dispatch appear under their parent chat, collapsed by default. Use the chevron to the left of the parent chat title or search by task name to see their status, result and trajectory. You can also select the `Agent` call in the parent chat's **Trajectory** and choose **View subtask**.
 
