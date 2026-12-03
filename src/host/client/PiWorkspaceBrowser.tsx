@@ -7,7 +7,7 @@ import { Button } from "../../../web/src/ui/primitives/Button.tsx";
 import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
 import { PiSessionActions, PiWorkspaceActions } from "./PiWorkspaceActions.tsx";
 import { sessionTimeLabel } from "../../../web/src/ui/workspace/session-time.ts";
-import { DirectoryBrowser } from "../../../web/src/ui/workspace/DirectoryBrowser.tsx";
+import { PiDirectoryBrowser } from "./PiDirectoryBrowser.tsx";
 import type { DirectoryListing, DirectoryPickerKind, SessionView, WorkspaceListView } from "./pi-bridge.ts";
 import browserCss from "../../../web/src/ui/workspace/WorkspaceBrowser.module.css";
 import rowsCss from "../../../web/src/ui/workspace/Rows.module.css";
@@ -37,17 +37,6 @@ interface Props {
 interface SessionTarget { workspaceId: string; id: string; path: string | null; name: string; running: boolean }
 
 /** Workspace browser with a header, workspace groups and session rows. */
-const translate = (key: string, params?: Record<string, string>) => {
-  const copy: Record<string, string> = {
-    "browser.title": t("选择工作区目录", "Select workspace directory"), "browser.home": t("主目录", "Home"), "browser.newFolder": t("新建文件夹", "New folder"),
-    "browser.folderName": t("文件夹名称", "Folder name"), "browser.createIn": t("在\"{name}\"中新建文件夹", "Create folder in \"{name}\""),
-    "browser.untitledFolder": t("未命名文件夹", "Untitled folder"), "browser.create": t("创建", "Create"), "browser.cancel": t("取消", "Cancel"),
-    "browser.open": t("打开", "Open"), "browser.editPath": t("编辑路径", "Edit path"), "browser.loading": t("加载中…", "Loading…"),
-    "browser.truncated": t("文件夹过多，仅显示开头部分。", "Too many folders; only the first few are shown."), "browser.showHidden": t("显示隐藏文件", "Show hidden files"),
-  };
-  return (copy[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => params?.[name] ?? "");
-};
-
 export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = true, expandSidebar, session, selectedSubagentId, workspaces, onAdd, directoryPickerKind, pickDirectory, listDirectory, createDirectory, onRemove, onSelectSession, onNewSession, onRenameSession, onDeleteSession }: Props) {
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
@@ -302,8 +291,8 @@ export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = t
       <p>{deleteTarget?.running ? t("Pi 正在运行，请等待当前回复结束后再删除。", "Pi is still working. Wait for the reply to finish before deleting.") : t("会话会从列表中移除，文件移到 Pi 数据目录的 pi-web/trash 中，可手动恢复。项目文件不受影响。", "The chat leaves the list and its file moves to pi-web/trash in the Pi data folder, where you can restore it by hand. Project files are not affected.")}</p>
       {error && <p role="alert">{error}</p>}
     </Modal>
-    <DirectoryBrowser open={dialogOpen} busy={busy} listDirectory={listDirectory} createDirectory={createDirectory}
-      onOpen={(path) => { void add(path); }} onClose={() => { if (!busy) setDialogOpen(false); }} t={translate} />
+    <PiDirectoryBrowser open={dialogOpen} busy={busy} listDirectory={listDirectory} createDirectory={createDirectory}
+      onOpen={(path) => { void add(path); }} onClose={() => { if (!busy) setDialogOpen(false); }} />
     <Modal open={!!addError} onClose={() => setAddError("")} title={t("无法添加工作区", "Could not add workspace")} closeLabel={t("关闭", "Close")}
       footer={<><Button variant="outline" onClick={() => setAddError("")}>{t("取消", "Cancel")}</Button><Button variant="primary" onClick={() => { setAddError(""); void beginPick(); }}>{t("重新选择", "Choose again")}</Button></>}>
       <div role="alert">{addError}</div>

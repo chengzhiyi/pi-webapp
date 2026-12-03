@@ -318,7 +318,7 @@ export function usePiBridge() {
     },
     async addWorkspace(path: string, create: boolean) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
-      await post("/api/workspace/add", { sessionId: session.sessionId, path, create });
+      return (await post("/api/workspace/add", { sessionId: session.sessionId, path, create }) as { sessionId?: string }).sessionId;
     },
     async selectWorkspace(id: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
@@ -326,7 +326,7 @@ export function usePiBridge() {
     },
     async newSessionInWorkspace(id: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
-      await post("/api/workspace/new-session", { sessionId: session.sessionId, id });
+      return (await post("/api/workspace/new-session", { sessionId: session.sessionId, id }) as { sessionId?: string }).sessionId;
     },
     async removeWorkspace(id: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));

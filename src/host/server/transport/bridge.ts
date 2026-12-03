@@ -63,9 +63,9 @@ export interface BridgeHost {
   resume?(sessionId: string, correlation?: ErrorCorrelation): void | Promise<void>;
   newSession(sessionId: string): Promise<void>;
   workspaces(): Promise<WorkspaceListView>;
-  addWorkspace(path: string, create: boolean): Promise<void>;
+  addWorkspace(path: string, create: boolean): Promise<string | void>;
   selectWorkspace(id: string): Promise<void>;
-  newSessionInWorkspace(id: string): Promise<void>;
+  newSessionInWorkspace(id: string): Promise<string | void>;
   removeWorkspace(id: string): Promise<void>;
   selectSession(workspaceId: string, id: string, path: string): Promise<void>;
   subagentHistory?(workspaceId: string, id: string): Promise<SessionView["messages"] | null>;
@@ -608,13 +608,16 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (!("path" in body) || typeof body.path !== "string" || body.path.length > 4096 || !("create" in body) || typeof body.create !== "boolean") {
               json(res, 400, { error: "工作区路径无效" }); return;
             }
-            await host.addWorkspace(body.path, body.create);
-            json(res, 202, { accepted: true }); return;
+            const sessionId = await host.addWorkspace(body.path, body.create);
+            json(res, 202, { accepted: true, sessionId }); return;
           }
           if (path === "/api/workspace/select" || path === "/api/workspace/remove" || path === "/api/workspace/new-session") {
             if (!("id" in body) || typeof body.id !== "string") { json(res, 400, { error: "工作区无效" }); return; }
+            if (path === "/api/workspace/new-session") {
+              const sessionId = await host.newSessionInWorkspace(body.id);
+              json(res, 202, { accepted: true, sessionId }); return;
+            }
             if (path === "/api/workspace/select") await host.selectWorkspace(body.id);
-            else if (path === "/api/workspace/new-session") await host.newSessionInWorkspace(body.id);
             else await host.removeWorkspace(body.id);
             json(res, 202, { accepted: true }); return;
           }
