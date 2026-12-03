@@ -44,7 +44,7 @@ function isToggleChord(event: KeyboardEvent): boolean {
   return mac || !(event.target instanceof Element && event.target.closest(".xterm"));
 }
 
-export function FloatingComposer({ host, bounds: panel, docked = false, status, iconState, iconLabel, labels, focusInput, onContentPointerDown, children }: {
+export function FloatingComposer({ host, bounds: panel, docked = false, status, iconState, iconLabel, labels, focusInput, revealSignal, onContentPointerDown, children }: {
   host: HTMLElement;
   /** The workspace panel; the composer lives inside its body below the tab strip. */
   bounds: HTMLElement | null;
@@ -55,6 +55,7 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
   iconLabel: string;
   labels: { region: string; grip: string; snapHint: string };
   focusInput(): void;
+  revealSignal?: number;
   /** A pointer went down in the panel outside the composer. */
   onContentPointerDown?(): void;
   children: (api: FloatingComposerApi) => ReactNode;
@@ -168,6 +169,14 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
     });
     return () => cancelAnimationFrame(frame);
   }, [collapsed, focusInput, releaseFocus]);
+
+  const lastReveal = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (revealSignal === undefined || lastReveal.current === revealSignal) return;
+    lastReveal.current = revealSignal;
+    if (collapsed) expand(true);
+    else focusInput();
+  }, [collapsed, expand, focusInput, revealSignal]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

@@ -9,7 +9,7 @@ export interface HostedContribution {
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
   /** Reviewed host artwork key; never arbitrary plugin HTML or executable code. */
-  icon?: "drawing" | "design";
+  icon?: "drawing" | "design" | "video";
   /** A previous activation/checkpoint remains available after uninstall. */
   hasRetainedData?: boolean;
   /** Catalog blurb, shown before the plugin is enabled. */
@@ -24,6 +24,8 @@ export interface HostedPluginCard {
   updateDiagnostic?: { hostVersion: string; checkedAt: string; status: "available" | "up-to-date" | "failed"; version?: string; message: string; code?: string };
   /** Manifest-only, integrity-qualified served documents, never arbitrary package paths. */
   documentUrl?: string; controllerUrl?: string; contribution?: HostedContribution;
+  /** Reviewed browser features the host delegates to this plugin's frames (iframe `allow`), e.g. a nested editor's microphone. */
+  frameAllow?: string[];
 }
 /** A plugin asked to lift a background session's read-only restriction; only the user can answer. */
 export interface HostedExecuteApproval { id: string; pluginId: string; sessionId: string; title: string }
@@ -41,9 +43,15 @@ export interface HostedActionInput {
   /** Host adapter attaches these, never the iframe. Used ONLY for bounded flush-action admission. */
   viewToken?: string; mountId?: string;
 }
+export interface HostedPalette {
+  background: string; surface: string; text: string; muted: string; border: string;
+  hover: string; accent: string; accentText: string; danger: string;
+}
 export interface HostedMount {
   kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;
   locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string; visible?: boolean; title?: string;
+  /** Resolved host colors for a frame's own chrome; new fields are optional for older hosts. */
+  palette?: HostedPalette;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true };
 }

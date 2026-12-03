@@ -6,8 +6,18 @@ export const BROWSER_WASM_CAPABILITY = "browser.wasm";
  * Adds only `'wasm-unsafe-eval'` (never `'unsafe-eval'`): WebAssembly compilation, not JS eval.
  * Granted when the reviewed host policy AND the package manifest both ask for it.
  */
-export function hostedFrameCsp(options: { wasm?: boolean } = {}): string {
-  return options.wasm ? HOSTED_FRAME_CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : HOSTED_FRAME_CSP;
+export function hostedFrameCsp(options: { wasm?: boolean; frames?: readonly string[] } = {}): string {
+  let csp = options.wasm ? HOSTED_FRAME_CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : HOSTED_FRAME_CSP;
+  // Exact loopback origins of services the host itself runs for this plugin (never a wildcard, never a remote host).
+  const frames = (options.frames ?? []).filter(origin => /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin));
+  if (frames.length) csp = csp.replace("object-src 'none'", `frame-src ${frames.join(" ")}; object-src 'none'`);
+  return csp;
+}
+/** Capability string a package must declare (with manifest `browser.frames: [service]`) to embed a host-run service. */
+export const BROWSER_FRAMES_CAPABILITY = "browser.frames";
+export function manifestRequestsFrames(manifest: unknown, service: string): boolean {
+  const m = manifest as { browser?: { frames?: unknown }; capabilities?: unknown } | null;
+  return !!m && Array.isArray(m.browser?.frames) && m.browser.frames.includes(service) && Array.isArray(m.capabilities) && m.capabilities.includes(BROWSER_FRAMES_CAPABILITY);
 }
 export function manifestRequestsWasm(manifest: unknown): boolean {
   const m = manifest as { browser?: { wasm?: unknown }; capabilities?: unknown } | null;

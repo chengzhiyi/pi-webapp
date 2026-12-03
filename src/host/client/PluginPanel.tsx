@@ -98,7 +98,8 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
   return { controller, snapshot, panelId, owners, contexts, contextVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
-export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd }: {
+export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer }: {
+  fillComposer?: WorkbenchPanelProps["fillComposer"];
   panel: ReturnType<typeof usePluginPanel>; width: number; narrow: boolean; focus: boolean; onExitFocus: () => void;
   plugins: readonly LoadedPlugin[]; props: PluginHostProps; cwd?: string;
 }) {
@@ -186,7 +187,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
           const { plugin, contribution } = registered;
           panel.owners.set(tab.id, plugin.id);
           const Component = contribution.component;
-          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
+          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} fillComposer={visible ? fillComposer : undefined} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
         }
         return <PluginSlot plugins={plugins} slot="rightbar.panel" props={{ ...props, panelId: tab.contentId }} />;
       }}

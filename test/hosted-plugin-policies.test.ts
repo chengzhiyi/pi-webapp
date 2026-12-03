@@ -52,7 +52,7 @@ async function run(t: { after(fn: () => Promise<void>): void }, tool: { name: st
   return integration;
 }
 test("policy registry: built-in policies are reviewed ids only; unknown ids are unreviewed", () => {
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], ["@chengzhiyi/pi-excalidraw", "@chengzhiyi/pi-pencil"]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], ["@chengzhiyi/pi-excalidraw", "@chengzhiyi/pi-pencil", "@chengzhiyi/pi-video"]);
   assert.throws(() => policyFor(DEFAULT_POLICIES, ID), { code: "unreviewed_plugin" });
 });
 test("pencil policy reviews File → Open: import plus chunked upload for inputs over the request limit", () => {
