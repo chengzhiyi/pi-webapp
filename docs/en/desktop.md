@@ -83,13 +83,13 @@ After the first start, confirm the version: on macOS choose **pi → 关于 pi**
 
 ### Preview a website {#web-preview}
 
-Click an HTTP(S) link in the conversation to open it in **Web Preview** on the right, reusing the conversation's preview tab. To use your system browser instead, hold `Command` (macOS) or `Ctrl` (Windows/Linux) while clicking.
+Click an HTTP(S) link in the conversation to open it in a new **Web Preview** tab on the right, without replacing other pages. To use your system browser instead, hold `Command` (macOS) or `Ctrl` (Windows/Linux) while clicking.
 
-You can also open **Web Preview** from the workbench. Enter an address such as `example.com`, `localhost:5173`, or `192.168.1.20:8080`, or type keywords and press Enter to search Google in the same panel. To search for something that looks like a URL, start with `? `, for example `? site:github.com pi-webapp`. Keywords are sent to Google only when you submit them.
+Use **+ → Web Preview** in the workbench to add a blank preview tab. Enter an address such as `example.com`, `localhost:5173`, or `192.168.1.20:8080`, or type keywords and press Enter to search Google in the same panel. To search for something that looks like a URL, start with `? `, for example `? site:github.com pi-webapp`. Keywords are sent to Google only when you submit them.
 
 Bare domains default to HTTPS; IPs, local domains and addresses with an explicit port default to HTTP. For a single-word network hostname, include `http://` or `https://`.
 
-Use the toolbar to go back, go forward, reload, copy the current address, or open it in your system browser. Collapsing the right sidebar or switching tabs keeps the page loaded; closing the tab releases it.
+Use the toolbar to go back, go forward, reload, copy the current address, or open it in your system browser. Each tab has its own address and history. Collapsing the right sidebar or switching tabs keeps the page loaded; closing a tab releases only that page. In the fullscreen workbench, use the Chat button to show or hide the current conversation without leaving the page or losing your draft.
 
 The preview is built into the desktop app. It does not share Pi's session or access Pi's server. Local files, popups and downloads are not supported; use your system browser for workflows that need them.
 

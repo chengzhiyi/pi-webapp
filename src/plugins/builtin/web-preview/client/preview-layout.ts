@@ -1,6 +1,6 @@
 import type { Bounds } from "./desktop-api.ts";
 
-const overlays = '[role="dialog"][aria-modal="true"], dialog[open], [role="menu"]';
+const overlays = '[role="dialog"][aria-modal="true"], dialog[open], [role="menu"], [data-floating-composer] [data-trigger-menu]';
 const hidden = '[hidden], [aria-hidden="true"], [inert]';
 
 function viewportBounds(anchor: HTMLElement): Bounds | null {

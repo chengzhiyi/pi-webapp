@@ -103,7 +103,7 @@ test("diagnostics explain every kind of bad dev configuration", async t => {
   assert.equal(sources.notices().length, 5, messages.join("\n"));
   assert.match(messages[0]!, /missing: directory does not exist/);
   assert.match(messages[1]!, /package\.json not found/); assert.match(messages[2]!, /not valid JSON/);
-  assert.match(messages[3]!, /@x\/y is not an official plugin \(official: @chengzhiyi\/pi-excalidraw, @chengzhiyi\/pi-pencil\)\. Describe it in package\.json "piWebappCatalog"/); assert.match(messages[4]!, /not a valid hosted v2 manifest/);
+  assert.match(messages[3]!, /@x\/y is not an official plugin \(official: @chengzhiyi\/pi-excalidraw, @chengzhiyi\/pi-pencil, @chengzhiyi\/pi-video\)\. Describe it in package\.json "piWebappCatalog"/); assert.match(messages[4]!, /not a valid hosted v2 manifest/);
   assert.deepEqual([...sources.roots], [[DEV_ID, good]]); assert.equal(sources.enabled, true);
   assert.deepEqual(sources.catalog.map(p => [p.id, p.name, p.official]), [[DEV_ID, "Tasks", false]], "self-described, never labelled official");
   assert.deepEqual(sources.policies.get(DEV_ID)?.actions, ["get"]);

@@ -41,6 +41,18 @@ PI_WEBAPP_AUTO_OPEN=1 pi
 
 只有这种情况才需要 `1`。对后台启动器来说，阻止浏览器自动打开的办法是 `PI_WEBAPP_AUTO_OPEN=0`（见[环境变量](./reference/environment)）。
 
+## 固定端口与 Docker {#fixed-ports-and-docker}
+
+启动 `pi` 前设置 `PI_WEBAPP_LISTEN_PORT`，手动运行 `/web` 和自动启动就都会使用这个端口。未设置时由系统分配空闲端口。配置无效或绑定失败时，只会阻止 Web 服务启动，不会退出 Pi，也不会换用其他端口。
+
+使用 Docker 时，只向宿主机的回环地址发布端口，例如 `docker run -it -p 127.0.0.1:3000:3000 …`。在已安装 pi-webapp 扩展的容器里，这样启动 Pi：
+
+```bash
+PI_WEBAPP_LISTEN_HOST=0.0.0.0 PI_WEBAPP_LISTEN_PORT=3000 pi
+```
+
+进入 Pi 后输入 `/web`，或在启动命令中加上 `PI_WEBAPP_AUTO_OPEN=1`，让交互式 Pi 自动启动 Web 服务。在宿主机浏览器中打开 Pi 显示的完整地址（包括 `/#<token>`）。如果宿主机映射到了不同端口，只改地址中的端口，保留令牌。不要分享令牌。在容器之外，可以不设置 `PI_WEBAPP_LISTEN_HOST`，默认只监听 `127.0.0.1`。
+
 ## 更新
 
 在普通 shell 里执行，不要在 Pi 里：

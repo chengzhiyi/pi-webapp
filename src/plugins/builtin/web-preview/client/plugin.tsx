@@ -10,7 +10,7 @@ export default defineWebPlugin<WorkbenchPluginDefinition>({
   id: WEB_PREVIEW_ID, apiVersion: 1, activate() {},
   workbench: {
     apiVersion: 1,
-    entry: { category: "workspace", kind, label, description: { zh: "在工作区打开网页", en: "Open websites in the workspace" }, icon: IconGlobeOutlineRegular },
+    entry: { category: "workspace", kind, label, multiple: true, description: { zh: "在工作区打开网页", en: "Open websites in the workspace" }, icon: IconGlobeOutlineRegular },
     panels: [{ kind, component: p => {
       const api = desktopWebPreview();
       if (!api) return null;

@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useRef } from "react";
 import type { ComposerCommand } from "../../../../src/host/client/composer-commands.ts";
 import { IconCompactOutlineRegular, IconDataOutlineRegular, IconNewChatOutlineRegular, IconPaperclipOutlineRegular } from "../shared/primitives/icons/index.tsx";
 import { useAnchoredMaxHeight } from "../primitives/useAnchoredMaxHeight.ts";
+import { commandBadgeView } from "./CommandBadge.tsx";
 import { MenuSurface } from "../shared/primitives/MenuSurface.tsx";
 import css from "./MenuView.module.css";
 import { localize as t } from "../locale/preference.ts";
@@ -29,23 +30,28 @@ export function PiCommandMenu({ commands, active, onHover, onPick, grouped = tru
   }, [active, commands.length]);
   return <MenuSurface ref={menu} className={css.menu} data-trigger-menu="" style={{ maxHeight }}>
     <div className={css.viewport} role="listbox" aria-label={t("指令", "Commands")} aria-activedescendant={commands[active] ? `pi-command-${active}` : undefined}>
-      {commands.map((command, index) => <Fragment key={`${command.pluginId ?? "pi"}:${command.name}`}>
-        {grouped && (index === 0 || command.section !== commands[index - 1]?.section) && <div className={css.sectionTitle} role="presentation">{command.section === "add" ? t("添加", "Add") : t("指令", "Commands")}</div>}
-        <button
-          id={`pi-command-${index}`}
-          type="button"
-          role="option"
-          aria-selected={index === active}
-          className={`${css.item} ${index === active ? css.active : ""}`}
-          onMouseDown={(event) => { event.preventDefault(); onPick(command); }}
-          onMouseMove={index === active ? undefined : () => onHover(index)}
-        >
-          {command.icon && <span className={css.itemIcon} aria-hidden><command.icon size={14} /></span>}
-          <span className={css.itemName}>{command.label ?? command.name}</span>
-          {command.label && command.label.toLowerCase() !== command.name.toLowerCase() && <span className={css.itemAlias}>{command.name}</span>}
-          {command.description && <span className={css.itemDescription}>{command.description}</span>}
-        </button>
-      </Fragment>)}
+      {commands.map((command, index) => {
+        const Icon = commandBadgeView(`/${command.name}`, command.label, command.icon).icon;
+        return <Fragment key={`${command.pluginId ?? "pi"}:${command.name}`}>
+          {grouped && (index === 0 || command.section !== commands[index - 1]?.section) && <div className={css.sectionTitle} role="presentation">{command.section === "add" ? t("添加", "Add") : t("指令", "Commands")}</div>}
+          <button
+            id={`pi-command-${index}`}
+            type="button"
+            role="option"
+            aria-selected={index === active}
+            className={`${css.item} ${index === active ? css.active : ""}`}
+            onMouseDown={(event) => { event.preventDefault(); onPick(command); }}
+            onMouseMove={index === active ? undefined : () => onHover(index)}
+          >
+            <span className={css.itemIcon} aria-hidden><Icon size={14} /></span>
+            <span className={css.commandTitle}>
+              <span className={css.itemName}>{command.label ?? command.name}</span>
+              {command.label && command.label.toLowerCase() !== command.name.toLowerCase() && <span className={css.itemAlias}>{command.name}</span>}
+            </span>
+            {command.description && <span className={css.itemDescription} title={command.description}>{command.description}</span>}
+          </button>
+        </Fragment>;
+      })}
       {commands.length === 0 && <div className={css.groupTitle}>{t("没有匹配的指令", "No matching commands")}</div>}
     </div>
   </MenuSurface>;

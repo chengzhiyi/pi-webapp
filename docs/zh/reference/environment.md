@@ -10,6 +10,8 @@
 | --- | --- | --- |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi 的数据目录。会话、凭据、模型配置和 pi-webapp 自己的状态（`pi-web/`）都在它下面。开头的 `~` 会被展开。 |
 | `PI_WEBAPP_AUTO_OPEN` | 未设置 | 对**后台启动器**：`0` 会阻止它打开浏览器。对 **`pi` 终端界面**：`1` 会在 Pi 启动时自动运行 `/web`。其他取值都不起作用。 |
+| `PI_WEBAPP_LISTEN_HOST` | `127.0.0.1` | 对 **`pi` 终端界面**：只支持 `127.0.0.1` 或 `0.0.0.0`。需要 [Docker 本地端口映射](../use-from-pi#fixed-ports-and-docker)时使用 `0.0.0.0`。用 `pi-webapp` 命令启动时改用 `--host`。 |
+| `PI_WEBAPP_LISTEN_PORT` | 由系统分配 | 对 **`pi` 终端界面**：指定 `1` 到 `65535` 的固定端口。未设置或留空时自动分配。端口无效或不可用时会报错，不会换用其他端口。用 `pi-webapp` 命令启动时改用 `--port`。 |
 | `PI_WEB_SENTRY_ENABLED` | 未设置（关闭） | `true` 会开启 Sentry 错误上报。其他任何值都保持关闭。 |
 | `PI_WEB_SENTRY_DSN` | 内置项目 | 开启上报时报告发往哪里。单独设置没有作用。 |
 | `PI_WEB_SENTRY_BROWSER_DSN`、`PI_WEB_SENTRY_NODE_DSN` | `PI_WEB_SENTRY_DSN` 的值 | 同上，只是分别为页面和服务单独设置。 |

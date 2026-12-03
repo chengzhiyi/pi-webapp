@@ -26,7 +26,7 @@ export function installWebPreviewIpc(getPreview, getBackendUrl) {
 /** The guest never sees the Pi renderer's preload, credentials, or Electron session. */
 export class WebPreview {
   entries = new Map();
-  attached = null;
+  attached = new Set();
 
   constructor(window, getBackendUrl, openExternal) {
     this.window = window;
@@ -49,7 +49,7 @@ export class WebPreview {
     });
     this.host.on("render-process-gone", () => this.clear());
     this.host.once("destroyed", () => this.dispose());
-    window.on("resize", () => { if (this.attached) this.syncView(this.attached); });
+    window.on("resize", () => { for (const entry of this.attached) this.syncView(entry); });
   }
 
   rejectDownload = event => event.preventDefault();
@@ -104,16 +104,14 @@ export class WebPreview {
       previewBounds(entry.bounds, this.window.getContentBounds(), this.host.getZoomFactor());
     if (!bounds) { this.detach(entry); return; }
     entry.view.setBounds(bounds);
-    if (this.attached !== entry) {
-      if (this.attached) this.detach(this.attached);
+    if (!this.attached.has(entry)) {
       this.window.contentView.addChildView(entry.view);
-      this.attached = entry;
+      this.attached.add(entry);
     }
   }
 
   detach(entry) {
-    if (this.attached !== entry) return;
-    this.attached = null;
+    if (!this.attached.delete(entry)) return;
     if (this.window.isDestroyed()) return;
     const contents = entry.view.webContents;
     const focused = !contents.isDestroyed() && contents.isFocused();

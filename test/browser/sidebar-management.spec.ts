@@ -20,7 +20,7 @@ async function fixture(page: Page, showcase = false) {
     { id: "a4", workspaceId: "a", path: null, name: "A long conversation title that should keep its trailing time readable", modified: new Date(Date.now() - 2 * 3_600_000).toISOString(), idle: true },
   );
   const listing = () => ({ items, sessions, activeId });
-  const snapshot = (): SessionView => ({ schemaVersion: 1, sessionId: current, cwd: `/${activeId}`, name: sessions.find(s => s.id === current)!.name,
+  const snapshot = (): SessionView => ({ schemaVersion: 1, sessionId: current, cwd: items.find(item => item.id === activeId)!.path, name: sessions.find(s => s.id === current)!.name,
     model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] });
   const publish = () => { bridge.publish({ type: "snapshot", session: snapshot() }); bridge.publish({ type: "workspaces", value: listing() }); };
   const host: BridgeHost = {
@@ -30,12 +30,17 @@ async function fixture(page: Page, showcase = false) {
     async newSessionInWorkspace(id) {
       activeId = id; current = `new-${++sequence}`;
       sessions.push({ id: current, workspaceId: id, path: null, name: `New chat ${sequence}`, modified: "2026-01-02", idle: true }); publish();
+      return current;
     },
     async selectSession(workspaceId, id) { activeId = workspaceId; current = id; publish(); },
     async setModel() {}, async setThinkingLevel() {},
     config: () => ({ projectTrusted: true, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
     async updateConfig() { return this.config(); }, async workspaces() { return listing(); },
-    async addWorkspace() {}, async selectWorkspace() {},
+    async addWorkspace(path) {
+      items.push({ id: "added", path, title: "New project" });
+      return this.newSessionInWorkspace("added");
+    },
+    async selectWorkspace() {},
     async removeWorkspace(id) { removed++; items.splice(items.findIndex(item => item.id === id), 1); publish(); },
   };
   bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
@@ -170,6 +175,69 @@ test("new sessions reveal a collapsed active group and clear filters without los
     await page.getByRole("button", { name: /在 Workspace A 新建会话|Create a session in Workspace A/ }).click();
     await expect(page.getByRole("searchbox")).toHaveValue("");
     await expect(workspace(page, "New chat 2")).toHaveAttribute("aria-current", "page");
+  } finally { await f.bridge.close(); }
+});
+
+test("the welcome composer can change project before sending without losing its draft", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = await fixture(page);
+  try {
+    const composer = page.getByRole("textbox");
+    await composer.fill("Work on this in B");
+    const uploads: string[] = [];
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (url.pathname === "/api/attachment" && response.ok()) uploads.push(url.searchParams.get("sessionId")!);
+    });
+    await page.locator('input[type="file"]').setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello project") });
+    const send = page.getByRole("button", { name: /^(发送消息|Send message)$/ });
+    await expect(send).toBeEnabled();
+    const picker = page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*Workspace A/ });
+    await picker.click();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeFocused();
+    await expect(composer).toHaveText("Work on this in B");
+    await picker.press("ArrowDown");
+    const current = page.getByRole("menuitemradio", { name: /Workspace A/ });
+    await expect(current).toBeFocused();
+    await expect(current).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitemradio", { name: /Workspace B/ })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(workspace(page, "New chat 1")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*Workspace B/ })).toBeVisible();
+    await expect(composer).toHaveText("Work on this in B");
+    await expect(page.getByRole("group", { name: /待发送附件|Pending attachments/ })).toContainText("note.txt");
+    await expect(send).toBeEnabled();
+    expect(uploads).toEqual(["a1", "new-1"]);
+    await send.click();
+    await expect.poll(() => f.sent).toEqual([{ sessionId: "new-1", text: expect.stringMatching(/Work on this in B[\s\S]*note\.txt/) }]);
+    await expect(page.getByRole("button", { name: /^(切换项目目录|Switch project directory)/ })).toHaveCount(0);
+  } finally { await f.bridge.close(); }
+});
+
+test("the welcome picker can browse to a directory not yet in the workspace list on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/directory/capability", route => route.fulfill({ json: { kind: "browse" } }));
+  await page.route("**/api/directory/list", route => route.fulfill({
+    json: { path: "/projects", home: "/projects", crumbs: [{ path: "/projects", name: "projects", hidden: false }], entries: [], truncated: false },
+  }));
+  const f = await fixture(page);
+  try {
+    await page.getByRole("textbox").fill("Keep this while browsing");
+    const picker = page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*Workspace A/ });
+    const browse = page.getByRole("menuitem", { name: /浏览其他目录|Browse for a directory/ });
+    const dialog = page.getByRole("dialog", { name: /选择工作区目录|Select workspace directory/ });
+    await picker.click();
+    await browse.click();
+    await dialog.getByRole("button", { name: /^(取消|Cancel)$/ }).click();
+    await expect(picker).toBeFocused();
+    await picker.click();
+    await browse.click();
+    await dialog.getByRole("button", { name: /^(打开|Open)$/ }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*New project/ })).toHaveAttribute("title", "/projects");
+    await expect(page.getByRole("textbox")).toHaveText("Keep this while browsing");
   } finally { await f.bridge.close(); }
 });
 

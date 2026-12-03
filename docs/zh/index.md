@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp 使用指南
 
 release:
-  label: pi 0.1.58
-  text: 子代理任务历史与命令行服务管理
-  link: /zh/changelog#v0-1-58
+  label: pi 0.1.59
+  text: 视频工作区、网页预览多标签与项目选择
+  link: /zh/changelog#v0-1-59
 
 hero:
   name: pi-webapp

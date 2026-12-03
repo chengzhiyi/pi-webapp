@@ -13,6 +13,8 @@ export interface WorkbenchPanelProps {
   renderMarkdown(text: string, pathImages?: { resolve(value: string): string | undefined }): ReactNode;
   open(kind: string, contentId: string, title: string): void;
   sendMessage(text: string): Promise<void>;
+  /** Fill the focused workspace composer's draft without sending it. */
+  fillComposer?(text: string): void;
   resource<T>(create: () => T, dispose?: (value: T) => void, activate?: (value: T, active: boolean) => void): T;
   /**
    * Describe what this tab currently shows, for prompts addressed to it from the floating composer.

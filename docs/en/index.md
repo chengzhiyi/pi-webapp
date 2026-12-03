@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: pi 0.1.58
-  text: Subagent history and CLI service commands
-  link: /changelog#v0-1-58
+  label: pi 0.1.59
+  text: Video workspace, preview tabs and project picker
+  link: /changelog#v0-1-59
 
 hero:
   name: pi-webapp

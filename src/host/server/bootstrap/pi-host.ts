@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
-import { contentBlocks, projectSession, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
+import { contentBlocks, projectSession, sessionTitleFromPrompt, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
 import { sessionsForWorkspace } from "../sessions/sessions-for-workspace.ts";
@@ -207,7 +207,7 @@ async function workspaceList(): Promise<WorkspaceListView> {
       else shared.bridge?.reportError?.(cause, { stage: "workspace_sessions" });
       return [];
     });
-    const rows: WorkspaceSessionView[] = saved.map((session) => ({ id: session.id, workspaceId: workspace.id, path: session.path, name: session.name || session.firstMessage?.slice(0, 50) || "", modified: session.modified.toISOString(), idle: true }));
+    const rows: WorkspaceSessionView[] = saved.map((session) => ({ id: session.id, workspaceId: workspace.id, path: session.path, name: sessionTitleFromPrompt(session.name, session.firstMessage), modified: session.modified.toISOString(), idle: true }));
     for (const session of retained.filter(session => session.cwd === workspace.path)) {
       // Empty chats appear only while open, so "New session" never leaves blank rows behind.
       if (session.blank && session.sessionId !== active.sessionId) continue;
@@ -237,7 +237,7 @@ async function publishWorkspaces(): Promise<void> {
   catch (cause) { shared.bridge?.reportError?.(cause, { stage: "workspace_list" }); }
 }
 
-async function selectWorkspace(id: string, fresh = false): Promise<void> {
+async function selectWorkspace(id: string, fresh = false): Promise<string> {
   const workspace = shared.workspaces?.get(id);
   if (!workspace) throw new Error("工作区不存在");
   await requireWorkspaceDirectory(workspace.path);
@@ -245,16 +245,17 @@ async function selectWorkspace(id: string, fresh = false): Promise<void> {
     shared.selected = "tui";
     shared.activeWorkspaceId = id;
     shared.bridge?.publish({ type: "stream", message: null });
-    shared.bridge?.publish({ type: "snapshot", session: snapshot() });
   } else {
     if (!shared.workspaceSessions) throw new Error("Pi 工作区服务不可用");
     // Repeated "new session" clicks reuse the untouched chat instead of piling up empty ones.
     if (!fresh || !await shared.workspaceSessions.reuseBlank(workspace.path)) await shared.workspaceSessions.open(workspace.path, fresh ? "new" : "continue");
     shared.selected = "sdk";
     shared.activeWorkspaceId = id;
-    shared.bridge?.publish({ type: "snapshot", session: snapshot() });
   }
+  const session = snapshot();
+  shared.bridge?.publish({ type: "snapshot", session });
   await publishWorkspaces();
+  return session.sessionId;
 }
 
 /** A chat may be renamed or deleted only through the workspace that lists it. */
@@ -620,11 +621,11 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             async workspaces() { return workspaceList(); },
             async addWorkspace(path, create) {
               const workspace = await shared.workspaces!.add(path, create);
-              try { await selectWorkspace(workspace.id, true); }
+              try { return await selectWorkspace(workspace.id, true); }
               catch (error) { await publishWorkspaces(); throw error; }
             },
             async selectWorkspace(id) { await selectWorkspace(id); },
-            async newSessionInWorkspace(id) { await selectWorkspace(id, true); },
+            async newSessionInWorkspace(id) { return selectWorkspace(id, true); },
             async removeWorkspace(id) {
               if (id === shared.activeWorkspaceId) throw new Error("请先切换到其他工作区");
               await shared.workspaces!.remove(id);
@@ -765,7 +766,15 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await shared.workspaceSessions?.session?.modelRuntime.refresh({ allowNetwork: false });
             },
             commands() {
-              return shared.selected === "tui" ? (shared.pi?.getCommands() ?? []).filter((command) => command.name !== "web" && command.name !== "web-dev-reload").map((command) => ({ name: command.name, description: command.description })) : [];
+              const workspace = shared.workspaceSessions?.session;
+              const commands = shared.selected === "tui" ? shared.pi?.getCommands() ?? [] : [
+                ...(workspace?.extensionRunner.getRegisteredCommands() ?? [])
+                  .map(({ invocationName, description }) => ({ name: invocationName, description })),
+                ...(workspace?.settingsManager.getEnableSkillCommands() ? workspace.resourceLoader.getSkills().skills : [])
+                  .map(({ name, description }) => ({ name: `skill:${name}`, description })),
+              ];
+              return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload")
+                .map(({ name, description }) => ({ name, description }));
             },
             async compact(sessionId) {
               activeSession(sessionId);
