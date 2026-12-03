@@ -10,6 +10,8 @@ Set a variable in the environment of the process that **starts** the service: th
 | --- | --- | --- |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi's data folder. Sessions, credentials, model configuration and pi-webapp's own state (`pi-web/`) all live under it. A leading `~` is expanded. |
 | `PI_WEBAPP_AUTO_OPEN` | unset | With the **background launcher**: `0` stops it from opening a browser. With the **`pi` terminal interface**: `1` runs `/web` automatically when Pi starts. Any other value does nothing. |
+| `PI_WEBAPP_LISTEN_HOST` | `127.0.0.1` | With the **`pi` terminal interface**: only `127.0.0.1` or `0.0.0.0` is supported. Use `0.0.0.0` for [local Docker port mappings](../use-from-pi#fixed-ports-and-docker). With `pi-webapp`, use `--host` instead. |
+| `PI_WEBAPP_LISTEN_PORT` | OS-assigned | With the **`pi` terminal interface**: a fixed port from `1` to `65535`. Unset or empty means automatic. An invalid or unavailable port fails without falling back. With `pi-webapp`, use `--port` instead. |
 | `PI_WEB_SENTRY_ENABLED` | unset (off) | `true` turns on Sentry error reporting. Anything else keeps it off. |
 | `PI_WEB_SENTRY_DSN` | built-in project | Where reports go when reporting is enabled. Has no effect on its own. |
 | `PI_WEB_SENTRY_BROWSER_DSN`, `PI_WEB_SENTRY_NODE_DSN` | the value of `PI_WEB_SENTRY_DSN` | The same, set separately for the page and the service. |

@@ -41,6 +41,18 @@ PI_WEBAPP_AUTO_OPEN=1 pi
 
 This is the one case where `1` matters. For the background launcher, `PI_WEBAPP_AUTO_OPEN=0` is how you stop the browser from opening (see [Environment variables](./reference/environment)).
 
+## Fixed ports and Docker {#fixed-ports-and-docker}
+
+Set `PI_WEBAPP_LISTEN_PORT` before starting `pi` to use a fixed port with `/web` or automatic startup. Leave it unset to let the OS choose a free port. An invalid value or a bind error stops the Web service from starting, not Pi; it won't pick a different port.
+
+For Docker, publish the port only on the host's loopback interface, for example `docker run -it -p 127.0.0.1:3000:3000 …`. Inside the container with the Pi package installed, start Pi like this:
+
+```bash
+PI_WEBAPP_LISTEN_HOST=0.0.0.0 PI_WEBAPP_LISTEN_PORT=3000 pi
+```
+
+Run `/web` in Pi, or add `PI_WEBAPP_AUTO_OPEN=1` to the command to start the Web service automatically in interactive Pi. Open the full address shown in Pi (including `/#<token>`) in a browser on the Docker host. If you published a different host port, change only the port in that address. Keep the token private. Outside Docker, leave `PI_WEBAPP_LISTEN_HOST` unset to listen only on `127.0.0.1`.
+
 ## Update
 
 From a normal shell, not inside Pi:
