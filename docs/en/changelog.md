@@ -7,7 +7,21 @@ pi-webapp ships two ways. The npm package (the web launcher, and the service ins
 ## Unreleased {#unreleased}
 
 - On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It keeps the previous build for rollback and requires an installer with the project's update key.
-- In a compatible desktop build, links in conversations open in **Web Preview** by default. Use the preview toolbar to open the page in your system browser instead. See [Preview a website](./desktop#web-preview).
+
+## pi 0.1.59 · 2026-12-04 {#v0-1-59}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
+
+### Highlights
+
+- **Video workspace (optional).** Ask Pi to create a video with OpenFilm, adjust it in Studio, and let Pi continue without losing your edits. The separately published **Video** plugin is installed from **Plugins → Official plugins** once available. It requires `ffmpeg` and downloads OpenFilm and its browser (about 130 MB) on first use.
+- **Multiple Web Preview tabs.** In a compatible desktop build, conversation links open in separate preview tabs by default, each with its own history. In fullscreen, use **Chat** to return to the current conversation without closing the page or losing your draft. See [Preview a website](./desktop#web-preview).
+- **Choose the project before you send.** In a new chat, use the project name below the message box to switch workspaces or browse for another directory when available. See [Choose a project directory](./sessions#choose-project-directory).
+
+### Improvements and fixes
+
+- The `/` menu in Web workspaces shows the Pi extension commands registered in the current session. Select a command or type it directly; commands that require terminal UI still need the terminal. Skills and extension commands now use the same style of badge in the message box.
+- With pi-webapp installed as a Pi package, set a fixed listening port for `/web` or automatic startup. If the configured port is invalid or occupied, the Web service won't start, but Pi keeps running. See [Fixed ports and Docker](./use-from-pi#fixed-ports-and-docker).
 
 ## pi 0.1.58 · 2026-11-28 {#v0-1-58}
 
@@ -20,9 +34,6 @@ Stable npm release. Install it with **Update and restart** in the web launcher o
 
 ### Improvements and fixes
 
-- With pi-webapp installed as a Pi package, set a fixed listening port for `/web` or automatic startup. See [Fixed ports and Docker](./use-from-pi#fixed-ports-and-docker).
-- Open multiple **Web Preview** tabs in the desktop workbench, and keep using the same chat while browsing in fullscreen.
-- The `/` menu in Web workspaces now shows the Pi extension commands registered in the current session. Select a command from the menu or type it directly; commands that require terminal UI still need the terminal.
 - If closing a plugin tab fails to save, the tab stays open and can still respond to later save requests from plugin updates or uninstall.
 - The workbench **Start** tab uses compact cards grouped by tool type. Cards reflow when you resize or split the pane, and **Web Preview** appears only where the desktop preview is available.
 - From a browser opened by the local Pi launcher, use the file **Open** menu to open workspace files in system apps or reveal them in the file manager on macOS and Windows.
