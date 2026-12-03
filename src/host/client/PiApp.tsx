@@ -18,7 +18,8 @@ import { subagentTitle } from "./subagent-session-labels.ts";
 import { MarkdownDelegateProvider } from "../../../web/src/ui/shared/primitives/markdown/MarkdownDelegate.tsx";
 import { workspacePreviewPath } from "../../../web/src/ui/workspace-path.ts";
 import { PluginPanel, PluginPanelExpand, usePluginPanel } from "./PluginPanel.tsx";
-import { getPane, getTab } from "../../../web/src/ui/shared/dockkit/index.ts";
+import { dockPaneIds, getPane, getTab } from "../../../web/src/ui/shared/dockkit/index.ts";
+import { randomUUID } from "./random-uuid.ts";
 import { PluginInteraction, PluginSlot, PluginToolView, useWebPlugins } from "./plugin-runtime.tsx";
 import { useHostedPlugins } from "./hosted/runtime.tsx";
 import { ExecuteApprovalPrompt } from "./hosted/ExecuteApprovalPrompt.tsx";
@@ -165,7 +166,7 @@ export function PiApp() {
   const previewApi = bridge.session ? desktopWebPreview() : undefined;
   const openChatLink = useCallback((url: string) => {
     if (!previewApi) return;
-    const tabId = panel.openContent(WEB_PREVIEW_KIND, "workspace", WEB_PREVIEW_LABEL[locale], undefined, WEB_PREVIEW_ID);
+    const tabId = panel.openContent(WEB_PREVIEW_KIND, randomUUID(), WEB_PREVIEW_LABEL[locale], undefined, WEB_PREVIEW_ID);
     void webPreviewModel(previewApi, panel.resourceFor(tabId)).open(url);
     closeSidebar();
   }, [previewApi, panel.openContent, panel.resourceFor, locale, closeSidebar]);
@@ -203,8 +204,12 @@ export function PiApp() {
     setLayout(previous => ({ ...previous, rightbarFocus: false }));
     if (panel.controller.getSnapshot().state.mode === "fullscreen") panel.controller.setMode("push");
   }, [layout.viewportWidth, panel.controller]);
+  const dockedComposer = Boolean(previewApi) && dockPaneIds(panel.snapshot.state).some(paneId => {
+    const id = getPane(panel.snapshot.state, paneId).activeTabId;
+    return Boolean(id && getTab(panel.snapshot.state, id).kind === WEB_PREVIEW_KIND);
+  });
   const floating: FloatingTarget | null = floatingEligible && floatingHost && floatingPanel
-    ? { host: floatingHost, panel: floatingPanel, context: floatingContext, onShowConversation: showConversation }
+    ? { host: floatingHost, panel: floatingPanel, context: floatingContext, docked: dockedComposer, onShowConversation: showConversation }
     : null;
   const markdownLabels = useMarkdownLabels();
   const renderMarkdown = useCallback((text: string, pathImages?: { resolve(value: string): string | undefined }) => <LazyMarkdownText text={text} pathImages={pathImages} labels={markdownLabels} />, [markdownLabels]);

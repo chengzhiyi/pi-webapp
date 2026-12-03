@@ -15,6 +15,7 @@ import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type
 import filesCss from "../../../web/src/ui/workbench/WorkspacePanel.module.css";
 import { hostedFrames } from "./hosted/frame-adapter.ts";
 import { desktopWebPreview, loadDesktopWorkbenchPlugin, WEB_PREVIEW_ID } from "../../plugins/builtin/client.ts";
+import { WEB_PREVIEW_KIND, webPreviewModel } from "../../plugins/builtin/web-preview/client/public.ts";
 
 interface SessionDock {
   controller: DockController; resources: Map<string, TabResource>; owners: Map<string, string>;
@@ -191,6 +192,10 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
       }}
       renderTabTitle={tab => {
         if (tab.kind === "guide") return t("tab.guide.title");
+        if (tab.kind === WEB_PREVIEW_KIND) {
+          const api = desktopWebPreview();
+          if (api) return <WebPreviewTabTitle model={webPreviewModel(api, panel.resourceFor(tab.id))} fallback={tab.title} />;
+        }
         const registered = panels.find(item => item.contribution.kind === tab.kind);
         if (registered) return <span className={filesCss.title}>{registered.contribution.title?.(tab.contentId, tab.title) ?? tab.title}</span>;
         return <PluginSlot plugins={plugins} slot="rightbar.title" props={{ ...props, panelId: tab.contentId }} />;
@@ -198,6 +203,16 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
       chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} />} />
     </div>
   </div>;
+}
+
+function WebPreviewTabTitle({ model, fallback }: { model: ReturnType<typeof webPreviewModel>; fallback: string }) {
+  const { state } = useSyncExternalStore(model.subscribe, model.getSnapshot);
+  let title = fallback;
+  if (state.url) {
+    const url = URL.parse(state.url);
+    if (url?.hostname) title = `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
+  }
+  return <span className={filesCss.title} title={title}><span>{title}</span></span>;
 }
 
 export function PluginPanelExpand({ panel, locale }: { panel: ReturnType<typeof usePluginPanel>; locale: "zh" | "en" }) {

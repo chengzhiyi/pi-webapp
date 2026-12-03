@@ -51,6 +51,8 @@ export interface FloatingTarget {
   host: HTMLElement;
   /** The workspace panel whose body bounds the composer. */
   panel: HTMLElement | null;
+  /** Dock instead of floating over a native web view. */
+  docked?: boolean;
   /** The active workspace tab, offered as the prompt's context. */
   context: WorkspaceTabContext | null;
   /** Bring the conversation back into view. */
@@ -713,7 +715,7 @@ function PiInputBar({ hero, suspended = false, floating = null, floatingStatus, 
               </>
           : null;
     const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
-    return <FloatingComposer host={floating.host} bounds={floating.panel} status={commandMenu === null ? status : null} iconState={iconState} iconLabel={iconLabel}
+    return <FloatingComposer host={floating.host} bounds={floating.panel} docked={floating.docked} status={commandMenu === null ? status : null} iconState={iconState} iconLabel={iconLabel}
       labels={{ region: t("询问 Pi", "Ask Pi"), grip: t("移动输入框：方向键移动，Home 复位", "Move composer: arrow keys move, Home resets"), snapHint: t("拖动以移动，双击复位", "Drag to move, double-click to reset") }}
       focusInput={() => textarea.current?.focus()}
       onContentPointerDown={() => setReply(current => current && !current.compact ? { ...current, compact: true } : current)}>
