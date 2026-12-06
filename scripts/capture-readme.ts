@@ -91,7 +91,7 @@ await writeFile(process.env.ENV, "PS1='demo $ '\nexport PS1\nexport NODE_NO_WARN
 const bridge = await startBridge(host, fileURLToPath(new URL("../web/dist/", import.meta.url)), new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }), { pluginSettingsFile: join(directory, ".plugins.json") });
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
-  browser = await chromium.launch();
+  browser = await chromium.launch(process.env.PI_WEB_TEST_CHROME === "true" ? { channel: "chrome" } : {});
   const page = await browser.newPage({ viewport: { width: 1440, height: 760 }, deviceScaleFactor: 1.5 });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -101,14 +101,14 @@ try {
   });
   await page.goto(bridge.url);
   await expect(page.getByRole("heading", { name: "A small boundary, a real difference" })).toBeVisible();
-  await page.getByRole("link", { name: "src/checkout.ts", exact: true }).click();
+  await page.getByRole("button", { name: "src/checkout.ts", exact: true }).click();
   const panel = page.locator("[data-sidebar-right-session]");
-  await expect(panel.locator("pre:visible")).toContainText("subtotal >= freeShippingAt");
+  await expect(panel.locator(".cm-content:visible, pre:visible").first()).toContainText("subtotal >= freeShippingAt");
   // Keep text legible: conversation and code share the remaining width.
-  const resize = page.getByRole("separator", { name: /Resize right sidebar/ });
+  const resize = page.locator('[data-side="rightbar"]');
   if (await resize.count()) {
     const box = await resize.boundingBox();
-    if (box) { await page.mouse.move(box.x + box.width / 2, 400); await page.mouse.down(); await page.mouse.move(750, 400, { steps: 12 }); await page.mouse.up(); }
+    if (box) { await page.mouse.move(box.x + box.width / 2, 400); await page.mouse.down(); await page.mouse.move(740, 400, { steps: 12 }); await page.mouse.up(); }
   }
   const capture = async (name: string) => {
     await page.mouse.move(0, 0);

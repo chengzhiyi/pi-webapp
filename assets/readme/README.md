@@ -4,11 +4,12 @@ The UI screenshots illustrate the real pi-webapp interface using **seeded demo c
 
 | Asset | Contents |
 | --- | --- |
-| `workbench.png` | Full workbench: project navigation, conversation, and read-only TypeScript preview. |
+| `workbench.png` | Full workbench: 44px borderless L-shell, single-row topbar (`Chat / Trajectory` & `/tree`), project navigation, conversation, and highlighted TypeScript editor. |
 | `git-review.png` | Git tool panel: staged regression tests and the actual `>` → `>=` working-tree diff. |
 | `terminal.png` | Terminal tool panel: actual Node test execution in the disposable project, with two passing tests. |
-| `excalidraw.png` | Actual optional Excalidraw plugin tool card, with a seeded hand-drawn workflow and native Edit entry. Captured at 2× density, not a fabricated UI or live model transcript. |
-| `openpencil.png` | Actual optional OpenPencil plugin in the workbench beside a conversation, after a scripted agent turn added two seeded mobile screens; the Undo toast is the plugin's own. Captured at 1.5× density. |
+| `excalidraw.png` | Fullscreen native Excalidraw plugin showing a 3-zone system architecture diagram alongside the bottom-right Floating Chat window. Captured at 1.5× density using the real plugin UI, not a live model transcript. |
+| `openpencil.png` | Fullscreen OpenPencil plugin displaying three FinTech mobile screens (Sign in, Dashboard, Card controls) with the Undo toast and bottom-right Floating Chat window. Captured at 1.5× density. |
+| `video.png` | Fullscreen Video (OpenFilm Studio) plugin showing the dark-gradient product teaser scenes, timeline strip, and bottom-right Floating Chat window. Captured at 1.5× density. |
 | `architecture-zh.png` | User-supplied hand-drawn architecture image, embedded directly in the Chinese README. Preserve this original when regenerating SVGs. |
 | `architecture-en.png` | User-supplied English hand-drawn architecture image (2840 × 2280), embedded directly in the English README. Preserve this original when regenerating SVGs. |
 | `architecture-en.svg` / `architecture-zh.svg` | Editable vector counterparts using the same layered composition; the Chinese PNG retains the supplied hand-drawn styling. No remote fonts, scripts, or embedded private data. |

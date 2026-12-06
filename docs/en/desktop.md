@@ -83,6 +83,8 @@ After the first start, confirm the version: on macOS choose **pi → 关于 pi**
 
 ### Preview a website {#web-preview}
 
+![Web Preview tab in fullscreen with a floating composer bar](/images/web-preview.png)
+
 Click an HTTP(S) link in the conversation to open it in a new **Web Preview** tab on the right, without replacing other pages. To use your system browser instead, hold `Command` (macOS) or `Ctrl` (Windows/Linux) while clicking.
 
 Use **+ → Web Preview** in the workbench to add a blank preview tab. Enter an address such as `example.com`, `localhost:5173`, or `192.168.1.20:8080`, or type keywords and press Enter to search Google in the same panel. To search for something that looks like a URL, start with `? `, for example `? site:github.com pi-webapp`. Keywords are sent to Google only when you submit them.

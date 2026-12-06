@@ -11,7 +11,7 @@ These terms are easy to mix up because they sit near each other in the interface
 | **Pi package** | A bundle you install from npm, Git or a local folder. It can contain extensions and skills. | **Pi Settings → Packages** |
 | **Pi extension** | Code that adds capabilities to Pi itself, such as new commands and tools. It can come from a package or be loaded on its own from a path. | **Pi Settings → Packages** |
 | **Skill** | A folder or `SKILL.md` file of task guidance that Pi can load on demand. | **Pi Settings → Skills** |
-| **Plugin** | A pi-webapp feature with its own screen: the built-in Files, Terminal and Git tools, and optional ones such as Excalidraw and OpenPencil. | **Plugins** in the sidebar |
+| **Plugin** | A pi-webapp feature with its own screen: the built-in Files, Terminal and Git tools, and optional ones such as Excalidraw, OpenPencil and Video. | **Plugins** in the sidebar |
 
 Installing a package is not the same as switching a plugin on or off, and the two live in different places on purpose.
 
@@ -66,12 +66,13 @@ Click **Plugins** in the sidebar, under **New session**. The page has two groups
 
 ### Official plugins {#official-plugins}
 
-Optional plugins that you download on demand. At the moment there are two:
+Optional plugins that you download on demand. At the moment there are three:
 
 | Plugin | What it adds | Guide |
 | --- | --- | --- |
 | **Excalidraw (Official)** | Editable diagrams in the conversation. | [Diagrams with Excalidraw](./diagrams) |
 | **OpenPencil (Official)** | UI design on `.fig` files, edited by you and by Pi. | [UI design with OpenPencil](./design) |
+| **Video (Official)** | Video authoring on OpenFilm, refined in Studio without losing manual edits. | [Video with OpenFilm](./video) |
 
 Press **Download** first, then enable it; the switch is unavailable until the plugin is installed. Click a row for its description, version, **Check updates** and **Uninstall**.
 

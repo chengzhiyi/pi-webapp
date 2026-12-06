@@ -18,6 +18,7 @@ pi-webapp has few settings of its own. Most things you'd want to change are in t
 | Turn Files, Terminal or Git on or off | **Plugins** in the sidebar | All three on |
 | Install the Excalidraw plugin | **Plugins → Official plugins** ([Diagrams](./diagrams)) | Not installed |
 | Install the OpenPencil plugin | **Plugins → Official plugins** ([UI design](./design)) | Not installed |
+| Install the Video plugin | **Plugins → Official plugins** ([Video](./video)) | Not installed |
 | Add or remove a workspace | Sidebar ([Sessions and workspaces](./sessions)) | The launch folder and every folder with saved sessions |
 | Move Pi's data folder | `PI_CODING_AGENT_DIR` ([Environment variables](./reference/environment)) | `~/.pi/agent` |
 | Stop the browser opening on start | `PI_WEBAPP_AUTO_OPEN=0` | Opens |

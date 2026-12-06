@@ -26,7 +26,7 @@ Draw a diagram showing how the browser, the local service, Pi and the model prov
 
 The drawing appears in the reply as a card labelled **create view**, with **View parameters** to inspect what Pi sent and an **Edit** button on the drawing.
 
-![A drawing generated into the chat, with an Edit button](/images/diagram-card.png)
+![An architecture diagram card generated into the chat, with an Edit button](/images/diagram-card.png)
 
 You can keep asking for changes in the conversation ("add a cache between Pi and the provider", "use left-to-right layout"). New drawings need no approval step.
 
@@ -34,9 +34,9 @@ When you ask Pi to change a drawing that you have also edited by hand, the propo
 
 ## 3. Edit by hand
 
-Click **Edit**. The native Excalidraw canvas opens in the right sidebar with its normal toolbar: select, rectangle, diamond, ellipse, arrow, line, freehand, text, eraser and more shapes. You can move shapes, rewrite labels, change colors and use native undo and redo.
+Click **Edit**. The native Excalidraw canvas opens in the right sidebar with its normal toolbar: select, rectangle, diamond, ellipse, arrow, line, freehand, text, eraser and more shapes. You can move shapes, rewrite labels, change colors and use native undo and redo—or expand to fullscreen and keep steering Pi from the bottom-right Floating Chat window.
 
-![The native Excalidraw editor opened from the chat](/images/diagram-editor.png)
+![The native Excalidraw editor opened in fullscreen with a floating chat window](/images/diagram-editor.png)
 
 The right sidebar's start page also has an **Excalidraw** entry (**Editable drawings**). It opens a blank canvas, and works without any model.
 
