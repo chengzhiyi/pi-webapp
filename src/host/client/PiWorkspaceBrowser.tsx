@@ -224,7 +224,7 @@ export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = t
               setSessionMenuId(null);
               setWorkspaceMenuId(workspace.id);
             }} onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(workspace.id)) next.delete(workspace.id); else next.add(workspace.id); return next; })}>
-              <span className={rowsCss.slot} aria-hidden="true"><span data-workspace-leading="folder" className={`${css.folder} ${active ? css.folderActive : ""}`}>{open ? <IconFolderOpen16 size={16} /> : <IconFolderClose16 size={16} />}</span><span data-workspace-leading="chevron" className={`${css.chevron} ${open ? css.chevronOpen : ""}`}><IconChevronDownOutline14 size={14} /></span></span><span className={`${rowsCss.title} ${css.workspaceTitle}`}>{workspace.title}</span>
+              <span className={rowsCss.slot} aria-hidden="true"><span data-workspace-leading="folder" className={`${css.folder} ${active ? css.folderActive : ""}`}>{open ? <IconFolderOpen16 size={16} /> : <IconFolderClose16 size={16} />}</span></span><span className={`${rowsCss.title} ${css.workspaceTitle}`}>{workspace.title}</span>
               {unavailable && <span className={css.unavailable}>{t("不可用", "Unavailable")}</span>}
             </button>
             <span className={css.rowActions} data-workspace-actions>

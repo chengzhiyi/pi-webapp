@@ -9,10 +9,6 @@
 .folder { display: inline-flex; }
 .folderActive { color: var(--dsw-alias-state-business-primary); }
 .unavailable { flex: none; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.chevron { display: none; align-items: center; color: var(--dsw-alias-label-caption); transform: rotate(-90deg); }
-.chevronOpen { transform: none; }
-.workspaceLine:hover .folder, .workspaceLine:focus-within .folder, .workspaceLine[data-menu-open] .folder { display: none; }
-.workspaceLine:hover .chevron, .workspaceLine:focus-within .chevron, .workspaceLine[data-menu-open] .chevron { display: inline-flex; }
 .rowActions { position: absolute; top: 0; right: 8px; height: 34px; display: flex; align-items: center; gap: 12px; opacity: 0; }
 .workspaceLine:hover .workspaceButton, .workspaceLine:focus-within .workspaceButton, .workspaceLine[data-menu-open] .workspaceButton { padding-right: 60px; }
 /* Visually quiet actions remain keyboard-reachable before focus-within reveals them. */
