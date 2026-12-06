@@ -16,10 +16,15 @@
   transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
-/* macOS hiddenInset traffic lights (~78px) extend slightly past the 56px collapsed rail:
-   pad the main topbar smoothly so leading controls never collide with them. */
+/* macOS hiddenInset traffic lights (x: 14..66) + fixed sidebar toggle (left: 80px,
+   width: 28px -> right edge 108px): pad the main topbar smoothly so leading
+   controls clear the button in both the 56px rail and 0px drawer-mode states. */
 .frame[data-desktop-titlebar='macos'][data-sidebar-collapsed] {
-  --piw-header-leading-inset: 22px;
+  --piw-header-leading-inset: 44px;
+}
+
+.frame[data-desktop-titlebar='macos'][data-sidebar-zero] {
+  --piw-header-leading-inset: 100px;
 }
 
 /* Windows titleBarOverlay reserves space for native caption buttons on the right. */
@@ -85,11 +90,13 @@
   cursor: pointer;
 }
 
-/* In fullscreen the drawer also covers the floating composer and dock floats. */
-.frame[data-rightbar-fullscreen] .drawerMask {
+/* In fullscreen/focus the drawer also covers the dock panel (z-index 40) and floats. */
+.frame[data-rightbar-fullscreen] .drawerMask,
+.frame[data-rightbar-focus] .drawerMask {
   z-index: 71;
 }
-.frame[data-rightbar-fullscreen][data-sidebar-drawer] .sidebarCol {
+.frame[data-rightbar-fullscreen][data-sidebar-drawer] .sidebarCol,
+.frame[data-rightbar-focus][data-sidebar-drawer] .sidebarCol {
   z-index: 72;
 }
 
@@ -205,4 +212,36 @@
 
 .overlayLayer > * {
   pointer-events: auto;
+}
+
+/* Fixed macOS sidebar toggle seated right next to the traffic lights so its
+   coordinates never shift across expanded, collapsed rail, or drawer states. */
+.macSidebarToggle {
+  position: absolute;
+  top: calc((var(--piw-topbar-height, 44px) - 28px) / 2);
+  left: 80px;
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.macSidebarToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.frame[data-rightbar-fullscreen] .macSidebarToggle,
+.frame[data-rightbar-focus] .macSidebarToggle {
+  z-index: 73;
 }

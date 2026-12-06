@@ -19,7 +19,7 @@
 import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  PiLogo, IconNewChatOutline16, IconPanelLeftOutline16, Tooltip,
+  PiLogo, IconNewChatOutline16, IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip,
 } from '../primitives/index.ts'
 import type {
   SidebarPanelMetadata, SidebarRootComponentProps, SidebarSectionOwnerProps,
@@ -188,9 +188,9 @@ export function SidebarRoot({
             </span>
           </button>
         )}
-        {/* On macOS collapsed rail, the expand toggle moves to the main topbar so
-            traffic lights never overlap the 56px rail header. */}
-        {!(isMacDesktop && !wide) && (
+        {/* On macOS desktop, the fixed sidebar toggle lives in AppFrame right next
+            to the traffic lights so its position never shifts across states. */}
+        {!isMacDesktop && (
           <Tooltip label={collapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
             <button
               type="button"
@@ -206,7 +206,9 @@ export function SidebarRoot({
                 </span>
               )}
               {/* Rail icons render at 18 (figma rail spec); expanded keeps the glyph-native sizes. */}
-              <IconPanelLeftOutline16 className={css.panelIcon} size={wide ? 16 : 18} />
+              {collapsed
+                ? <IconPanelLeftOpenOutline16 className={css.panelIcon} size={wide ? 16 : 18} />
+                : <IconPanelLeftCloseOutline16 className={css.panelIcon} size={wide ? 16 : 18} />}
             </button>
           </Tooltip>
         )}

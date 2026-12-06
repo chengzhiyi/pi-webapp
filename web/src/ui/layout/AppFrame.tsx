@@ -18,6 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from 'react'
 import type { LayoutInfo, PanelInfo, SelectHook, SlotRenderer } from '../contract.ts'
 import { computeColumns, rightbarDragAction, rightbarElasticWidth, sidebarDragAction, sidebarElasticWidth, CENTER_MIN, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip } from '../primitives/index.ts'
 import { useDialogFocus } from '../primitives/useDialogFocus.ts'
 import { DialogFocusOwner } from '../primitives/dialog-focus-scope.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
@@ -28,7 +29,7 @@ import css from './AppFrame.module.css'
 export interface AppFrameProps {
   useStore: SelectHook<{ layoutInfo: LayoutInfo }>
   usePanelInfo: SelectHook<PanelInfo>
-  actions: { setViewportWidth(width: number): void; setSidebar(width: number): void; collapseSidebar(): void; setRightbar(width: number): void; closeSidebar(): void; focusRightbar(): void; collapseRightbar(): void }
+  actions: { setViewportWidth(width: number): void; setSidebar(width: number): void; collapseSidebar(): void; toggleSidebar(): void; setRightbar(width: number): void; closeSidebar(): void; focusRightbar(): void; collapseRightbar(): void }
   renderSlot: SlotRenderer
   t: (name: string) => string
 }
@@ -283,6 +284,8 @@ export function AppFrame({
       }}
       data-desktop-titlebar={desktopTitlebar ?? undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-zero={sidebarTrackWidth === 0 || undefined}
+      data-sidebar-drawer-mode={sidebarDrawerMode || undefined}
       data-sidebar-drawer={drawerOpen || undefined}
       data-sidebar-elastic={sidebarElastic !== null ? 'collapse' : undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
@@ -318,6 +321,22 @@ export function AppFrame({
       {elasticSide && <div className={css.snapHint} role="status" style={{ left: viewport - visualWidth }}>
         {t(elasticSide === 'focus' ? 'rightbar.drag.focus' : 'rightbar.drag.collapse')}
       </div>}
+      {/* Render after sidebar/center/rightbar columns so Chromium's draggable
+          region pass subtracts this no-drag rect AFTER unioning their drag bars. */}
+      {desktopTitlebar === 'macos' && (
+        <Tooltip label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
+          <button
+            type="button"
+            className={css.macSidebarToggle}
+            aria-label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')}
+            aria-expanded={!sidebarCollapsed}
+            data-sidebar-toggle
+            onClick={actions.toggleSidebar}
+          >
+            {sidebarCollapsed ? <IconPanelLeftOpenOutline16 size={16} /> : <IconPanelLeftCloseOutline16 size={16} />}
+          </button>
+        </Tooltip>
+      )}
     </div>
   )
 }
