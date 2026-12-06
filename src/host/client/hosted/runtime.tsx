@@ -175,8 +175,9 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
+  const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !sessionId) { setCards([]); return; }
+    if (!connected || !hasSession) { setCards([]); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
@@ -188,7 +189,7 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
       setError("");
     } }).catch(() => { /* Read failures are owned by the plugin management page; a global banner would only repeat them outside the layout. Previous cards stay mounted. */ });
     return () => { alive = false; abort.abort(); window.removeEventListener("pi:hosted-catalog-changed", reconnect); };
-  }, [connected, sessionId, generation, revision]);
+  }, [connected, hasSession, generation, revision, reconnect]);
   const definitions = useRef(new WeakMap<HostedPluginCard, LoadedPlugin>());
   const plugins = useMemo(() => cards.map(card => {
     let loaded = definitions.current.get(card);

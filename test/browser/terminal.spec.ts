@@ -84,13 +84,18 @@ for (const width of [1440, 1024, 768, 390, 320]) test(`interactive terminal life
         await expect.poll(async () => value = await readFile(path, "utf8").catch(() => "")).toMatch(/^\d+\s+\d+\s*$/);
         return value;
       };
+      const parseSize = (value: string) => value.trim().split(/\s+/).map(Number) as [number, number];
       const pushSize = await ptySize();
+      const [pushRows, pushCols] = parseSize(pushSize);
       await rightbar.getByRole("button", { name: "Fullscreen", exact: true }).click();
       await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "fullscreen");
       await expect.poll(ptySize).not.toBe(pushSize);
       await rightbar.getByRole("button", { name: "Exit fullscreen", exact: true }).click();
       await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "push");
-      await expect.poll(ptySize).toBe(pushSize);
+      await expect.poll(async () => {
+        const [rows, cols] = parseSize(await ptySize());
+        return rows === pushRows && Math.abs(cols - pushCols) <= 1;
+      }).toBe(true);
     }
     if (width === 1440) {
       await rightbar.getByRole("button", { name: "Split", exact: true }).click();

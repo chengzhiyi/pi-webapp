@@ -5,6 +5,14 @@ import type { PluginEntry } from "@chengzhiyi/pi-web-protocol";
 import type { SessionView, SubagentNotice, ViewBlock, ViewMessage } from "../../../contracts/bridge-contract.ts";
 export type { SessionView, ViewBlock, ViewMessage, ViewUsage } from "../../../contracts/bridge-contract.ts";
 
+export interface SessionMeta {
+  sessionId: string;
+  cwd: string;
+  idle: boolean;
+}
+
+const projectedEntryCache = new WeakMap<SessionEntry, ViewMessage | null>();
+
 export const PAUSED_ENTRY = 'pi-webapp/paused';
 export const RESUME_MESSAGE = 'pi-webapp/resume';
 
@@ -74,7 +82,7 @@ function projectSubagentNotice(entry: Extract<SessionEntry, { type: "custom_mess
   return { id: entry.id, role: "notice", timestamp: entry.timestamp, blocks, subagentNotice: { status, ...(description ? { description } : {}) } };
 }
 
-export function projectEntry(entry: SessionEntry): ViewMessage | null {
+function projectEntryUncached(entry: SessionEntry): ViewMessage | null {
   if (entry.type === "branch_summary") {
     return {
       id: entry.id,
@@ -127,11 +135,38 @@ export function projectEntry(entry: SessionEntry): ViewMessage | null {
   return null;
 }
 
+export function projectEntry(entry: SessionEntry): ViewMessage | null {
+  if (projectedEntryCache.has(entry)) return projectedEntryCache.get(entry)!;
+  const projected = projectEntryUncached(entry);
+  projectedEntryCache.set(entry, projected);
+  return projected;
+}
+
 export function sessionTitleFromPrompt(name: string | undefined, prompt: string | undefined): string {
   const explicit = name?.trim();
   if (explicit) return explicit;
   // Untitled chats stay empty here; the browser shows a localized placeholder.
   return displayUserMessage(prompt ?? "").text.replace(/\s+/g, " ").trim().slice(0, 50);
+}
+
+/** Extract sidebar title and user-message presence without projecting the entire branch. */
+export function sessionSummaryFromBranch(name: string | undefined, branch: readonly SessionEntry[]): { name: string; hasUserMessage: boolean } {
+  let firstUserText: string | undefined;
+  let hasUserMessage = false;
+  const explicit = name?.trim();
+  for (const entry of branch) {
+    if (entry.type === "message" && entry.message.role === "user") {
+      hasUserMessage = true;
+      if (!explicit) {
+        const content = entry.message.content;
+        firstUserText = typeof content === "string"
+          ? content
+          : content.filter((part): part is { type: "text"; text: string } => part.type === "text").map((part) => part.text).join("\n");
+      }
+      break;
+    }
+  }
+  return { name: sessionTitleFromPrompt(name, firstUserText), hasUserMessage };
 }
 
 export function sessionTitle(name: string | undefined, messages: ViewMessage[]): string {
@@ -140,10 +175,12 @@ export function sessionTitle(name: string | undefined, messages: ViewMessage[]):
 }
 
 export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = []): SessionView {
-  const messages = ctx.sessionManager.getBranch().flatMap((entry) => {
+  const branch = ctx.sessionManager.getBranch();
+  const messages: ViewMessage[] = [];
+  for (const entry of branch) {
     const message = projectEntry(entry);
-    return message ? [message] : [];
-  });
+    if (message) messages.push(message);
+  }
   return {
     schemaVersion: 1,
     sessionId: ctx.sessionManager.getSessionId(),
@@ -153,9 +190,9 @@ export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: 
     thinkingLevel: ctx.thinkingLevel ?? null,
     thinkingLevels: ctx.model ? getSupportedThinkingLevels(ctx.model) : ["off"],
     idle: ctx.isIdle(),
-    paused: sessionPaused(ctx.sessionManager.getBranch()),
+    paused: sessionPaused(branch),
     contextUsage: ctx.getContextUsage() ?? null,
     messages,
-    pluginEntries: projectPluginEntries(ctx.sessionManager.getBranch(), pluginIds),
+    pluginEntries: projectPluginEntries(branch, pluginIds),
   };
 }

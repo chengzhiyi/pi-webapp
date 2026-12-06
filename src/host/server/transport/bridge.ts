@@ -8,6 +8,7 @@ import { ServerPluginRegistry } from "../plugins/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/preferences.ts";
 import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "../../../contracts/bridge-contract.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "../../../contracts/bridge-contract.ts";
+import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
 import { directoryPickerKind, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, imageContent, saveAttachment, type UploadedAttachment } from "../attachments/attachments.ts";
@@ -41,6 +42,8 @@ export interface BridgeHost {
   selfUpdate?: Pick<SelfUpdater, "check" | "runningVersion" | "prepare" | "requestRestart"> & Partial<Pick<SelfUpdater, "setChannel" | "cancel" | "requestLauncherHandoff" | "launcherIdentity">>;
   resolvePluginInteraction?(sessionId: string, pluginId: string, requestId: string, value: unknown): Promise<void>;
   snapshot(): SessionView;
+  /** Lightweight active-session identity and idle state for request guards. */
+  sessionMeta?(): SessionMeta;
   /** Canonical cwd paths of every retained running chat, including background chats. */
   busyGitWorkspaces?(): string[];
   image?(sessionId: string, messageId: string, index: number): { data: Buffer; mimeType: string } | null;
@@ -181,6 +184,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const publishPluginState = () => streams.publish(pluginState());
   const attachments = new Map<string, UploadedAttachment>();
   const logins = new ProviderLoginController((cause, context) => telemetry.capture(cause, context));
+  const meta = (): SessionMeta => host.sessionMeta ? host.sessionMeta() : host.snapshot();
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
   const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;
   let origin = "";
@@ -307,7 +311,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const sessionId = url.searchParams.get("sessionId") ?? "";
         const messageId = url.searchParams.get("messageId") ?? "";
         const index = Number(url.searchParams.get("index"));
-        if (!sessionId || sessionId !== host.snapshot().sessionId || !messageId || !Number.isInteger(index) || index < 0 || index > 100) {
+        if (!sessionId || sessionId !== meta().sessionId || !messageId || !Number.isInteger(index) || index < 0 || index > 100) {
           json(res, 409, { error: "会话已切换或图片地址无效" }); return;
         }
         const image = host.image?.(sessionId, messageId, index);
@@ -324,12 +328,12 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const sessionId = url.searchParams.get("sessionId");
         const name = url.searchParams.get("name");
         try {
-          if (!sessionId || !name || name.length > 1024 || sessionId !== host.snapshot().sessionId) {
+          if (!sessionId || !name || name.length > 1024 || sessionId !== meta().sessionId) {
             json(res, 409, { error: "会话已切换或文件名无效" }); return;
           }
           if (Number(req.headers["content-length"] ?? 0) > MAX_ATTACHMENT_BYTES) { json(res, 413, { error: "文件超过 20 MB" }); return; }
           const attachment = await saveAttachment(sessionId, name, req.headers["content-type"] ?? "application/octet-stream", await readAttachment(req));
-          if (sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+          if (sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
           attachments.set(attachment.id, attachment);
           json(res, 201, { id: attachment.id, name: attachment.name, bytes: attachment.bytes });
         } catch (error) {
@@ -362,7 +366,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (req.method === "GET" && path === "/api/session/tree") {
         const sessionId = new URL(req.url ?? path, origin).searchParams.get("sessionId") ?? "";
         try {
-          const current = host.snapshot();
+          const current = meta();
           if (sessionId && sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
           if (!host.sessionTree) { json(res, 501, { error: "当前服务不支持会话树" }); return; }
           json(res, 200, await host.sessionTree(sessionId || current.sessionId));
@@ -453,7 +457,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (!host.selfUpdate?.requestLauncherHandoff) { json(res, 409, { error: "请先在稳定版通道升级业务包，再重试启动器交接" }); return; }
             if (restarting || preparingUpdate || logins.getActive()) { json(res, 409, { error: "更新、登录或启动器交接正在进行中" }); return; }
             const blocker = pluginRegistry.restartBlocker() ?? pluginRegistry.restartConfirmations()[0];
-            if (!host.snapshot().idle || (host.busyGitWorkspaces?.() ?? []).length || blocker) { json(res, 409, { error: blocker ?? "请等待所有聊天任务空闲后再交接启动器；运行状态已保留" }); return; }
+            if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || blocker) { json(res, 409, { error: blocker ?? "请等待所有聊天任务空闲后再交接启动器；运行状态已保留" }); return; }
             restarting = true;
             try { await host.selfUpdate.requestLauncherHandoff(input.nonce, input.requestId); }
             catch (error) { restarting = false; throw error; }
@@ -468,8 +472,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             const input = body as Record<string, unknown>;
             if (typeof input.id !== "string" || input.id.length > 200 || typeof input.enabled !== "boolean" || typeof input.expected !== "string") { json(res, 400, { error: "插件开关参数无效" }); return; }
             const guard = () => {
-              if (host.snapshot().sessionId !== body.sessionId) throw new PluginManagementError("会话已切换");
-              if (!host.snapshot().idle || (host.busyGitWorkspaces?.() ?? []).length) throw new PluginManagementError("请等待所有聊天空闲后修改全局插件开关");
+              const current = meta();
+              if (current.sessionId !== body.sessionId) throw new PluginManagementError("会话已切换");
+              if (!current.idle || (host.busyGitWorkspaces?.() ?? []).length) throw new PluginManagementError("请等待所有聊天空闲后修改全局插件开关");
             };
             try {
               await pluginRegistry.toggle(input.id, input.enabled, input.expected, guard);
@@ -483,18 +488,20 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           if (pluginRegistry.mutating && path !== "/api/abort") { json(res, 409, { error: "插件配置正在保存，请稍后重试" }); return; }
           const localFileRequest = path === localFileActionRoute && req.headers.origin === origin && localFileAllowed()
             ? { workspaces: () => host.workspaces(), trusted: () => !restarting && !res.destroyed } : undefined;
-          if (await pluginRegistry.dispatch({ path, body: body as { sessionId: string } & Record<string, unknown>, res, snapshot: () => host.snapshot(), busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], localFileRequest, json: (status, value) => json(res, status, value) })) return;
+          if (await pluginRegistry.dispatch({ path, body: body as { sessionId: string } & Record<string, unknown>, res, snapshot: () => host.snapshot(), sessionMeta: meta, busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], localFileRequest, json: (status, value) => json(res, status, value) })) return;
           if (path === "/api/plugin-interaction") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            const current = meta();
+            if (body.sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("pluginId" in body) || typeof body.pluginId !== "string" || body.pluginId.length > 200 || !("requestId" in body) || typeof body.requestId !== "string" || body.requestId.length > 200 || !host.resolvePluginInteraction || !("value" in body)) {
               json(res, 400, { error: "插件交互响应无效" }); return;
             }
-            await pluginRegistry.coordinateStart(host.snapshot().cwd, async () => host.resolvePluginInteraction!(body.sessionId as string, body.pluginId as string, body.requestId as string, body.value));
+            await pluginRegistry.coordinateStart(current.cwd, async () => host.resolvePluginInteraction!(body.sessionId as string, body.pluginId as string, body.requestId as string, body.value));
             json(res, 200, { accepted: true });
             return;
           }
           if (path === "/api/plugin-action") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            const current = meta();
+            if (body.sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("pluginId" in body) || typeof body.pluginId !== "string" || body.pluginId.length > 200 || !("action" in body) || typeof body.action !== "string" || body.action.length > 100) {
               json(res, 400, { error: "插件动作无效" }); return;
             }
@@ -504,31 +511,32 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               if (!route) { json(res, 400, { error: "插件动作不存在" }); return; }
               const input = "input" in body ? body.input : {};
               if (!input || typeof input !== "object" || Array.isArray(input)) { json(res, 400, { error: "插件动作参数无效" }); return; }
-              await pluginRegistry.dispatch({ path: route, body: { ...input, sessionId: body.sessionId }, res, snapshot: () => host.snapshot(), busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], json: (status, value) => json(res, status, status >= 200 && status < 300 ? { value } : value) });
+              await pluginRegistry.dispatch({ path: route, body: { ...input, sessionId: body.sessionId }, res, snapshot: () => host.snapshot(), sessionMeta: meta, busyWorkspaces: () => host.busyGitWorkspaces?.() ?? [], json: (status, value) => json(res, status, status >= 200 && status < 300 ? { value } : value) });
               return;
             }
             if (!host.invokePluginAction) { json(res, 400, { error: "插件动作不可用" }); return; }
-            const value = await pluginRegistry.coordinateStart(host.snapshot().cwd, async () => host.invokePluginAction!(body.sessionId as string, body.pluginId as string, body.action as string, "input" in body ? body.input : undefined));
+            const value = await pluginRegistry.coordinateStart(current.cwd, async () => host.invokePluginAction!(body.sessionId as string, body.pluginId as string, body.action as string, "input" in body ? body.input : undefined));
             json(res, 200, { value });
             return;
           }
           if (path === "/api/update/channel") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("channel" in body) || (body.channel !== "stable" && body.channel !== "alpha")) { json(res, 400, { error: "更新通道无效" }); return; }
             if (!host.selfUpdate?.setChannel) { json(res, 409, { error: "当前后台不支持更新偏好，请先升级" }); return; }
             json(res, 200, await host.selfUpdate.setChannel(body.channel));
             return;
           }
           if (path === "/api/update/cancel") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!host.selfUpdate?.cancel) { json(res, 409, { error: "当前后台不支持取消更新" }); return; }
             await host.selfUpdate.cancel();
             json(res, 200, { cancelled: true, dataPreserved: true }); return;
           }
           if (path === "/api/update") {
             if (preparingUpdate) { json(res, 409, { error: "更新下载和验证正在进行中" }); return; }
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
-            if (!host.snapshot().idle) { json(res, 409, { error: "请等待当前回复结束后再升级" }); return; }
+            const current = meta();
+            if (body.sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (!current.idle) { json(res, 409, { error: "请等待当前回复结束后再升级" }); return; }
             if (!host.selfUpdate) { json(res, 409, { error: "当前扩展不支持在线升级" }); return; }
             const blocker = pluginRegistry.restartBlocker();
             if ((host.busyGitWorkspaces?.() ?? []).length || blocker) { json(res, 409, { error: blocker ?? "请等待所有聊天任务结束后再升级" }); return; }
@@ -549,7 +557,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             try {
               prepared = await host.selfUpdate.prepare(hasTarget ? { channel: input.channel as "stable" | "alpha", version: input.version as string, allowDowngrade: input.allowDowngrade as boolean | undefined } : undefined);
               const changedBlocker = pluginRegistry.restartBlocker();
-              if (!host.snapshot().idle || (host.busyGitWorkspaces?.() ?? []).length || changedBlocker) throw new Error(changedBlocker ?? "下载完成；当前聊天仍在运行，请结束任务后再升级");
+              if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || changedBlocker) throw new Error(changedBlocker ?? "下载完成；当前聊天仍在运行，请结束任务后再升级");
               const changedPending = pluginRegistry.restartConfirmations();
               if (changedPending.length && !force) { confirm(changedPending); return; }
               if (force) await pluginRegistry.releaseForRestart();
@@ -572,13 +580,13 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             return;
           }
           if (path === "/api/provider/custom") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("provider" in body) || !validCustomProviderInput(body.provider) || !host.addCustomProvider) { json(res, 400, { error: "自定义提供方无效" }); return; }
             await host.addCustomProvider(body.sessionId, body.provider);
             json(res, 201, { accepted: true }); return;
           }
           if (path === "/api/provider/models" || path === "/api/provider/logout") {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("providerId" in body) || typeof body.providerId !== "string") { json(res, 400, { error: "提供方无效" }); return; }
             if (path === "/api/provider/models") {
               if (!("change" in body) || !validModelChange(body.change) || !host.updateProviderModel) { json(res, 400, { error: "模型参数无效" }); return; }
@@ -590,7 +598,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             json(res, 200, { accepted: true }); return;
           }
           if (path.startsWith("/api/provider/login")) {
-            if (body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (path === "/api/provider/login") {
               if (!("providerId" in body) || typeof body.providerId !== "string" || !("method" in body) || (body.method !== "api_key" && body.method !== "oauth") || !host.loginProvider || !host.providers) {
                 json(res, 400, { error: "登录方式无效" }); return;
@@ -608,7 +616,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             json(res, 202, { accepted: true }); return;
           }
           if (path === "/api/attachment/remove") {
-            if (!("id" in body) || typeof body.id !== "string" || body.sessionId !== host.snapshot().sessionId) { json(res, 409, { error: "会话已切换或附件无效" }); return; }
+            if (!("id" in body) || typeof body.id !== "string" || body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换或附件无效" }); return; }
             const attachment = attachments.get(body.id);
             if (attachment?.sessionId === body.sessionId) attachments.delete(body.id);
             json(res, 202, { accepted: true }); return;
@@ -666,7 +674,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               json(res, 400, { error: "分支导航参数无效" }); return;
             }
             if (!host.navigateTree) { json(res, 501, { error: "当前服务不支持分支导航" }); return; }
-            const state = host.snapshot();
+            const state = meta();
             if (body.sessionId !== state.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             const result = await pluginRegistry.coordinateStart(state.cwd, async () => host.navigateTree!(body.sessionId as string, {
               targetId: input.targetId as string,

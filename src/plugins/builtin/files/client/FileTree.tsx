@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { fileManagerLabel, useFileManager, showInFileManager } from "../../../../host/client/desktop-file-manager.ts";
 import { MenuSurface } from "../../../../../web/src/ui/shared/primitives/MenuSurface.tsx";
 import { FileTypeIcon } from "../../../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { IconFolderOpen16 } from "../../../../../web/src/ui/primitives/index.ts";
+import { IconFolderClose16, IconFolderOpen16 } from "../../../../../web/src/ui/primitives/index.ts";
 import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { emptyStatus, statusLabel, type StatusIndex } from "./file-status.ts";
@@ -24,15 +24,6 @@ export interface TreeProps {
   status?: StatusIndex;
   toggle(path: string): void;
   open(path: string): void;
-}
-
-/** Closed counterpart of IconFolderOpen16: the same tinted body, so open and closed read as one pair. */
-function FolderClosed({ size, className }: { size: number; className?: string }) {
-  return <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M2.9 2.26h2.3c.55 0 1.06.27 1.37.73l.46.7c.15.23.41.37.69.37h4.58a1.95 1.95 0 0 1 1.95 1.95v5.83a1.95 1.95 0 0 1-1.95 1.95H2.9A1.95 1.95 0 0 1 .95 11.84V4.21A1.95 1.95 0 0 1 2.9 2.26Z"
-      fill="currentColor" fillOpacity=".2" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-    <path d="M1.2 6.45h13.6" stroke="currentColor" strokeWidth="1.3" />
-  </svg>;
 }
 
 type FileMenuTarget = { anchor: HTMLElement; path: string; kind: "file" | "directory"; x: number; y: number };
@@ -124,7 +115,7 @@ function DirectoryLevel({ path, depth, tree, showMenu }: { path: string; depth: 
           }}>
           {/* The folder itself shows whether it is open; no separate disclosure arrow. */}
           {directory
-            ? expanded ? <IconFolderOpen16 size={icon} className={css.folderIcon} /> : <FolderClosed size={icon} className={css.folderIcon} />
+            ? expanded ? <IconFolderOpen16 size={icon} className={css.folderIcon} /> : <IconFolderClose16 size={icon} className={css.folderIcon} />
             : <FileTypeIcon path={entry.name} size={icon} />}
           <span className={css.name}>{entry.name}</span>
           {state && state !== "ignored" && <span className={css.statusDot} aria-hidden="true" />}

@@ -56,7 +56,7 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
       if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false);
     };
     const dismiss = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
-    const scroll = (event: Event) => { if (event.target !== menu.current) dismiss(); };
+    const scroll = (event: Event) => { if (!menu.current?.contains(event.target as Node)) dismiss(); };
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", scroll, true);
@@ -96,10 +96,11 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
           items[next]?.focus();
         }
       }}>
+      <div className={css.projectMenuList}>
       {options.items.map(item => <button key={item.id} type="button" role="menuitemradio" aria-checked={item.id === current?.id}
         tabIndex={-1} title={item.path} disabled={item.available === false} className={`${css.menuItem} ${css.menuItemNeutral}`}
         onClick={() => { close(); if (item.id !== current?.id) void onChange({ id: item.id }).catch(() => {}); }}>
-        <IconFolderClose16 /><span className={css.projectMenuLabel}><span>{item.title}</span><small>{item.path}</small></span>
+        <IconFolderClose16 /><span className={css.projectMenuLabel}><span>{item.title}</span></span>
         {item.id === current?.id && <IconCheckOutline16 />}
       </button>)}
       {options.directoryPickerKind !== null && <>
@@ -107,6 +108,7 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
         <button type="button" role="menuitem" tabIndex={-1} className={`${css.menuItem} ${css.menuItemNeutral}`}
           onClick={() => { void browseForProject(); }}><IconProjectAddOutline16 />{t("浏览其他目录…", "Browse for a directory…")}</button>
       </>}
+      </div>
     </MenuSurface>, document.body)}
     <PiDirectoryBrowser open={browse} busy={busy} listDirectory={options.listDirectory} createDirectory={options.createDirectory}
       onOpen={path => {

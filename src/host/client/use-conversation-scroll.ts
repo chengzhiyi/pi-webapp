@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type WheelEvent } from "react";
 
 /** Follow new output until the reader scrolls up; only an explicit return resumes it. */
-export function useConversationScroll(sessionId: string | undefined, active: boolean, pendingId: string | undefined) {
+export function useConversationScroll(sessionId: string | undefined, active: boolean, pendingId: string | undefined, contentKey?: string | number) {
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLDivElement>(null);
@@ -62,10 +62,11 @@ export function useConversationScroll(sessionId: string | undefined, active: boo
     if (active && pendingId) returnToLatest();
   }, [active, pendingId, returnToLatest]);
 
-  // Content updates can arrive before ResizeObserver; commit the scroll before paint.
+  // Content updates can arrive before ResizeObserver; commit the scroll before paint
+  // only when transcript content actually changes, avoiding forced reflow on unrelated renders.
   useLayoutEffect(() => {
     if (active && following.current) follow();
-  });
+  }, [active, contentKey, follow]);
 
   return { scroll, content, composer, onScroll, onWheel, showLatest: active && showLatest, returnToLatest };
 }
