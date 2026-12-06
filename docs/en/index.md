@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: pi 0.1.59
-  text: Video workspace, preview tabs and project picker
-  link: /changelog#v0-1-59
+  label: Desktop build 19
+  text: Auto-update on quit, floating composer & UI polish
+  link: /changelog#build-19
 
 hero:
   name: pi-webapp
