@@ -130,7 +130,7 @@ for (const theme of ["light", "dark"] as const) {
       expect((await current.boundingBox())!.width).toBeCloseTo((await workspace(page, "Workspace A").boundingBox())!.width, 0);
       expect(await workspace(page, "Workspace A").evaluate(node => getComputedStyle(node).color)).toBe(await current.evaluate(node => getComputedStyle(node).color));
       await expect(group.locator('[data-workspace-leading="folder"]')).toBeVisible();
-      await expect(group.locator('[data-workspace-leading="chevron"]')).toBeHidden();
+      await expect(group.locator('[data-workspace-leading="chevron"]')).toHaveCount(0);
       await expect(group.locator('[data-workspace-actions]')).toHaveCSS("opacity", "0");
       await expect(current.locator('[data-state]')).toHaveCount(0);
       await expect(workspace(page, "Ongoing analysis").locator('[data-state="ongoing"]')).toBeVisible();
@@ -138,8 +138,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(current.locator("time")).toHaveCSS("font-size", "10px");
       await page.screenshot({ path: testInfo.outputPath(`dsh-sidebar-${theme}.png`), clip: { x: 0, y: 0, width: 280, height: 900 }, animations: "disabled" });
       await workspace(page, "Workspace A").hover();
-      await expect(group.locator('[data-workspace-leading="folder"]')).toBeHidden();
-      await expect(group.locator('[data-workspace-leading="chevron"]')).toBeVisible();
+      await expect(group.locator('[data-workspace-leading="folder"]')).toBeVisible();
       await expect(group.locator('[data-workspace-actions]')).toHaveCSS("opacity", "1");
       await expect(group.locator('[data-workspace-actions]')).toHaveCSS("gap", "12px");
       await actions(page, "Workspace A").click();

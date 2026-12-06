@@ -5,9 +5,11 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
-import { contentBlocks, projectSession, sessionTitleFromPrompt, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
+import { contentBlocks, projectSession, sessionTitleFromPrompt, sessionSummaryFromBranch, PAUSED_ENTRY, type SessionMeta, type ViewMessage } from "../sessions/view.ts";
+import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
+import { listAllSessions } from "../sessions/session-index.ts";
 import { sessionsForWorkspace } from "../sessions/sessions-for-workspace.ts";
 import { moveSessionToTrash, sessionTrashDirectory } from "../sessions/session-trash.ts";
 import { identifySubagentSessions, readSubagentMessages } from "../sessions/subagent-sessions.ts";
@@ -146,6 +148,16 @@ async function currentProviderRuntime(): Promise<ModelRuntime> {
   return runtime;
 }
 
+function sessionMeta(): SessionMeta {
+  if (shared.selected === "sdk") return shared.workspaceSessions?.sessionMeta() ?? (() => { throw new Error("没有活动会话"); })();
+  if (shared.current === null) throw new Error("没有活动会话");
+  return {
+    sessionId: shared.current.sessionManager.getSessionId(),
+    cwd: shared.current.cwd,
+    idle: shared.current.isIdle() && !shared.tuiPrompts.sending,
+  };
+}
+
 function snapshot() {
   if (shared.selected === "sdk") return shared.workspaceSessions?.snapshot() ?? (() => { throw new Error("没有活动会话"); })();
   return tuiSnapshot();
@@ -184,25 +196,31 @@ function scheduleTuiQueue() {
 }
 
 function activeSession(sessionId: string) {
-  if (snapshot().sessionId !== sessionId) throw new Error("会话已切换");
+  if (sessionMeta().sessionId !== sessionId) throw new Error("会话已切换");
 }
 
 async function workspaceList(): Promise<WorkspaceListView> {
   const items = (shared.workspaces?.list() ?? []).map((workspace) => ({ ...workspace }));
   const activeId = shared.activeWorkspaceId;
-  const active = snapshot();
+  const active = sessionMeta();
   const current = shared.current;
-  const tui = current ? tuiSnapshot() : null;
+  const currentBranch = current ? current.sessionManager.getBranch() : null;
+  const tuiSummary = current && currentBranch ? sessionSummaryFromBranch(current.sessionManager.getSessionName(), currentBranch) : null;
   const activePath = await workspaceDirectory(active.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; });
-  const tuiPath = tui ? await workspaceDirectory(tui.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; }) : null;
-  const allSessions = await SessionManager.listAll();
+  const tuiPath = current ? await workspaceDirectory(current.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; }) : null;
+  const allSessions = await listAllSessions();
   const retained = shared.workspaceSessions?.retainedSessions() ?? [];
-  if (tui && tuiPath) retained.push({ sessionId: tui.sessionId, cwd: tuiPath, path: null, name: tui.name, modified: tui.messages.at(-1)?.timestamp ?? new Date().toISOString(), idle: tui.idle,
-    // A real terminal chat always stays reachable; only the background service's unseen startup chat may hide while empty.
-    blank: !!process.env.PI_WEBAPP_LAUNCHER_NONCE && tui.idle && shared.tuiPrompts.length === 0 && !tui.messages.some((message) => message.role === "user") });
+  if (current && currentBranch && tuiSummary && tuiPath) {
+    const tuiIdle = current.isIdle() && !shared.tuiPrompts.sending;
+    retained.push({ sessionId: current.sessionManager.getSessionId(), cwd: tuiPath, path: null, name: tuiSummary.name, modified: currentBranch.at(-1)?.timestamp ?? new Date().toISOString(), idle: tuiIdle,
+      // A real terminal chat always stays reachable; only the background service's unseen startup chat may hide while empty.
+      blank: !!process.env.PI_WEBAPP_LAUNCHER_NONCE && tuiIdle && shared.tuiPrompts.length === 0 && !tuiSummary.hasUserMessage });
+  }
   const subagents = await identifySubagentSessions(allSessions, sessionTrashDirectory(getAgentDir()), new Set(retained.filter((row) => !row.idle).map((row) => row.sessionId)));
+  const cwdCache = new Map<string, Promise<string | null>>();
+  const activeRetained = retained.find((session) => session.sessionId === active.sessionId);
   const sessions: WorkspaceSessionView[] = (await Promise.all(items.map(async (workspace) => {
-    const saved = await sessionsForWorkspace(workspace.path, allSessions).catch((cause) => {
+    const saved = await sessionsForWorkspace(workspace.path, allSessions, cwdCache).catch((cause) => {
       if (cause instanceof WorkspaceUnavailableError) workspace.available = false;
       else shared.bridge?.reportError?.(cause, { stage: "workspace_sessions" });
       return [];
@@ -216,7 +234,7 @@ async function workspaceList(): Promise<WorkspaceListView> {
       if (index < 0) rows.unshift(row); else rows[index] = row;
     }
     if (workspace.path === activePath && !rows.some((session) => session.id === active.sessionId)) {
-      rows.unshift({ id: active.sessionId, workspaceId: workspace.id, path: null, name: active.name, modified: new Date().toISOString(), idle: active.idle });
+      rows.unshift({ id: active.sessionId, workspaceId: workspace.id, path: null, name: activeRetained?.name ?? "", modified: activeRetained?.modified ?? new Date().toISOString(), idle: active.idle });
     }
     return rows.map((row) => {
       const subagent = subagents.get(row.id)?.view;
@@ -226,36 +244,70 @@ async function workspaceList(): Promise<WorkspaceListView> {
   return { items, activeId, sessions };
 }
 
-let workspacePublishRevision = 0;
-async function publishWorkspaces(): Promise<void> {
-  if (!shared.bridge) return;
-  const revision = ++workspacePublishRevision;
-  try {
-    const value = await workspaceList();
-    if (revision === workspacePublishRevision) shared.bridge?.publish({ type: "workspaces", value });
+let workspacePublishInFlight: Promise<void> | null = null;
+let workspacePublishDirty = false;
+let workspacePublishTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushWorkspaces(): Promise<void> {
+  if (!shared.bridge) return Promise.resolve();
+  if (workspacePublishTimer) { clearTimeout(workspacePublishTimer); workspacePublishTimer = null; }
+  if (workspacePublishInFlight) {
+    workspacePublishDirty = true;
+    return workspacePublishInFlight;
   }
-  catch (cause) { shared.bridge?.reportError?.(cause, { stage: "workspace_list" }); }
+  workspacePublishInFlight = (async () => {
+    do {
+      workspacePublishDirty = false;
+      try {
+        const value = await workspaceList();
+        shared.bridge?.publish({ type: "workspaces", value });
+      } catch (cause) {
+        shared.bridge?.reportError?.(cause, { stage: "workspace_list" });
+      }
+    } while (workspacePublishDirty && shared.bridge);
+  })().finally(() => {
+    workspacePublishInFlight = null;
+  });
+  return workspacePublishInFlight;
+}
+
+function scheduleWorkspacesPublish(delayMs = 120): void {
+  if (!shared.bridge) return;
+  if (workspacePublishInFlight) { workspacePublishDirty = true; return; }
+  if (delayMs <= 0) { void flushWorkspaces(); return; }
+  if (workspacePublishTimer) return;
+  workspacePublishTimer = setTimeout(() => {
+    workspacePublishTimer = null;
+    void flushWorkspaces();
+  }, delayMs);
+  workspacePublishTimer.unref();
+}
+
+async function publishWorkspaces(): Promise<void> {
+  await flushWorkspaces();
 }
 
 async function selectWorkspace(id: string, fresh = false): Promise<string> {
   const workspace = shared.workspaces?.get(id);
   if (!workspace) throw new Error("工作区不存在");
   await requireWorkspaceDirectory(workspace.path);
+  let publishedSnapshot = false;
   if (!fresh && shared.current && workspace.path === await workspaceDirectory(shared.current.cwd) && !shared.workspaceSessions?.hasWorkspace(workspace.path)) {
     shared.selected = "tui";
     shared.activeWorkspaceId = id;
     shared.bridge?.publish({ type: "stream", message: null });
   } else {
     if (!shared.workspaceSessions) throw new Error("Pi 工作区服务不可用");
+    const wasSdk = shared.selected === "sdk";
     // Repeated "new session" clicks reuse the untouched chat instead of piling up empty ones.
     if (!fresh || !await shared.workspaceSessions.reuseBlank(workspace.path)) await shared.workspaceSessions.open(workspace.path, fresh ? "new" : "continue");
     shared.selected = "sdk";
     shared.activeWorkspaceId = id;
+    publishedSnapshot = wasSdk;
   }
-  const session = snapshot();
-  shared.bridge?.publish({ type: "snapshot", session });
-  await publishWorkspaces();
-  return session.sessionId;
+  if (!publishedSnapshot) shared.bridge?.publish({ type: "snapshot", session: snapshot() });
+  scheduleWorkspacesPublish(0);
+  return sessionMeta().sessionId;
 }
 
 /** A chat may be renamed or deleted only through the workspace that lists it. */
@@ -448,9 +500,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       });
     }
   });
-  pi.on("agent_start", (_event, ctx) => { shared.tuiAgentError = false; shared.bridge?.breadcrumb?.("agent_start", diagnosticContext(ctx)); publishSnapshot(ctx); void publishWorkspaces(); });
+  pi.on("agent_start", (_event, ctx) => { shared.tuiAgentError = false; shared.bridge?.breadcrumb?.("agent_start", diagnosticContext(ctx)); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("agent_end", (_event, ctx) => publishSnapshot(ctx));
-  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; scheduleTuiQueue(); publishSnapshot(ctx); void publishWorkspaces(); });
+  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("tool_execution_start", (event, ctx) => { shared.tools?.start(event, diagnosticContext(ctx)); });
   pi.on("tool_execution_end", (event, ctx) => { shared.tools?.end(event, diagnosticContext(ctx)); });
   pi.on("model_select", (_event, ctx) => publishSnapshot(ctx));
@@ -465,9 +517,15 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (event.message.role === "assistant") shared.tuiStreaming = null;
     if (shared.selected === "tui" && event.message.role === "assistant") shared.bridge?.publish({ type: "stream", message: null });
     publishSnapshot(ctx);
-    void publishWorkspaces();
+    scheduleWorkspacesPublish(120);
   });
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
+  pi.on("session_tree", (_event, ctx) => {
+    shared.tuiStreaming = null;
+    if (shared.selected === "tui") shared.bridge?.publish({ type: "stream", message: null });
+    publishSnapshot(ctx);
+    scheduleWorkspacesPublish(120);
+  });
   pi.on("message_update", (event, ctx) => {
     shared.current = ctx;
     if (event.message.role !== "assistant") return;
@@ -518,6 +576,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.stopPluginWatch = null;
     shared.operation = undefined;
     shared.telemetry = null;
+    if (workspacePublishTimer) { clearTimeout(workspacePublishTimer); workspacePublishTimer = null; }
+    workspacePublishDirty = false;
     if (bridge) await bridge.close();
     else await telemetry?.close();
   });
@@ -534,7 +594,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           await shared.workspaces.load();
         }
         try {
-          await shared.workspaces.discover((await SessionManager.listAll()).map((session) => session.cwd));
+          await shared.workspaces.discover((await listAllSessions()).map((session) => session.cwd));
         } catch (error) {
           ctx.ui.notify(`无法读取部分 Pi 历史工作区：${error instanceof Error ? error.message : String(error)}`, "warning");
         }
@@ -563,8 +623,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             enabled: () => !!shared.telemetry?.enabled && !!shared.bridge,
             breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
-          }, () => { void publishWorkspaces(); }, builtinTools, { adapter: shared.hosted!.adapter, scope: trustedScope });
+          }, () => { scheduleWorkspacesPublish(120); }, builtinTools, { adapter: shared.hosted!.adapter, scope: trustedScope });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
+          // Warm global extension factories shortly after bridge startup so even the first cross-project switch avoids cold jiti transpilation.
+          setTimeout(() => { void shared.workspaceSessions?.warmupExtensions(ctx.cwd); }, 1_000).unref();
           const host: BridgeHost = {
             hosted: shared.hosted?.handlers,
             selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
@@ -572,8 +634,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
               beforeRestart: force => shared.hosted!.prepareRestart(force) })),
             snapshot,
+            sessionMeta,
             busyGitWorkspaces: () => {
-              const paths = (shared.workspaceSessions?.retainedSessions() ?? []).filter(session => !session.idle).map(session => session.cwd);
+              const paths = shared.workspaceSessions?.busyWorkspacePaths() ?? [];
               if (shared.current && (!shared.current.isIdle() || shared.tuiPrompts.sending)) {
                 try { paths.push(realpathSync(shared.current.cwd)); } catch { paths.push(shared.current.cwd); }
               }
@@ -634,7 +697,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             async subagentHistory(workspaceId, id) {
               const workspace = shared.workspaces?.get(workspaceId);
               if (!workspace) return null;
-              const all = await SessionManager.listAll();
+              const all = await listAllSessions();
               const saved = (await sessionsForWorkspace(workspace.path, all)).find((session) => session.id === id);
               if (!saved) return null;
               const evidence = (await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir()))).get(id);
@@ -643,29 +706,32 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             async selectSession(workspaceId, id, path) {
               const workspace = shared.workspaces?.get(workspaceId);
               if (!workspace) throw new Error("工作区不存在");
-              await requireWorkspaceDirectory(workspace.path);
-              if (id === shared.current?.sessionManager.getSessionId() && workspace.path === await workspaceDirectory(shared.current.cwd)) {
+              const canonical = await requireWorkspaceDirectory(workspace.path);
+              if (id === shared.current?.sessionManager.getSessionId() && canonical === await workspaceDirectory(shared.current.cwd)) {
                 shared.selected = "tui";
                 shared.activeWorkspaceId = workspaceId;
                 shared.bridge?.publish({ type: "stream", message: null });
                 shared.bridge?.publish({ type: "snapshot", session: snapshot() });
               } else {
-                if (shared.selected === "sdk" && shared.workspaceSessions?.session?.sessionManager.getSessionId() === id && shared.workspaceSessions.path === workspace.path) return;
-                if (shared.workspaceSessions?.hasSession(workspace.path, id)) {
-                  await shared.workspaceSessions.open(workspace.path, { sessionId: id });
+                if (shared.selected === "sdk" && shared.workspaceSessions?.session?.sessionManager.getSessionId() === id && shared.workspaceSessions.path === canonical) return;
+                const wasSdk = shared.selected === "sdk";
+                if (shared.workspaceSessions?.hasSession(canonical, id)) {
+                  await shared.workspaceSessions.open(canonical, { sessionId: id });
                 } else {
-                  const all = await SessionManager.listAll();
-                  const saved = await sessionsForWorkspace(workspace.path, all);
-                  if (!saved.some((item) => item.id === id && item.path === path)) throw new Error("会话不属于该工作区");
-                  const subagents = await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir()));
-                  if (subagents.has(id)) throw new Error("子任务记录为只读");
-                  await shared.workspaceSessions!.open(workspace.path, { sessionFile: path });
+                  const all = await listAllSessions();
+                  const match = all.find((item) => item.id === id && item.path === path);
+                  if (!match || !match.cwd || await workspaceDirectory(match.cwd).catch(() => null) !== canonical) throw new Error("会话不属于该工作区");
+                  if (match.parentSessionPath && /#[a-f\d]{8}$/i.test(match.name ?? "")) {
+                    const subagents = await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir()));
+                    if (subagents.has(id)) throw new Error("子任务记录为只读");
+                  }
+                  await shared.workspaceSessions!.open(canonical, { sessionFile: path });
                 }
                 shared.selected = "sdk";
                 shared.activeWorkspaceId = workspaceId;
-                shared.bridge?.publish({ type: "snapshot", session: snapshot() });
+                if (!wasSdk) shared.bridge?.publish({ type: "snapshot", session: snapshot() });
               }
-              await publishWorkspaces();
+              scheduleWorkspacesPublish(0);
             },
             async renameSession(workspaceId, id, path, name) {
               const title = name.replace(/\s+/g, " ").trim();
@@ -684,9 +750,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (file) await moveSessionToTrash(file, getAgentDir());
               if (discarded?.wasActive && shared.selected === "sdk") {
                 await shared.workspaceSessions!.open(workspace.path, "new");
-                shared.selected = "sdk";
                 shared.activeWorkspaceId = workspaceId;
-                shared.bridge?.publish({ type: "snapshot", session: snapshot() });
               }
               await publishWorkspaces();
             },
@@ -724,7 +788,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await updateProviderModel(join(getAgentDir(), "models.json"), providerId, change, runtime);
               await runtime.refresh({ providers: [providerId], allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.workspaceSessions?.session?.modelRuntime.refresh({ providers: [providerId], allowNetwork: false });
+              await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
               const affectedModelId = change.action === "save" ? change.model.id : change.action === "base_url" && selectedModel?.startsWith(`${providerId}/`) ? selectedModel.slice(providerId.length + 1) : null;
               if (affectedModelId && selectedModel === `${providerId}/${affectedModelId}`) {
                 if (shared.selected === "sdk") {
@@ -746,14 +810,14 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (!(await runtime.listCredentials()).some((entry) => entry.providerId === providerId)) throw new Error("该提供方没有已保存的认证");
               await runtime.logout(providerId);
               await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.workspaceSessions?.session?.modelRuntime.refresh({ providers: [providerId], allowNetwork: false });
+              await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
             },
             async loginProvider(providerId: string, method: LoginMethod, interaction: AuthInteraction) {
               const runtime = await currentProviderRuntime();
               await runtime.login(providerId, method, preferBrowserLogin(providerId, method, interaction));
               await runtime.refresh({ providers: [providerId], allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.workspaceSessions?.session?.modelRuntime.refresh({ providers: [providerId], allowNetwork: false });
+              await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
             },
             async addCustomProvider(sessionId: string, input: CustomProviderInput) {
               activeSession(sessionId);
@@ -763,7 +827,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await addCustomProvider(join(getAgentDir(), "models.json"), input);
               await runtime.refresh({ allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ allowNetwork: false });
-              await shared.workspaceSessions?.session?.modelRuntime.refresh({ allowNetwork: false });
+              await shared.workspaceSessions?.refreshModelRuntimes({ allowNetwork: false });
             },
             commands() {
               const workspace = shared.workspaceSessions?.session;
@@ -788,6 +852,71 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               const active = sameSession(sessionId);
               if (!active.isIdle()) throw new Error("请等待当前回复结束");
               active.compact();
+            },
+            sessionTree(sessionId) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.sessionTree();
+              const active = sameSession(sessionId);
+              const manager = active.sessionManager;
+              return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
+                canNavigate: shared.commandContext !== null,
+                ...(shared.commandContext === null ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
+                canAbortSummary: false,
+              });
+            },
+            async navigateTree(sessionId, request) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.navigateTree(request);
+              const active = sameSession(sessionId);
+              if (shared.tuiPrompts.sending || shared.tuiPrompts.length > 0) throw new Error("当前有待发送队列，请先处理队列后再切换分支");
+              const targetEntry = active.sessionManager.getEntry(request.targetId);
+              if (!targetEntry) throw new Error("目标节点不存在");
+              if (request.targetId === active.sessionManager.getLeafId()) return { cancelled: false };
+              if (shared.commandContext === null) throw new Error("当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。");
+              if (!active.isIdle()) {
+                shared.tools?.cancel();
+                active.abort();
+                shared.tuiStreaming = null;
+                shared.bridge?.publish({ type: "stream", message: null });
+              }
+              const result = await shared.commandContext.navigateTree(request.targetId, {
+                summarize: request.summarize,
+                customInstructions: request.customInstructions,
+                replaceInstructions: request.replaceInstructions,
+                label: request.label,
+              });
+              if (shared.current && shared.selected === "tui") publishSnapshot(shared.current);
+              void publishWorkspaces();
+              const editorText = !result.cancelled && targetEntry.type === "message" && targetEntry.message.role === "user"
+                ? (typeof targetEntry.message.content === "string"
+                  ? targetEntry.message.content
+                  : targetEntry.message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"))
+                : undefined;
+              const leaf = shared.current?.sessionManager.getLeafEntry();
+              const summaryEntryId = !result.cancelled && leaf?.type === "branch_summary" ? leaf.id : undefined;
+              return {
+                cancelled: result.cancelled,
+                ...(editorText ? { editorText } : {}),
+                ...(summaryEntryId ? { summaryEntryId } : {}),
+              };
+            },
+            abortTreeSummary(sessionId) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") shared.workspaceSessions!.abortBranchSummary();
+            },
+            setEntryLabel(sessionId, entryId, label) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.setEntryLabel(entryId, label);
+              const active = sameSession(sessionId);
+              if (!shared.pi) throw new Error("Pi 会话不可用");
+              if (!active.sessionManager.getEntry(entryId)) throw new Error("目标节点不存在");
+              shared.pi.setLabel(entryId, label);
+              const manager = active.sessionManager;
+              return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
+                canNavigate: shared.commandContext !== null,
+                ...(shared.commandContext === null ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
+                canAbortSummary: false,
+              });
             },
             async setModel(sessionId, provider, id) {
               activeSession(sessionId);

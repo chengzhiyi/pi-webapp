@@ -64,10 +64,12 @@ async function selectedCommit(cwd: string, hash: string) {
   if (typeof hash !== "string" || !HASH.test(hash)) throw new WorkspaceGitError("提交标识无效");
   const repository = await gitRepository(cwd);
   if (repository.kind !== "repository") throw new WorkspaceGitError("当前工作区没有可读取的 Git 仓库", 404);
-  const refs = await references(repository.cwd);
-  if (!refs.tips.length) throw new WorkspaceGitError("提交不存在或已不可达", 404);
-  const type = await git(repository.cwd, ["cat-file", "-t", hash]).catch(() => "");
-  if (type.trim() !== "commit" || (await git(repository.cwd, ["rev-list", "--max-count=1", hash, "--not", ...refs.tips, "--"])).trim()) throw new WorkspaceGitError("提交不存在或已不可达", 404);
+  const [refs, type] = await Promise.all([
+    references(repository.cwd),
+    git(repository.cwd, ["cat-file", "-t", hash]).catch(() => ""),
+  ]);
+  if (!refs.tips.length || type.trim() !== "commit") throw new WorkspaceGitError("提交不存在或已不可达", 404);
+  if ((await git(repository.cwd, ["rev-list", "--max-count=1", hash, "--not", ...refs.tips, "--"])).trim()) throw new WorkspaceGitError("提交不存在或已不可达", 404);
   return repository;
 }
 
@@ -111,13 +113,27 @@ export async function workspaceGitCommit(cwd: string, hash: string, parentIndex 
 export async function workspaceGitCommitDiff(cwd: string, hash: string, path: string, parentIndex = 0): Promise<GitCommitDiff> {
   validateGitPath(path);
   const repository = await selectedCommit(cwd, hash);
-  const commit = await commitData(repository, hash, parentIndex);
-  const file = commit.files.find(file => file.path === path);
-  if (!file) throw new WorkspaceGitError("文件不在当前目录的提交改动中", 404);
-  const meta = { hash, path, parentIndex, parentHash: commit.parents[parentIndex] ?? null };
-  if (file.additions === null) return { ...meta, kind: "binary" };
+  const parentsRaw = (await git(repository.cwd, ["show", "-s", "--no-notes", "--no-show-signature", "--format=%P", hash, "--"], 16 * 1024)).trim();
+  const parents = parentsRaw ? parentsRaw.split(" ").filter(Boolean) : [];
+  if (!parents.every(parent => HASH.test(parent))) throw new WorkspaceGitError("提交格式无效", 422);
+  const revision = comparison(hash, parents, parentIndex);
+  // Scope both numstat and patch strictly to the single requested path instead of scanning all commit files.
+  const base = ["diff-tree", "--root", "-r", "--no-commit-id", ...DIFF_OPTIONS];
+  const stats = await git(repository.cwd, [...base, "--numstat", "-z", ...revision, "--", path]);
+  const statRecords = stats.split("\0").filter(Boolean);
+  let matched: [number | null, number | null] | null = null;
+  for (const record of statRecords) {
+    const match = record.match(/^(\d+|-)\t(\d+|-)\t([\s\S]+)$/);
+    if (match && match[3] === path) {
+      matched = [match[1] === "-" ? null : Number(match[1]), match[2] === "-" ? null : Number(match[2])];
+      break;
+    }
+  }
+  if (!matched) throw new WorkspaceGitError("文件不在当前目录的提交改动中", 404);
+  const meta = { hash, path, parentIndex, parentHash: parents[parentIndex] ?? null };
+  if (matched[0] === null) return { ...meta, kind: "binary" };
   try {
-    const patch = await git(repository.cwd, ["diff-tree", "--root", "-r", "--no-commit-id", ...DIFF_OPTIONS, "--src-prefix=a/", "--dst-prefix=b/", "-p", ...comparison(hash, commit.parents, parentIndex), "--", path], 512 * 1024);
+    const patch = await git(repository.cwd, [...base, "--src-prefix=a/", "--dst-prefix=b/", "-p", ...revision, "--", path], 512 * 1024);
     if (patch.split("\n").length > 10000) return { ...meta, kind: "too-large" };
     return patch ? { ...meta, kind: "text", patch } : { ...meta, kind: "empty" };
   } catch (error) {

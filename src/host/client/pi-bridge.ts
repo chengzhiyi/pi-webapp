@@ -5,6 +5,7 @@ import type {
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
   AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, LoginMethod,
   ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, BridgeEvent, PromptDelivery, QueuedPromptAction,
+  SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
 } from "../../contracts/bridge-contract.ts";
 import { parseBridgeEvent } from "../../contracts/bridge-events.ts";
 export type {
@@ -13,6 +14,7 @@ export type {
   AttachmentReceipt, ConfigKind, ConfigScope, ResourceItem, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest,
   LoginMethod, ProviderView, ProviderModelFields, ProviderModelRow, ProviderModelsView,
   ProviderModelChange, CustomProviderInput, LoginPrompt, LoginEvent, LoginView,
+  SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
 } from "../../contracts/bridge-contract.ts";
 import { accessToken } from "./access-token.ts";
 import { bridgeFetch, bridgeJson } from "./telemetry-fetch.ts";
@@ -196,9 +198,24 @@ export function usePiBridge() {
   useEffect(() => {
     if (connection !== "connected") return;
     let active = true;
-    setModelsStatus("loading");
-    void get<PluginManagementView>("/api/plugin-management").then(view => { if (active) setDisabledPlugins(view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id)); }).catch(() => { /* Catalog loading reports management availability separately. */ });
-    void get<ModelOption[]>("/api/models").then((items) => { if (active) { setModels(items); setModelsStatus("ready"); } }).catch((cause) => {
+    void get<PluginManagementView>("/api/plugin-management").then(view => {
+      if (active) setDisabledPlugins(view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id));
+    }).catch(() => { /* Catalog loading reports management availability separately. */ });
+    return () => { active = false; };
+  }, [connection]);
+
+  useEffect(() => {
+    if (connection !== "connected") return;
+    let active = true;
+    setModelsStatus(previous => previous === "ready" ? previous : "loading");
+    void get<ModelOption[]>("/api/models").then((items) => {
+      if (!active) return;
+      setModels(previous => previous.length === items.length && previous.every((model, index) => {
+        const next = items[index]!;
+        return model.provider === next.provider && model.id === next.id && model.name === next.name;
+      }) ? previous : items);
+      setModelsStatus("ready");
+    }).catch((cause) => {
       if (active) { setModelsStatus("error"); setError(cause instanceof Error ? cause.message : t("无法获取模型列表", "Could not load the model list")); }
     });
     return () => { active = false; };
@@ -310,6 +327,24 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       try { await post("/api/compact", { sessionId: session.sessionId }); setError(""); }
       catch (cause) { setError(cause instanceof Error ? cause.message : t("压缩失败", "Compaction failed")); throw cause; }
+    },
+    async getSessionTree(signal?: AbortSignal): Promise<SessionTreeView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      return get<SessionTreeView>(`/api/session/tree?sessionId=${encodeURIComponent(session.sessionId)}`, signal);
+    },
+    async navigateTree(request: SessionTreeNavigateRequest): Promise<SessionTreeNavigateResult> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      setError("");
+      try { return await post("/api/session/tree/navigate", { sessionId: session.sessionId, ...request }) as SessionTreeNavigateResult; }
+      catch (cause) { setError(cause instanceof Error ? cause.message : t("切换分支失败", "Branch navigation failed")); throw cause; }
+    },
+    async abortTreeSummary(): Promise<void> {
+      if (!session || connection !== "connected") return;
+      await post("/api/session/tree/abort-summary", { sessionId: session.sessionId });
+    },
+    async setEntryLabel(entryId: string, label: string | undefined): Promise<SessionTreeView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      return post("/api/session/tree/label", { sessionId: session.sessionId, entryId, label: label ?? null }) as Promise<SessionTreeView>;
     },
     async newSession() {
       if (!session || connection !== "connected") return;

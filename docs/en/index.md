@@ -10,7 +10,7 @@ release:
 hero:
   name: pi-webapp
   text: A workbench for the Pi coding agent
-  tagline: Chat, files, terminals, Git and plugins your agent can operate.
+  tagline: Chat, file editing, terminals, Git, branch trees, and plugins your agent can operate.
   actions:
     - theme: brand
       text: Quick start
@@ -38,13 +38,13 @@ features:
   - icon:
       src: /icons/panels.svg
     title: Files, terminal and Git beside the chat
-    details: Previews, a real shell and diff review.
+    details: File editing, a real shell and diff review.
     link: /workspace-tools
     linkText: Workspace tools
   - icon:
       src: /icons/shapes.svg
-    title: Diagrams and UI design
-    details: Excalidraw and OpenPencil, both optional.
+    title: Diagrams, UI design & video
+    details: Excalidraw, OpenPencil and Video (OpenFilm), all optional.
     link: /extensions#official-plugins
     linkText: Official plugins
   - icon:

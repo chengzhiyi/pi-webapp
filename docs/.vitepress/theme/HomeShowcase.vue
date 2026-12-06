@@ -9,21 +9,25 @@ const dir = computed(() => (zh.value ? '/images/zh/' : '/images/'));
 type Tab = { id: string; label: string; image: string; title: string; text: string; file?: string; fresh?: boolean };
 const tabs = computed<Tab[]>(() => zh.value
   ? [
-      { id: 'conversation', label: '对话', image: 'conversation', title: '看着代理工作', text: '流式回复、可展开的工具调用和用量，都在同一个视图里。' },
-      { id: 'files', label: '文件', image: 'files-preview', title: '边聊边看源码', text: '点击对话里的文件链接，就在旁边只读预览，带语法高亮。' },
-      { id: 'git', label: 'Git', image: 'git-diff', title: '提交之前先审阅', text: '逐行查看差异，只暂存你想提交的部分。' },
-      { id: 'terminal', label: '终端', image: 'terminal', title: '在真实的终端里验证', text: '运行项目自己的命令，切换会话也不会丢掉进程。' },
-      { id: 'diagram', label: '图表', image: 'diagram-editor', title: '把想法变成可编辑的图', text: '让 Pi 画图，再在原生 Excalidraw 画布上继续修改。' },
-      { id: 'design', label: '设计', image: 'openpencil', file: '/images/openpencil.webp', fresh: true, title: '说出界面，看着它出现', text: 'Pi 的修改直接落在 OpenPencil 画布上，最近的一次可以撤销。（截图为英文界面）' },
+      { id: 'conversation', label: '对话', image: 'conversation', title: '44px 无边框一体工作台', text: '单行融合顶栏收拢对话/轨迹切换与 /tree 入口，流式回复与工具调用清晰呈现。' },
+      { id: 'files', label: '文件', image: 'files-preview', title: '全屏浏览与编辑源码，悬浮对话随时协作', text: '全屏打开代码编辑器与 Git 状态目录树，在右下角悬浮对话窗里直接让 Pi 补充实现或修改。' },
+      { id: 'git', label: 'Git', image: 'git-diff', title: '全屏逐行审阅，随时呼出对话检查', text: '全屏查看改动差异并分文件暂存，底部悬浮输入条随时让 Pi 核对改动与提交说明。' },
+      { id: 'terminal', label: '终端', image: 'terminal', title: '全屏运行真实终端，悬浮窗直接跟进', text: '运行项目自己的测试命令，在右下角悬浮对话窗里让 Pi 直接根据测试结果继续工作。' },
+      { id: 'tree', label: '分支树', image: 'session-tree', fresh: true, title: '原生 /tree 对话分支导航', text: '可视浏览完整对话树、打书签标签、回溯编辑提示词，并在下方停靠预览 Markdown。' },
+      { id: 'diagram', label: '图表', image: 'diagram-editor', title: '全屏原生 Excalidraw 画布 + 悬浮对话', text: '全屏精修三区域系统架构图，同时保留右下角悬浮对话窗与 Pi 实时来回修改。' },
+      { id: 'design', label: '设计', image: 'openpencil', file: '/images/openpencil.webp', title: '全屏 OpenPencil 设计画布 + 悬浮对话', text: '全屏呈现多屏界面设计与图层树，撤销提示和悬浮对话窗浮于右上与右下。（截图为英文界面）' },
+      { id: 'video', label: '视频', image: 'video-studio', fresh: true, title: '全屏 OpenFilm Studio + 悬浮对话', text: '全屏调试双分镜预览与时间轴轨道，在悬浮对话窗里直接让 Pi 修改节奏、字幕或配乐。' },
       { id: 'trajectory', label: '轨迹', image: 'trajectory', title: '清楚地知道发生了什么', text: '按轮次查看每次工具调用的耗时和 token 用量。' },
     ]
   : [
-      { id: 'conversation', label: 'Conversation', image: 'conversation', title: 'Watch the agent work', text: 'Streaming replies, expandable tool calls and usage, all in one view.' },
-      { id: 'files', label: 'Files', image: 'files-preview', title: 'Read the source beside the chat', text: 'Click a file link in the conversation and preview it next to it, with syntax highlighting.' },
-      { id: 'git', label: 'Git', image: 'git-diff', title: 'Review before you commit', text: 'Read the diff line by line and stage only what you mean to commit.' },
-      { id: 'terminal', label: 'Terminal', image: 'terminal', title: 'Verify in a real terminal', text: 'Run your project’s own commands. Switching chats doesn’t drop the process.' },
-      { id: 'diagram', label: 'Diagrams', image: 'diagram-editor', title: 'Turn an idea into an editable diagram', text: 'Ask Pi to draw, then keep editing on a native Excalidraw canvas.' },
-      { id: 'design', label: 'Design', image: 'openpencil', file: '/images/openpencil.webp', fresh: true, title: 'Describe a screen and watch it appear', text: 'Pi’s changes land on the OpenPencil canvas as it makes them, with Undo for the latest one.' },
+      { id: 'conversation', label: 'Conversation', image: 'conversation', title: 'Unified 44px borderless workbench', text: 'A single-row top bar brings Chat/Trajectory and /tree together with streaming replies and tool calls.' },
+      { id: 'files', label: 'Files', image: 'files-preview', title: 'Fullscreen code editor with floating chat', text: 'Inspect files, Git status colors, and ? search fullscreen while steering Pi from the floating Chat window.' },
+      { id: 'git', label: 'Git', image: 'git-diff', title: 'Fullscreen diff review with floating composer', text: 'Read diffs line by line, stage specific files, and ask Pi to sanity-check changes before committing.' },
+      { id: 'terminal', label: 'Terminal', image: 'terminal', title: 'Fullscreen terminal with floating chat', text: 'Run your project’s real commands and tests fullscreen while continuing the thread in the floating Chat box.' },
+      { id: 'tree', label: 'Session tree', image: 'session-tree', fresh: true, title: 'Native /tree branch navigation', text: 'Explore branches, add bookmark labels, rewind and edit prompts, and inspect entries in the docked preview.' },
+      { id: 'diagram', label: 'Diagrams', image: 'diagram-editor', title: 'Fullscreen Excalidraw canvas with floating chat', text: 'Edit multi-zone architecture diagrams natively in fullscreen while keeping Pi open in the floating corner.' },
+      { id: 'design', label: 'Design', image: 'openpencil', file: '/images/openpencil.webp', title: 'Fullscreen OpenPencil studio with floating chat', text: 'Work across multi-screen app designs in fullscreen with instant Undo and the floating Chat window beside it.' },
+      { id: 'video', label: 'Video', image: 'video-studio', fresh: true, title: 'Fullscreen OpenFilm Studio with floating chat', text: 'Scrub scenes and timelines in fullscreen OpenFilm Studio while asking Pi to refine copy and pacing.' },
       { id: 'trajectory', label: 'Trajectory', image: 'trajectory', title: 'Know exactly what happened', text: 'See every tool call with its timing and token usage, turn by turn.' },
     ]);
 

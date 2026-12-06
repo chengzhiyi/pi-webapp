@@ -19,9 +19,19 @@ Pi's work appears inline between your message and its answer:
 
 ![A conversation with the tool-call row expanded](/images/tool-call-expanded.png)
 
-For a turn-by-turn view, switch from **Chat** to **Trajectory** at the top of the conversation. It lists every user message, tool call and assistant reply in order, with a timeline of where time went and per-call details (input, output, cache read and cache write tokens, and duration). Use the search box to filter, and choose between ordering by event or by recorded time.
+For a turn-by-turn view, switch from **Chat** to **Trajectory** in the top bar. It lists every user message, tool call and assistant reply in order, with a timeline of where time went and per-call details (input, output, cache read and cache write tokens, and duration). Use the search box to filter, and choose between ordering by event or by recorded time.
 
 ![The Trajectory tab](/images/trajectory.png)
+
+## Navigate conversation branches (`/tree`) {#session-tree}
+
+Click **`/tree`** in the top bar (or type `/tree` in the message box) to open the **Session Tree** view for the current chat. It shows every branch of the session—including user prompts, assistant replies, tool calls, compaction points, and branch summaries—with a docked Markdown preview pane at the bottom.
+
+![The Session Tree modal with a branched conversation and docked preview](/images/session-tree.png)
+
+- **Move and filter:** use the arrow keys (`↑`/`↓` to move, `←`/`→` to fold, `Alt+←`/`→` to jump between sibling branches), type in the search box, or cycle filter modes (`Ctrl+O`: default, no-tools, user-only, labeled-only, all). Toggle the docked preview with `Space`.
+- **Switch or rewind:** press **Enter** (or double-click) on any entry to switch to that point in the tree. Selecting a **User** message rewinds before it and puts its text back in the message box so you can edit and branch from there; before leaving the current branch, you can optionally summarize the abandoned branch (automatically or with custom instructions).
+- **Bookmark labels:** press `Shift+L` to add or clear a label on an entry so key milestones are easy to find later.
 
 ## Attach files and images
 
@@ -46,8 +56,9 @@ The menu always has:
 - **Compact**: compacts the current session's history to free context.
 - **Model**: choose the model for this session.
 - **New session**: start a new chat in the current workspace.
+- **Tree**: open the [Session Tree](#session-tree) to inspect or switch conversation branches.
 
-It also lists commands from the extensions you've installed, and one `skill:` entry for each Pi skill that Pi found on your machine ([Packages, skills and plugins](./extensions)).
+It also lists slash commands registered by the Pi extensions loaded in the current session (commands that rely on terminal UI still require the Pi terminal), plus one `skill:` entry for each Pi skill that Pi found on your machine ([Packages, skills and plugins](./extensions)).
 
 Slash commands run only when Pi is idle. While it is working you'll see **Wait for the current reply before running slash commands**, and a queued message can't start with `/`.
 

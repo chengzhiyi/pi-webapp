@@ -11,7 +11,7 @@ import { downloadDrawing } from "./download.ts";
 import { HostedToolCard } from "./ToolCard.tsx";
 import { notification, toolHeight, toolPresentation } from "./tool-ui.ts";
 import { HostedPluginIcon } from "./PluginIcon.tsx";
-import { DesignArtwork, DrawingArtwork } from "./LauncherArtwork.tsx";
+import { LAUNCHER_ARTWORK } from "./LauncherArtwork.tsx";
 import { dismissToast, showToast } from "../../../../web/src/ui/primitives/Toast.tsx";
 
 // A host outage fails a plugin's controller, panels and tool cards together, so
@@ -156,7 +156,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
     workbench: {
       apiVersion: 1,
       entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), icon: props => <HostedPluginIcon card={card} {...props} />,
-        artwork: card.icon === "drawing" ? DrawingArtwork : card.icon === "design" ? DesignArtwork : undefined },
+        artwork: card.icon ? LAUNCHER_ARTWORK[card.icon] : undefined },
       panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
         mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(kind, id, title) => props.open(panelKind(kind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} /> })),
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session ? <HostedFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
@@ -175,8 +175,9 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
+  const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !sessionId) { setCards([]); return; }
+    if (!connected || !hasSession) { setCards([]); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
@@ -188,7 +189,7 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
       setError("");
     } }).catch(() => { /* Read failures are owned by the plugin management page; a global banner would only repeat them outside the layout. Previous cards stay mounted. */ });
     return () => { alive = false; abort.abort(); window.removeEventListener("pi:hosted-catalog-changed", reconnect); };
-  }, [connected, sessionId, generation, revision]);
+  }, [connected, hasSession, generation, revision, reconnect]);
   const definitions = useRef(new WeakMap<HostedPluginCard, LoadedPlugin>());
   const plugins = useMemo(() => cards.map(card => {
     let loaded = definitions.current.get(card);

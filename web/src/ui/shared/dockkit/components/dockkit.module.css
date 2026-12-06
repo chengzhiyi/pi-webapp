@@ -167,11 +167,11 @@
 
 .tabHost:not(.float),
 .emptyTabHost {
-  background: var(--dsw-alias-bg-base);
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 .tabCell[data-dockkit-host='dock'][data-dockkit-column='0'] > .tabHost {
-  border-left: 0.5px solid var(--dsw-alias-border-l4);
+  border-left: none;
 }
 
 .tabHostHeader {
@@ -181,6 +181,11 @@
 .tabHostBody {
   position: relative;
   min-width: 0;
+}
+
+.tabHost:not(.float) > .tabHostBody {
+  background: var(--dsw-alias-bg-base);
+  border-top-left-radius: 6px;
 }
 
 .tabLayoutDivider {
@@ -239,12 +244,26 @@
   flex: none;
   gap: 4px;
   align-items: center;
-  height: 28px;
+  box-sizing: border-box;
+  height: var(--piw-topbar-height, 44px);
   /* The start inset is a published variable so a host that pins the surface
      against window chrome (the right sidebar fullscreen under macOS traffic
      lights) can widen it per pane; the fallback is the design's own 10px. */
-  padding: 10px 6px 0 var(--dsh-dockkit-strip-inline-start, 10px);
+  padding: 0 8px 0 var(--dsh-dockkit-strip-inline-start, 10px);
   touch-action: none;
+  -webkit-app-region: drag;
+}
+
+.tabStrip .stripTabs,
+.tabStrip .stripChrome,
+.tabStrip button {
+  -webkit-app-region: no-drag;
+}
+
+.float .tabStrip {
+  height: 36px;
+  padding: 4px 6px 0 10px;
+  -webkit-app-region: no-drag;
 }
 
 /* The chips. Shrinks to nothing before any control after it moves; chips keep

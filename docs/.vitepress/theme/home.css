@@ -291,9 +291,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 38px;
+  height: 36px;
   padding: 0 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(15, 20, 38, 0.92);
   font-family: var(--vp-font-family-mono);
   font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
@@ -309,6 +309,8 @@
   display: flex;
   aspect-ratio: 16 / 8.4;
   min-height: 380px;
+  padding: 0 8px 8px 0;
+  background: rgba(15, 20, 38, 0.92);
 }
 .film-rail {
   flex: none;
@@ -317,25 +319,71 @@
   align-items: center;
   gap: 14px;
   width: 46px;
-  padding-top: 16px;
-  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 10px;
 }
 .film-rail i { width: 18px; height: 18px; border-radius: 6px; background: rgba(255, 255, 255, 0.09); }
 .film-rail i:first-child { background: linear-gradient(140deg, #5a78e6, #b05af0); }
 
-/* The conversation: skeleton only. It folds away when the plugin goes fullscreen. */
+/* The conversation: L-shell topbar + rounded inner canvas. Folds away when the plugin goes fullscreen. */
 .film-chat {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   width: 32%;
-  padding: 18px 16px 14px;
   overflow: hidden;
-  border-right: 1px solid rgba(255, 255, 255, 0.07);
-  transition: width 0.8s cubic-bezier(0.7, 0, 0.2, 1), padding 0.8s cubic-bezier(0.7, 0, 0.2, 1), opacity 0.5s, border-color 0.5s;
+  transition: width 0.8s cubic-bezier(0.7, 0, 0.2, 1), opacity 0.5s;
 }
-.film.full .film-chat { width: 0; padding-left: 0; padding-right: 0; opacity: 0; border-color: transparent; }
+.film-chat-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 4px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.film-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.film-seg b, .film-seg i { padding: 2px 7px; border-radius: 6px; font-style: normal; font-weight: 500; }
+.film-seg b { color: #fff; background: rgba(255, 255, 255, 0.12); }
+.film-seg i { color: rgba(213, 220, 245, 0.5); }
+.film-tree-pill {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 10.5px;
+  color: rgba(213, 220, 245, 0.65);
+  background: rgba(255, 255, 255, 0.06);
+}
+.film-chat-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 14px 12px;
+  border-radius: 8px;
+  background: #070916;
+}
+.film.full .film-chat { width: 0; opacity: 0; }
+.film-gutter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+  transition: width 0.8s cubic-bezier(0.7, 0, 0.2, 1), opacity 0.5s;
+}
+.film-gutter i { width: 3px; height: 28px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); }
+.film.full .film-gutter { width: 0; opacity: 0; }
 .film-msg {
   flex: none;
   display: flex;
@@ -361,9 +409,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 38px;
-  padding: 0 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  height: 36px;
+  padding: 0 4px 6px;
 }
 .film-tab {
   display: inline-flex;
@@ -374,7 +421,7 @@
   border-radius: 7px;
   font-size: 12px;
   color: #e6ebff;
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.08);
 }
 .film-tab svg { color: #a9b9ff; }
 .film-tab.ghost { width: 62px; background: rgba(255, 255, 255, 0.03); }
@@ -390,7 +437,7 @@
 }
 .film-fs.active { color: #fff; background: rgba(111, 140, 255, 0.28); }
 .film-fs.pressed { color: #fff; background: rgba(111, 140, 255, 0.5); transform: scale(0.86); box-shadow: 0 0 0 6px rgba(111, 140, 255, 0.18); }
-.film-view { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.film-view { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 8px; background: #070916; }
 .film-scene { position: absolute; inset: 0; animation: hx-fade 0.45s ease; }
 
 /* The pointer that presses fullscreen */
@@ -484,16 +531,69 @@
 
 /* Things that appear step by step share one entrance. */
 .v-pencil .pc-side i, .pc-phone, .pc-phone > i, .pc-phone > span, .pc-toast,
+.vd-frame, .vd-frame strong, .vd-frame em, .vd-badge, .vd-bars i,
 .v-terminal pre > span, .gt-file, .gt-diff > span, .gt-stat {
   opacity: 0;
   transform: translate3d(0, 6px, 0);
   transition: opacity 0.32s, transform 0.32s;
 }
 .v-pencil .pc-side i.on, .pc-phone.on, .pc-phone > i.on, .pc-phone > span.on,
+.vd-frame.on, .vd-frame strong.on, .vd-frame em.on, .vd-badge.on, .vd-bars i.on,
 .v-terminal pre > span.on, .v-terminal pre > span:first-child, .gt-file.on, .gt-diff > span.on, .gt-stat.on {
   opacity: 1;
   transform: none;
 }
+
+/* Video (OpenFilm) */
+.v-video { display: flex; flex-direction: column; padding: 14px 18px 72px; gap: 12px; background: #0b0d19; }
+.vd-stage { flex: 1; min-height: 0; display: grid; place-items: center; }
+.vd-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: min(440px, 92%);
+  height: 100%;
+  padding: 18px 24px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 30% 20%, rgba(123, 91, 240, 0.34), rgba(14, 159, 194, 0.16) 58%, rgba(12, 16, 34, 0.96));
+  box-shadow: inset 0 0 0 1px rgba(143, 176, 255, 0.24), 0 18px 44px -20px rgba(0, 0, 0, 0.9);
+}
+.vd-frame strong { font-size: 24px; letter-spacing: -0.02em; color: #fff; }
+.vd-frame em { font-style: normal; font-size: 12.5px; color: #c8d3f8; }
+.vd-badge {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #a8f5cf;
+  background: rgba(85, 224, 160, 0.14);
+  border: 1px solid rgba(85, 224, 160, 0.32);
+}
+.vd-bar {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 12px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.vd-bar i { display: block; width: 0%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6f8cff, #67e8f9); transition: width 0.6s ease; }
+.vd-bar i.on { width: 100%; }
+.vd-tracks { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); }
+.vd-track { display: flex; align-items: center; gap: 8px; height: 18px; }
+.vd-lbl { flex: none; width: 48px; font-family: var(--vp-font-family-mono); font-size: 10.5px; color: rgba(213, 220, 245, 0.55); }
+.vd-bars { position: relative; flex: 1; height: 12px; }
+.vd-bars i { position: absolute; top: 0; height: 12px; border-radius: 5px; background: rgba(111, 140, 255, 0.55); }
+.vd-bars i.alt { background: rgba(176, 90, 240, 0.52); }
+.vd-bars i.cyan { background: rgba(34, 211, 238, 0.45); }
+.vd-bars i.mint { background: rgba(85, 224, 160, 0.45); }
 
 /* OpenPencil */
 .v-pencil { display: flex; }

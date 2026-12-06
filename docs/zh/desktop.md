@@ -83,6 +83,8 @@ Arch Linux 用户可以使用 [`packaging/arch`](https://github.com/chengzhiyi/p
 
 ### 预览网页 {#web-preview}
 
+![全屏网页预览标签页与悬浮对话输入条](/images/zh/web-preview.png)
+
 点击对话中的 HTTP(S) 链接，默认在右侧新建 **网页预览** 标签页，不会替换已打开的页面。需要使用系统默认浏览器时，按住 `⌘`（macOS）或 `Ctrl`（Windows/Linux）点击链接。
 
 也可以通过工作台的 **+ → 网页预览** 新建空白标签页。可以输入 `example.com`、`localhost:5173` 或 `192.168.1.20:8080` 等网址，也可以输入关键词后按回车，在同一面板查看 Google 搜索结果。要搜索看起来像网址的内容，可以加 `? ` 前缀，例如 `? site:github.com pi-webapp`。关键词只在提交时发送给 Google。

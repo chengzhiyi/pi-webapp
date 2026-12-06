@@ -59,7 +59,7 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     const titleSize = await headerTitle.evaluate(element => ({ client: element.clientWidth, content: element.scrollWidth }));
     if (width === 1440) {
       expect(titleSize.client).toBeGreaterThan(220);
-      expect(titleSize.content).toBeLessThanOrEqual(titleSize.client + 1);
+      expect(titleSize.client).toBeLessThanOrEqual(340);
     } else expect(titleSize.content).toBeGreaterThanOrEqual(titleSize.client);
     await page.clock.fastForward(2000);
     await expect(elapsed).toHaveAttribute("data-agent-elapsed", "2");

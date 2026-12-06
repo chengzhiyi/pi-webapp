@@ -6,14 +6,21 @@ import { isPiWebManifest, type PiWebManifest } from "@chengzhiyi/pi-web-protocol
 
 import type { WebPluginCatalogView } from "../../../contracts/bridge-contract.ts";
 export type { WebPluginView, WebPluginCatalogView } from "../../../contracts/bridge-contract.ts";
-interface PluginRecord { id: string; root: string; manifest: PiWebManifest; clientPath: string; stylePath?: string; revision: string; clientBytes: Buffer; styleBytes?: Buffer }
+interface PluginRecord { id: string; root: string; manifest: PiWebManifest; clientPath: string; stylePath?: string; revision: string; clientBytes: Buffer; styleBytes?: Buffer; fingerprint: string }
+
+async function assetFingerprint(clientPath: string, stylePath?: string): Promise<string> {
+  const clientStat = await stat(clientPath);
+  const styleStat = stylePath ? await stat(stylePath) : undefined;
+  return `${clientStat.ino}:${clientStat.size}:${clientStat.mtimeMs}:${clientStat.ctimeMs}|${styleStat ? `${styleStat.ino}:${styleStat.size}:${styleStat.mtimeMs}:${styleStat.ctimeMs}` : ""}`;
+}
 
 async function assetContents(clientPath: string, stylePath?: string) {
+  const fingerprint = await assetFingerprint(clientPath, stylePath);
   const clientBytes = await readFile(clientPath);
   const styleBytes = stylePath ? await readFile(stylePath) : undefined;
   if (clientBytes.length > 8 * 1024 * 1024 || (styleBytes?.length ?? 0) > 8 * 1024 * 1024) throw new Error("Plugin asset exceeds 8 MB");
   const revision = createHash("sha256").update(clientBytes).update("\0").update(styleBytes ?? "").digest("hex");
-  return { clientBytes, styleBytes, revision };
+  return { clientBytes, styleBytes, revision, fingerprint };
 }
 
 export function pluginDevRoots(): string[] {
@@ -48,6 +55,10 @@ export class WebPluginCatalog {
   }
 
   static async discover(cwd: string, projectTrusted: boolean, devRoots = pluginDevRoots()): Promise<WebPluginCatalog> {
+    return (await WebPluginCatalog.discoverWithResolved(cwd, projectTrusted, devRoots)).catalog;
+  }
+
+  static async discoverWithResolved(cwd: string, projectTrusted: boolean, devRoots = pluginDevRoots()): Promise<{ catalog: WebPluginCatalog; resolvedExtensions: ResolvedResource[] }> {
     const settings = SettingsManager.create(cwd, undefined, { projectTrusted });
     const manager = new DefaultPackageManager({ cwd, agentDir: getAgentDir(), settingsManager: settings });
     const resolved = await manager.resolve(async () => "skip");
@@ -81,13 +92,17 @@ export class WebPluginCatalog {
       }
     }
     plugins.sort((a, b) => a.id.localeCompare(b.id));
-    return new WebPluginCatalog(plugins, errors, extensionRoots);
+    return { catalog: new WebPluginCatalog(plugins, errors, extensionRoots), resolvedExtensions: resolved.extensions };
   }
 
   has(id: string): boolean { return this.plugins.some((item) => item.id === id); }
   ids(): string[] { return this.plugins.map((item) => item.id); }
   async refreshAssets(): Promise<void> {
-    for (const plugin of this.plugins) Object.assign(plugin, await assetContents(plugin.clientPath, plugin.stylePath));
+    for (const plugin of this.plugins) {
+      const nextFingerprint = await assetFingerprint(plugin.clientPath, plugin.stylePath);
+      if (nextFingerprint === plugin.fingerprint) continue;
+      Object.assign(plugin, await assetContents(plugin.clientPath, plugin.stylePath));
+    }
   }
   view(): WebPluginCatalogView {
     return {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, realpath, writeFile, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, parse, relative, sep } from 'node:path';
-import { DefaultPackageManager, getAgentDir, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { DefaultPackageManager, getAgentDir, SettingsManager, type ResolvedResource } from '@earendil-works/pi-coding-agent';
 
 const leases = new Map<string, number>();
 
@@ -23,18 +23,24 @@ function inside(root: string, path: string): boolean {
 }
 
 /** Load configured Pi extensions, but never recurse into any installed pi-webapp copy. */
-export async function sessionRuntimePaths(cwd: string, webRoots: readonly string[], projectTrusted: boolean) {
-  const settingsManager = SettingsManager.create(cwd, undefined, { projectTrusted });
-  const manager = new DefaultPackageManager({ cwd, agentDir: getAgentDir(), settingsManager });
-  const resolved = await manager.resolve(async () => 'skip');
+export async function sessionRuntimePaths(cwd: string, webRoots: readonly string[], projectTrusted: boolean, resolvedExtensions?: readonly ResolvedResource[]) {
+  let extensions = resolvedExtensions;
+  if (!extensions) {
+    const settingsManager = SettingsManager.create(cwd, undefined, { projectTrusted });
+    const manager = new DefaultPackageManager({ cwd, agentDir: getAgentDir(), settingsManager });
+    extensions = (await manager.resolve(async () => 'skip')).extensions;
+  }
   const canonicalWebRoots = await Promise.all(webRoots.map(root => realpath(root)));
   const configured = new Set<string>();
-  for (const item of resolved.extensions) {
+  for (const item of extensions) {
     if (!item.enabled || item.path.startsWith('builtin:')) continue;
     const path = await realpath(item.path);
     if (await extensionPackageName(path) === 'pi-webapp') continue;
     if (canonicalWebRoots.some(root => inside(root, path))) continue;
     configured.add(path);
+  }
+  if (canonicalWebRoots.length === 0) {
+    return { paths: [...configured], release: async () => {} };
   }
   // Only Web plugins need cache-busting snapshots. Ordinary Pi extensions keep
   // their original paths, so read-only installs are never written to.

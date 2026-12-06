@@ -16,9 +16,9 @@ A workspace is not a permission boundary. The agent and terminal can reach anyth
 - Click any chat under a workspace to open it. Chats are listed newest first, with a relative time such as `now` or `2min` and a state of **Running** or **Idle**.
 - The search icon next to **Workspaces** searches chats by name and workspaces by path.
 
-A new chat is named after your first message, and shows **New chat** until you send one. **New session** reuses the workspace's untouched chat instead of creating another, and a chat with nothing in it is listed only while it is open.
+A new chat is named after your first message, and shows **New chat** until you send one. Before sending your first message, you can also switch its project directory directly from the directory picker below the welcome prompt. **New session** reuses the workspace's untouched chat instead of creating another, and a chat with nothing in it is listed only while it is open.
 
-Chats run independently. Switching to another chat, workspace or page does not stop one that is working: when you return, its output, history and any waiting interaction are there.
+Chats run independently. Switching to another chat, workspace or page does not stop one that is working: when you return, its output, history and any waiting interaction are there. Inside a single chat, you can also explore and switch conversation branches with [`/tree`](./conversation#session-tree).
 
 ### Choose a project directory {#choose-project-directory}
 

@@ -17,17 +17,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { LayoutInfo, PanelInfo, SelectHook, SlotRenderer } from '../contract.ts'
-import { computeColumns, rightbarDragAction, rightbarElasticWidth, CENTER_MIN, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { computeColumns, rightbarDragAction, rightbarElasticWidth, sidebarDragAction, sidebarElasticWidth, CENTER_MIN, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip } from '../primitives/index.ts'
 import { useDialogFocus } from '../primitives/useDialogFocus.ts'
 import { DialogFocusOwner } from '../primitives/dialog-focus-scope.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
+import { desktopClient } from '../settings/desktop-client.ts'
 import css from './AppFrame.module.css'
 
 /** Full composed props: runtime share + child-slot render share + store share. */
 export interface AppFrameProps {
   useStore: SelectHook<{ layoutInfo: LayoutInfo }>
   usePanelInfo: SelectHook<PanelInfo>
-  actions: { setViewportWidth(width: number): void; setSidebar(width: number): void; setRightbar(width: number): void; closeSidebar(): void; focusRightbar(): void; collapseRightbar(): void }
+  actions: { setViewportWidth(width: number): void; setSidebar(width: number): void; collapseSidebar(): void; toggleSidebar(): void; setRightbar(width: number): void; closeSidebar(): void; focusRightbar(): void; collapseRightbar(): void }
   renderSlot: SlotRenderer
   t: (name: string) => string
 }
@@ -180,9 +182,11 @@ export function AppFrame({
     return () => { for (const node of siblings) node.removeAttribute('inert') }
   }, [drawerOpen])
   const cols = computeColumns(viewport, sidebarDrawerMode ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0)
+  const [sidebarElastic, setSidebarElastic] = useState<number | null>(null)
+  const sidebarTrackWidth = sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode ? sidebarElastic : cols.sidebar
   const [elasticWidth, setElasticWidth] = useState<number | null>(null)
   const [elasticSide, setElasticSide] = useState<'focus' | 'collapse' | null>(null)
-  const focusWidth = viewport - cols.sidebar
+  const focusWidth = viewport - sidebarTrackWidth
   const visualWidth = dockFullscreen ? viewport - SIDEBAR_COLLAPSED
     : layoutInfo.rightbarFocus ? focusWidth : elasticWidth ?? normal.rightbar
   const trackWidth = dockFullscreen && layoutInfo.rightbarTrack ? visualWidth
@@ -202,11 +206,30 @@ export function AppFrame({
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  const onDragEnd = useCallback(() => { setDragging(false) }, [])
-  const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
+  const sidebarTriggered = useRef(false)
+  const onSidebarStart = useCallback(() => {
+    sidebarBase.current = colsRef.current.sidebar
+    sidebarTriggered.current = false
+    setSidebarElastic(null)
+    setDragging(true)
+  }, [])
   const onSidebarDrag = useCallback((dx: number) => {
-    actions.setSidebar(sidebarBase.current + dx)
+    if (sidebarTriggered.current) return
+    const requested = sidebarBase.current + dx
+    if (sidebarDragAction(requested) === 'collapse') {
+      sidebarTriggered.current = true
+      setSidebarElastic(null)
+      setDragging(false)
+      actions.collapseSidebar()
+      return
+    }
+    actions.setSidebar(requested)
+    setSidebarElastic(sidebarElasticWidth(requested))
   }, [actions])
+  const onSidebarEnd = useCallback(() => {
+    setSidebarElastic(null)
+    setDragging(false)
+  }, [])
   const rightbarMax = Math.min(viewport * RIGHTBAR_MAX_RATIO, viewport - cols.sidebar - CENTER_MIN)
   const snapMax = useRef(rightbarMax)
   const triggered = useRef(false)
@@ -241,6 +264,7 @@ export function AppFrame({
     setDragging(false)
   }, [])
   const productTitle = t('brand.localBuild')
+  const desktopTitlebar = typeof navigator === 'undefined' ? null : (desktopClient(navigator.userAgent)?.titlebar ?? null)
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
@@ -256,10 +280,14 @@ export function AppFrame({
       className={css.frame}
       style={{
         gridTemplateColumns:
-          `${cols.sidebar}px minmax(0, 1fr) ${trackWidth}px`,
+          `${sidebarTrackWidth}px minmax(0, 1fr) ${trackWidth}px`,
       }}
+      data-desktop-titlebar={desktopTitlebar ?? undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-zero={sidebarTrackWidth === 0 || undefined}
+      data-sidebar-drawer-mode={sidebarDrawerMode || undefined}
       data-sidebar-drawer={drawerOpen || undefined}
+      data-sidebar-elastic={sidebarElastic !== null ? 'collapse' : undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-focus={layoutInfo.rightbarFocus || undefined}
@@ -283,13 +311,32 @@ export function AppFrame({
         {overlays}
       </div>
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && !sidebarDrawerMode && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {!sidebarCollapsed && !sidebarDrawerMode && <DragHandle side="sidebar" left={sidebarTrackWidth} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onSidebarEnd} />}
       {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && !layoutInfo.rightbarFocus && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - visualWidth} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onRightbarEnd} />
       )}
+      {sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode && <div className={css.snapHint} role="status" style={{ left: sidebarTrackWidth }}>
+        {t('sidebar.drag.collapse')}
+      </div>}
       {elasticSide && <div className={css.snapHint} role="status" style={{ left: viewport - visualWidth }}>
         {t(elasticSide === 'focus' ? 'rightbar.drag.focus' : 'rightbar.drag.collapse')}
       </div>}
+      {/* Render after sidebar/center/rightbar columns so Chromium's draggable
+          region pass subtracts this no-drag rect AFTER unioning their drag bars. */}
+      {desktopTitlebar === 'macos' && (
+        <Tooltip label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
+          <button
+            type="button"
+            className={css.macSidebarToggle}
+            aria-label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')}
+            aria-expanded={!sidebarCollapsed}
+            data-sidebar-toggle
+            onClick={actions.toggleSidebar}
+          >
+            {sidebarCollapsed ? <IconPanelLeftOpenOutline16 size={16} /> : <IconPanelLeftCloseOutline16 size={16} />}
+          </button>
+        </Tooltip>
+      )}
     </div>
   )
 }

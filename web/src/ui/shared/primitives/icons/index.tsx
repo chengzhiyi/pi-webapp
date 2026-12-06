@@ -1268,11 +1268,20 @@ export const IconInfoOutlineMedium = (props: IconProps) => (
   <IconInfoOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 )
 
-/** Puzzle piece, for Pi extension commands without a custom icon. */
-export const IconExtensionOutlineRegular = ({ size = 16, className }: IconProps) => (
+const IconExtensionOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M3 3.5h3.25V2.75a1.75 1.75 0 0 1 3.5 0v.75H13v3.25h.75a1.5 1.5 0 0 1 0 3H13V13H9.75v-.75a1.75 1.75 0 0 0-3.5 0V13H3V9.75h.75a1.5 1.5 0 0 0 0-3H3V3.5Z" stroke="currentColor" strokeWidth={ICON_REGULAR_STROKE} strokeLinejoin="round" />
+    <path d="M3 3.5h3.25V2.75a1.75 1.75 0 0 1 3.5 0v.75H13v3.25h.75a1.5 1.5 0 0 1 0 3H13V13H9.75v-.75a1.75 1.75 0 0 0-3.5 0V13H3V9.75h.75a1.5 1.5 0 0 0 0-3H3V3.5Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
   </svg>
+);
+
+/** Puzzle piece, for Pi extension commands without a custom icon. */
+export const IconExtensionOutlineRegular = (props: IconProps) => (
+  <IconExtensionOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
+);
+
+/** Medium puzzle piece icon for emphasized navigation controls. */
+export const IconExtensionOutlineMedium = (props: IconProps) => (
+  <IconExtensionOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 );
 
 const IconPluginPinwheelOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (

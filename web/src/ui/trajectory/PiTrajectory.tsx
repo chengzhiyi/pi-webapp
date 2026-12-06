@@ -12,6 +12,11 @@ import toolbarCss from "./TrajectoryToolbar.module.css";
 import css from "./PiTrajectory.module.css";
 import { localize as t, useLocale } from "../locale/preference.ts";
 
+const MAX_INLINE_PREVIEW = 240;
+function truncatePreview(text: string): string {
+  return text.length > MAX_INLINE_PREVIEW ? `${text.slice(0, MAX_INLINE_PREVIEW - 1)}…` : text;
+}
+
 type RecordKind = "user" | "message" | "tool";
 interface TrajectoryRecord {
   id: string;
@@ -22,6 +27,8 @@ interface TrajectoryRecord {
   text: string;
   preview: string;
   result?: string;
+  resultPreview?: string;
+  searchText: string;
   timestamp: string;
   endTimestamp?: string;
   usage?: ViewUsage;
@@ -47,13 +54,34 @@ function makeRecords(messages: ViewMessage[]): TrajectoryRecord[] {
     const called = new Set(turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)));
     for (const message of turn.messages) {
       if (message.role === "tool" && message.toolCallId && called.has(message.toolCallId)) continue;
+      if (message.role === "notice" && message.branchSummary) {
+        const text = message.blocks.map((block) => block.text).join("\n\n");
+        const label = t("分支摘要", "Branch summary");
+        const preview = truncatePreview(compact(text) || label);
+        records.push({
+          id: `${message.id}-branch-summary`,
+          kind: "message",
+          label,
+          preview,
+          searchText: `${label} ${text}`.toLocaleLowerCase(),
+          text,
+          timestamp: message.timestamp,
+          turn: turn.index,
+          index: ++index,
+        });
+        continue;
+      }
       if (message.role === "notice" && message.subagentNotice) {
+        const label = t("子代理", "Subagent");
+        const preview = truncatePreview(subagentNoticeText(message.subagentNotice));
+        const text = message.blocks.map((block) => block.text).join("\n\n") || t("没有结果预览", "No result preview");
         records.push({
           id: `${message.id}-notice`,
           kind: "message",
-          label: t("子代理", "Subagent"),
-          preview: subagentNoticeText(message.subagentNotice),
-          text: message.blocks.map((block) => block.text).join("\n\n") || t("没有结果预览", "No result preview"),
+          label,
+          preview,
+          searchText: `${label} ${preview} ${text}`.toLocaleLowerCase(),
+          text,
           timestamp: message.timestamp,
           error: message.subagentNotice.status === "failed",
           turn: turn.index,
@@ -64,15 +92,20 @@ function makeRecords(messages: ViewMessage[]): TrajectoryRecord[] {
       for (const [blockIndex, block] of message.blocks.entries()) {
         const kind: RecordKind = message.role === "user" ? "user" : message.role === "tool" || block.kind === "toolCall" ? "tool" : "message";
         const result = block.kind === "toolCall" && block.toolCallId ? results.get(block.toolCallId) : undefined;
+        const label = kind === "tool" ? t("工具", "Tool") : message.subagentInput === "dispatch" ? t("主 Agent 派发", "Parent agent dispatch") : message.subagentInput === "steering" ? t("主 Agent 补充指令", "Parent agent steering") : message.role === "user" ? t("用户", "User") : t("助手", "Assistant");
+        const toolName = kind === "tool" ? (block.kind === "toolCall" ? block.toolName || t("工具", "Tool") : message.toolName || t("工具", "Tool")) : undefined;
+        const fullPreview = block.kind === "toolCall" ? toolPreview(block.text) : compact(block.text);
+        const fullResult = result ? compact(result.blocks.map((part) => part.text).join(" ")) : undefined;
         records.push({
           id: `${message.id}-${blockIndex}`,
           ...(block.toolCallId || message.toolCallId ? { callId: block.toolCallId ?? message.toolCallId } : {}),
           kind,
-          label: kind === "tool" ? t("工具", "Tool") : message.subagentInput === "dispatch" ? t("主 Agent 派发", "Parent agent dispatch") : message.subagentInput === "steering" ? t("主 Agent 补充指令", "Parent agent steering") : message.role === "user" ? t("用户", "User") : t("助手", "Assistant"),
-          ...(kind === "tool" ? { toolName: block.kind === "toolCall" ? block.toolName || t("工具", "Tool") : message.toolName || t("工具", "Tool") } : {}),
+          label,
+          ...(toolName ? { toolName } : {}),
           text: block.text,
-          preview: block.kind === "toolCall" ? toolPreview(block.text) : compact(block.text),
-          ...(result ? { result: compact(result.blocks.map((part) => part.text).join(" ")) } : {}),
+          preview: truncatePreview(fullPreview),
+          ...(fullResult !== undefined ? { result: fullResult, resultPreview: truncatePreview(fullResult) } : {}),
+          searchText: `${label} ${toolName ?? ""} ${fullPreview} ${fullResult ?? ""}`.toLocaleLowerCase(),
           timestamp: message.timestamp,
           ...(result ? { endTimestamp: result.timestamp } : {}),
           ...(message.usage && blockIndex === message.blocks.length - 1 ? { usage: message.usage } : {}),
@@ -104,27 +137,48 @@ export function PiTrajectory({ messages, inspectCallId, renderCallAction }: { me
   const [detailsWidth, setDetailsWidth] = useState<number | null>(null);
   const detailsResizeDrag = useRef<{ pointerId: number; startX: number; startWidth: number; splitWidth: number } | null>(null);
   const tablePane = useRef<HTMLDivElement>(null);
+  const recordById = useMemo(() => new Map(records.map((record) => [record.id, record])), [records]);
+  const recordByIndex = useMemo(() => new Map(records.map((record) => [record.index, record])), [records]);
   useEffect(() => { if (inspectCallId) setSelectedId(records.find((record) => record.callId === inspectCallId)?.id ?? null); }, [inspectCallId, records]);
-  const selected = records.find((record) => record.id === selectedId) ?? null;
+  const selected = selectedId ? recordById.get(selectedId) ?? null : null;
   const needle = query.trim().toLocaleLowerCase();
   const timeline = useMemo(() => trajectoryTimeline(records, actualDuration), [records, actualDuration]);
-  const focusedIndexes = timeline && timelineRange ? timelineFocusIndexes(timeline, timelineRange.start, timelineRange.end) : null;
-  const matchingIndexes = needle ? new Set(records.filter((record) => `${record.label} ${record.toolName ?? ""} ${record.preview} ${record.result ?? ""}`.toLocaleLowerCase().includes(needle)).map((record) => record.index)) : null;
-  const visible = records.filter((record) => !collapsedTurns.has(record.turn) && (!collapseCalls || record.kind !== "tool")
-    && (!needle || `${record.label} ${record.toolName ?? ""} ${record.preview} ${record.result ?? ""}`.toLocaleLowerCase().includes(needle)));
-  const byTurn = new Map<number, TrajectoryRecord[]>();
-  for (const record of visible) {
-    const group = byTurn.get(record.turn) ?? [];
-    group.push(record);
-    byTurn.set(record.turn, group);
-  }
-  const countByTurn = new Map<number, number>();
-  for (const record of records) countByTurn.set(record.turn, (countByTurn.get(record.turn) ?? 0) + 1);
-  const displayRows = Array.from({ length: turnCount }, (_, index) => index + 1).flatMap((turn): DisplayRow[] => {
-    if (collapsedTurns.has(turn)) return [{ type: "collapsed" as const, turn, count: countByTurn.get(turn) ?? 0 }];
-    const matching = byTurn.get(turn) ?? [];
-    return matching.map((record, index) => ({ type: "record" as const, record, firstInTurn: index === 0 }));
-  });
+  const focusedIndexes = useMemo(
+    () => timeline && timelineRange ? timelineFocusIndexes(timeline, timelineRange.start, timelineRange.end) : null,
+    [timeline, timelineRange],
+  );
+  const matchingIndexes = useMemo(
+    () => needle ? new Set(records.filter((record) => record.searchText.includes(needle)).map((record) => record.index)) : null,
+    [records, needle],
+  );
+  const countByTurn = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const record of records) map.set(record.turn, (map.get(record.turn) ?? 0) + 1);
+    return map;
+  }, [records]);
+  const displayRows = useMemo(() => {
+    const byTurn = new Map<number, TrajectoryRecord[]>();
+    for (const record of records) {
+      if (collapsedTurns.has(record.turn) || (collapseCalls && record.kind === "tool")) continue;
+      if (matchingIndexes && !matchingIndexes.has(record.index)) continue;
+      const group = byTurn.get(record.turn) ?? [];
+      group.push(record);
+      byTurn.set(record.turn, group);
+    }
+    const rows: DisplayRow[] = [];
+    for (let turn = 1; turn <= turnCount; turn++) {
+      if (collapsedTurns.has(turn)) {
+        rows.push({ type: "collapsed", turn, count: countByTurn.get(turn) ?? 0 });
+        continue;
+      }
+      const matching = byTurn.get(turn);
+      if (!matching) continue;
+      for (let i = 0; i < matching.length; i++) {
+        rows.push({ type: "record", record: matching[i]!, firstInTurn: i === 0 });
+      }
+    }
+    return rows;
+  }, [records, turnCount, collapsedTurns, collapseCalls, matchingIndexes, countByTurn]);
   const select = (record: TrajectoryRecord) => {
     setSelectedId(record.id);
     tablePane.current?.querySelector<HTMLElement>(`[data-record-index="${record.index}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -140,7 +194,7 @@ export function PiTrajectory({ messages, inspectCallId, renderCallAction }: { me
       </div>
       <label className={toolbarCss.search}><IconSearchOutline16 size={11} className={toolbarCss.searchIcon} /><input type="search" className={toolbarCss.searchInput} aria-label={t("搜索轨迹", "Search trajectory")} placeholder={t("搜索", "Search")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
     </div></div>
-    <PiTimeline t={t} model={timeline} actualTime={actualDuration} selectedIndex={selected?.index ?? null} matchingIndexes={matchingIndexes} range={timelineRange} onRangeChange={setTimelineRange} onSelect={(index) => { const record = records.find((item) => item.index === index); if (record) select(record); }} />
+    <PiTimeline t={t} model={timeline} actualTime={actualDuration} selectedIndex={selected?.index ?? null} matchingIndexes={matchingIndexes} range={timelineRange} onRangeChange={setTimelineRange} onSelect={(index) => { const record = recordByIndex.get(index); if (record) select(record); }} />
     <div className={viewsCss.ledger}>
       <div ref={tablePane} className={tableCss.tablePane}>
         <table className={tableCss.table} data-scroll-ready="true" aria-label={t("轨迹记录", "Trajectory records")}><colgroup><col className={tableCss.eventColumn} /><col className={tableCss.contentColumn} /></colgroup><tbody>
@@ -152,9 +206,9 @@ export function PiTrajectory({ messages, inspectCallId, renderCallAction }: { me
               <div className={tableCss.eventInner}><span className={tableCss.kindSlot}><span className={`${tableCss.kindTag} ${row.record.kind === "user" ? tableCss.user : row.record.kind === "tool" ? tableCss.toolAmber : tableCss.assistantVioletBright}`}><span className={tableCss.kindTagLabel}>{row.record.label}</span></span></span></div>
               {selectedId === row.record.id && <span className={tableCss.selectionRail} aria-hidden="true" />}
             </td>
-            <td className={tableCss.content}><span className={row.record.result === undefined ? tableCss.contentText : tableCss.resultPreview} title={row.record.result === undefined ? row.record.preview : `${row.record.label} ${row.record.preview} → ${row.record.result}`}>
-              <span className={row.record.result === undefined ? undefined : tableCss.resultRequest}>{row.record.kind === "tool" && <span className={tableCss.toolCallNameTypeface}>{row.record.toolName}</span>}<span className={row.record.kind === "tool" ? tableCss.toolCallPayload : undefined}>{row.record.preview}</span></span>
-              {row.record.result !== undefined && <span className={`${tableCss.inlineResult} ${row.record.error ? tableCss.error : ""}`}><span className={tableCss.arrow}>→</span><span className={tableCss.inlineResultText}>{row.record.result}</span></span>}
+            <td className={tableCss.content}><span className={row.record.resultPreview === undefined ? tableCss.contentText : tableCss.resultPreview} title={row.record.resultPreview === undefined ? row.record.preview : `${row.record.label} ${row.record.preview} → ${row.record.resultPreview}`}>
+              <span className={row.record.resultPreview === undefined ? undefined : tableCss.resultRequest}>{row.record.kind === "tool" && <span className={tableCss.toolCallNameTypeface}>{row.record.toolName}</span>}<span className={row.record.kind === "tool" ? tableCss.toolCallPayload : undefined}>{row.record.preview}</span></span>
+              {row.record.resultPreview !== undefined && <span className={`${tableCss.inlineResult} ${row.record.error ? tableCss.error : ""}`}><span className={tableCss.arrow}>→</span><span className={tableCss.inlineResultText}>{row.record.resultPreview}</span></span>}
             </span></td>
           </tr>)}
           {displayRows.length === 0 && <tr><td colSpan={2} className={css.empty}>{records.length === 0 ? t("暂无轨迹", "No trajectory yet") : t("没有匹配的记录", "No matching records")}</td></tr>}

@@ -11,7 +11,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 6px var(--piw-sidebar-inline-padding);
+  padding: 0 var(--piw-sidebar-inline-padding) 6px;
   box-sizing: border-box;
   background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-primary);
@@ -22,11 +22,10 @@
   --piw-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-/* Rail geometry (figma rail spec): 36x36 control boxes centered in the 56px
-   rail (10px side padding), 12px vertical rhythm, 18px from the rail top to
-   the logo's box (24px to the 24-wide mark itself). */
+/* Rail geometry: 36x36 control boxes centered in the 56px rail (10px side padding),
+   aligned with the 44px top chrome so side + top stay one continuous shell. */
 .root.collapsed {
-  padding: 18px 10px 6px;
+  padding: 0 10px 6px;
 }
 
 /* Scrollbars in the column are a pointer affordance: the shell adds this
@@ -85,27 +84,34 @@
   from { opacity: 0; }
 }
 
-/* Logo row (figma pad (4,8,4,8)): expanded keeps the panel toggle at the
-   right edge; the rail gives every control the same base left anchor before
-   the shared entry translation is applied. */
+/* Logo row aligned to the shared 44px topbar height. */
 .logoRow {
   flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  height: 60px;
-  padding: 8px 0 8px 4px;
-  margin-bottom: 8px;
+  height: var(--piw-topbar-height, 44px);
+  padding: 0 0 0 4px;
+  margin-bottom: 4px;
   box-sizing: border-box;
   overflow: hidden;
+  -webkit-app-region: drag;
+}
+
+.logoRow button {
+  -webkit-app-region: no-drag;
+}
+
+.desktopDrag {
+  padding-left: 0;
 }
 
 .collapsed .logoRow {
-  height: 36px;
+  height: var(--piw-topbar-height, 44px);
   padding: 0;
-  margin-bottom: 12px;
-  justify-content: flex-start;
+  margin-bottom: 4px;
+  justify-content: center;
 }
 
 /* Brand group (figma I133:7632): the full wordmark rides the text ink
@@ -257,9 +263,10 @@
   padding: 8px 16px;
   margin: 0 2px 8px;
   box-sizing: border-box;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 12px;
+  border: none;
+  border-radius: 10px;
   background: var(--dsw-alias-button-elevated-fill);
+  box-shadow: 0 1px 2px rgb(15 17 21 / 5%);
   color: var(--dsw-alias-label-primary);
   font-size: 14px;
   font-weight: 500;
@@ -281,6 +288,7 @@
   gap: 0;
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .collapsed .newSession:hover {

@@ -8,7 +8,7 @@ OpenPencil 是官方插件，基于开源设计编辑器 [OpenPencil](https://gi
 OpenPencil 需要 pi-webapp 0.1.55 或更新版本。打开电脑里的文件还需要更新的版本，见更新日志里的[桌面构建 18](./changelog#build-18)部分。
 :::
 
-![OpenPencil 在对话旁边：Pi 在画布上添加了登录页和仪表盘，提示里带有撤销按钮](/images/openpencil.webp)
+![全屏打开的 OpenPencil 画布，展示三屏金融应用界面、撤销提示条与右下角悬浮对话窗口](/images/openpencil.webp)
 
 截图为英文界面。
 
@@ -109,4 +109,4 @@ Pi 还可以搭建组件：变体集、组件属性，以及按钮、开关、�
 - 如果停止服务时还有编辑器处于打开且未保存的状态，`pi-webapp stop` 可能会被拒绝。见[排错](./troubleshooting#stop-is-refused-because-a-plugin-view-has-not-saved)。
 - 这个插件早期的预览版叫 **Pencil**，那时 Pi 的修改需要你确认。用它做的设计稿里可能还留着当时的提案，会显示为 **旧版提案**，带 **接受** 和 **拒绝** 按钮。
 
-下一页：[模型与提供方](./models)。
+下一页：[用 Video 做视频](./video)。

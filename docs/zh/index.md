@@ -10,7 +10,7 @@ release:
 hero:
   name: pi-webapp
   text: Pi 编程代理的工作台
-  tagline: 对话、文件、终端、Git，还有代理能直接操作的插件。
+  tagline: 对话、文件编辑、终端、Git、分支树，还有代理能直接操作的插件。
   actions:
     - theme: brand
       text: 快速开始
@@ -38,13 +38,13 @@ features:
   - icon:
       src: /icons/panels.svg
     title: 文件、终端和 Git 就在对话旁边
-    details: 文件预览、真实 Shell、差异审阅。
+    details: 文件浏览与编辑、真实 Shell、差异审阅。
     link: /zh/workspace-tools
     linkText: 工作区工具
   - icon:
       src: /icons/shapes.svg
-    title: 图表与 UI 设计
-    details: Excalidraw 与 OpenPencil，均为可选。
+    title: 图表、UI 设计与视频
+    details: Excalidraw、OpenPencil 与 Video（OpenFilm），均为可选。
     link: /zh/extensions#official-plugins
     linkText: 官方插件
   - icon:

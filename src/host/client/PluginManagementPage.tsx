@@ -3,11 +3,10 @@ import type { ManagedPlugin, PluginManagementView, PluginToggle } from "../../co
 import { BUILTIN_IDS } from "../../contracts/plugins.ts";
 import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
 import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
-import { FileTypeIcon } from "../../../web/src/ui/primitives/FileTypeIcon.tsx";
 import { ExcalidrawIcon } from "../../../web/src/ui/primitives/ExcalidrawIcon.tsx";
 import { Tooltip } from "../../../web/src/ui/primitives/Tooltip.tsx";
 import { showToast } from "../../../web/src/ui/primitives/Toast.tsx";
-import { IconBranchOutlineRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
+import { IconBranchOutlineRegular, IconFolderCloseRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
 import css from "./PluginManagementPage.module.css";
 import { HostedPluginManagement } from "./hosted/management.tsx";
 
@@ -74,7 +73,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
     else void change(plugin);
   };
   const switchFor = (plugin: ManagedPlugin) => <button type="button" role="switch" className={css.switch} aria-label={t(`启用 ${localized(plugin.name)}`, `Enable ${localized(plugin.name)}`)} aria-checked={plugin.enabled} disabled={loading || busy !== null || hostedBusy || !plugin.managed} title={plugin.managed ? undefined : t("请在包与扩展中管理 Pi 运行时", "Manage the Pi runtime under Packages & extensions")} onClick={() => requestChange(plugin)}><span className={css.thumb} /></button>;
-  const iconFor = (plugin: ManagedPlugin, size = 26) => plugin.id === BUILTIN_IDS.git ? <IconBranchOutlineRegular size={size} /> : plugin.id === BUILTIN_IDS.terminal ? <TerminalGlyph size={size} /> : plugin.id === BUILTIN_IDS.files ? <FileTypeIcon kind="folder" size={size} /> : plugin.id === BUILTIN_IDS.diagrams ? <ExcalidrawIcon size={size} /> : <IconPluginPinwheelOutlineRegular size={size} />;
+  const iconFor = (plugin: ManagedPlugin, size = 26) => plugin.id === BUILTIN_IDS.git ? <IconBranchOutlineRegular size={size} /> : plugin.id === BUILTIN_IDS.terminal ? <TerminalGlyph size={size} /> : plugin.id === BUILTIN_IDS.files ? <IconFolderCloseRegular size={size} /> : plugin.id === BUILTIN_IDS.diagrams ? <ExcalidrawIcon size={size} /> : <IconPluginPinwheelOutlineRegular size={size} />;
   const iconKey = (plugin: ManagedPlugin) => plugin.id === BUILTIN_IDS.git ? "git" : plugin.id === BUILTIN_IDS.terminal ? "terminal" : undefined;
   const scope = t("全局设置 · 影响此服务的所有工作区和聊天；所有聊天空闲后才可修改。", "Global settings · Applies to every workspace and chat on this service. Changes require all chats to be idle.");
   const selectedPlugin = view?.items.find(plugin => plugin.id === selected);

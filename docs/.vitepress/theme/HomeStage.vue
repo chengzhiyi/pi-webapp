@@ -5,7 +5,7 @@ import { useData } from 'vitepress';
 // The home page's centrepiece: a looping illustration of the workbench, not a recording. A plugin
 // goes fullscreen, the floating message box takes an instruction, and Pi operates the plugin until
 // the result is on screen. Then the next plugin takes over. Tool names are the real ones.
-type SceneId = 'pencil' | 'excalidraw' | 'terminal' | 'git';
+type SceneId = 'pencil' | 'excalidraw' | 'video' | 'terminal' | 'git';
 type Scene = { id: SceneId; name: string; ask: string; tool: string; done: string; steps: number; pace: number; icon: string };
 
 const { lang } = useData();
@@ -23,6 +23,12 @@ const scenes = computed<Scene[]>(() => [
     ask: zh.value ? '画出登录请求的流程图' : 'Draw how a sign-in request flows',
     done: zh.value ? '4 个节点 · 3 条连线' : '4 nodes · 3 arrows',
     icon: 'M4 5h7v6H4zM13 13h7v6h-7zM11 8h3.5a2 2 0 0 1 2 2v3',
+  },
+  {
+    id: 'video', name: 'Video', tool: 'video_render', steps: 6, pace: 480,
+    ask: zh.value ? '做一个 10 秒产品预告并在 Studio 微调' : 'Make a 10s teaser and refine pacing in Studio',
+    done: zh.value ? '1080p MP4 · Studio 已同步' : '1080p MP4 · Studio synced',
+    icon: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm7 3.5 5 2.5-5 2.5v-5z',
   },
   {
     id: 'terminal', name: zh.value ? '终端' : 'Terminal', tool: 'terminal_send', steps: 7, pace: 560,
@@ -146,12 +152,19 @@ const approval = computed(() => (zh.value
         <div class="film-rail"><i></i><i></i><i></i><i></i></div>
 
         <div class="film-chat">
-          <div class="film-msg me"><i style="width: 78%"></i><i style="width: 52%"></i></div>
-          <div class="film-msg"><i style="width: 92%"></i><i style="width: 84%"></i><i style="width: 61%"></i></div>
-          <div class="film-msg tool"><i style="width: 46%"></i></div>
-          <div class="film-msg"><i style="width: 88%"></i><i style="width: 40%"></i></div>
-          <div class="film-input"><i></i></div>
+          <div class="film-chat-top">
+            <span class="film-seg"><b>{{ zh ? '对话' : 'Chat' }}</b><i>{{ zh ? '轨迹' : 'Trajectory' }}</i></span>
+            <span class="film-tree-pill">/tree</span>
+          </div>
+          <div class="film-chat-canvas">
+            <div class="film-msg me"><i style="width: 78%"></i><i style="width: 52%"></i></div>
+            <div class="film-msg"><i style="width: 92%"></i><i style="width: 84%"></i><i style="width: 61%"></i></div>
+            <div class="film-msg tool"><i style="width: 46%"></i></div>
+            <div class="film-msg"><i style="width: 88%"></i><i style="width: 40%"></i></div>
+            <div class="film-input"><i></i></div>
+          </div>
         </div>
+        <div class="film-gutter"><i></i></div>
 
         <div class="film-panel">
           <div class="film-tabs">
@@ -203,6 +216,23 @@ const approval = computed(() => (zh.value
                 <path :class="on(6)" class="ex-arrow" d="M382 164 C408 176 424 206 452 220 M447 208 L453 221 L440 222" pathLength="1" />
                 <g :class="on(7)" class="ex-node c4"><rect x="460" y="200" width="140" height="64" rx="14" pathLength="1" /><text x="530" y="238">Sessions DB</text></g>
               </svg>
+            </div>
+
+            <!-- Video: OpenFilm Studio preview + timeline -->
+            <div v-show="scene.id === 'video'" class="film-scene v-video">
+              <div class="vd-stage">
+                <div class="vd-frame" :class="on(1)">
+                  <span class="vd-badge" :class="on(5)">{{ zh ? 'Studio 已同步' : 'Studio synced' }}</span>
+                  <strong :class="on(2)">pi-webapp</strong>
+                  <em :class="on(3)">{{ zh ? '对话、代码、设计与视频' : 'Chat, code, design & video' }}</em>
+                  <span class="vd-bar"><i :class="on(6)"></i></span>
+                </div>
+              </div>
+              <div class="vd-tracks">
+                <div class="vd-track"><span class="vd-lbl">Video</span><span class="vd-bars"><i :class="on(2)" style="left: 2%; width: 38%"></i><i :class="on(4)" class="alt" style="left: 42%; width: 52%"></i></span></div>
+                <div class="vd-track"><span class="vd-lbl">Motion</span><span class="vd-bars"><i :class="on(3)" class="cyan" style="left: 10%; width: 58%"></i></span></div>
+                <div class="vd-track"><span class="vd-lbl">Audio</span><span class="vd-bars"><i :class="on(5)" class="mint" style="left: 2%; width: 88%"></i></span></div>
+              </div>
             </div>
 
             <!-- Terminal: the approval card, then the command and its output -->

@@ -25,6 +25,7 @@ export function useHostedReconciliation({ sessionId, locale, openRecovered }: { 
   const forget = (token: string) => { forgetView(token); setPending(value => value.filter(item => item.viewToken !== token)); };
   useEffect(() => { setOpen(false); setConfirm(null); setError(""); }, [sessionId]);
   useEffect(() => {
+    if (pending.length === 0) return;
     let alive = true;
     void (async () => {
       let generations = new Map<string, number>();

@@ -29,6 +29,12 @@ npm run desktop:package   # creates a host-native installer in desktop-release/
 
 Set `PI_WEBAPP_PLUGIN_DEV_ROOTS` to the folders of trusted local plugin sources. Separate several with your platform's path delimiter (`:` on macOS and Linux, `;` on Windows). The launcher loads them as Pi extensions and reloads when a plugin's built `dist/extension.js` changes. Only use folders you trust: they run with your permissions.
 
+## Architecture
+
+pi-webapp runs as a local modular host across five layers: launchers/shells, shared React workbench, local Node host server, capability plugins/contracts (plus optional isolated hosted workers for Excalidraw, OpenPencil, and Video), and the underlying Pi SDK and OS resources.
+
+![pi-webapp five-layer system architecture](/images/architecture-en.png)
+
 ## Engineering documents on GitHub
 
 These documents describe how pi-webapp is built and released. They aren't part of this site and may refer to internal work items.

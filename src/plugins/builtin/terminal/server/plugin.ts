@@ -17,7 +17,7 @@ export function createTerminalPlugin(): ServerPlugin {
     metadata,
     routes: ["create", "attach", "input", "resize", "close"].map(action => `/api/terminal/${action}`),
     agentAction: (_cwd, sessionId, action, input, signal) => terminalAgentAction(registry, sessionId, action, input, signal),
-    handle: context => terminalRoute(context.path, context.body, context.res, context.snapshot, registry, streams),
+    handle: context => terminalRoute(context.path, context.body, context.res, context.sessionMeta ?? context.snapshot, registry, streams),
     restartBlocker: () => registry.size ? `有 ${registry.size} 个终端正在运行，升级会关闭它们` : null,
     releaseForRestart: clear,
     disable: clear,

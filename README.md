@@ -40,7 +40,7 @@ npx pi-webapp
 
 **Describe it → refine it → keep it.** Ask Pi for an architecture diagram, flowchart, or concept sketch. The drawing appears in the conversation; **Edit** opens the native Excalidraw canvas—not a flattened image.
 
-[![Excalidraw tool card with a hand-drawn three-step workflow and an Edit button for opening the native canvas](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
+[![Fullscreen Excalidraw canvas showing a three-zone architecture diagram alongside the bottom-right Floating Chat window](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
 
 *Real plugin UI with a seeded example, not a live model transcript. Click the image for full size.*
 
@@ -54,7 +54,7 @@ npx pi-webapp
 
 **Ask → see it land → undo or refine.** Ask Pi for a login screen, a dashboard, or a component. Its changes appear on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas as it makes them, with the changed frames selected and an **Undo** for the latest one.
 
-[![The OpenPencil plugin beside a conversation: Pi has added a sign-in screen and a dashboard to the canvas, and a toast offers Undo](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![Fullscreen OpenPencil canvas displaying three FinTech screens with the Undo toast and bottom-right Floating Chat window](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
 *Real plugin UI with a scripted agent turn, not a live model transcript. Click the image for full size.*
 
@@ -65,18 +65,32 @@ npx pi-webapp
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi does that job. Not in a stable release yet. [Install, design & save](docs/en/design.md).
 
+## Video: make and refine films with OpenFilm
+
+**Describe it → refine in Studio → keep iterating.** Ask Pi to build a narrated or animated video in HTML, preview frames, and render MP4/MOV/WebM. Open the embedded **OpenFilm Studio** to adjust timing and layout yourself—Pi merges and preserves your manual edits when it continues working.
+
+[![Fullscreen OpenFilm Studio with dark-gradient teaser scenes, timeline strip, and bottom-right Floating Chat window](assets/readme/video.png)](assets/readme/video.png)
+
+*Real OpenFilm Studio UI with a seeded two-scene teaser, not a live model transcript. Click the image for full size.*
+
+- **Agent + Studio together:** Pi generates and updates the film project while you fine-tune visually in Studio without losing edits.
+- **Inspect and render:** Pi can capture frame previews (`video_look`) and run multi-worker renders up to 4K (`video_render`).
+- **Workspace native:** films live right in your project directory so you can version and iterate alongside your code.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](docs/en/video.md).
+
 ## Core features
 
 | Capability | What you can do |
 | --- | --- |
-| **Live agent conversations** | Send messages and image/file attachments; pause and continue tasks; switch models and thinking levels. Render Markdown, code, reasoning, and tool results in context. |
-| **Multi-project sessions** | Discover saved Pi sessions, add workspaces, and switch between independently running chats. Return to ongoing output and pending plugin interactions. |
-| **Files beside the conversation** | Browse the workspace, follow file links from chat, and preview highlighted code, Markdown, and images in read-only tabs. |
-| **Real integrated terminals** | Run interactive shells in the workspace, use Ctrl+C, and keep processes and output when switching chats or panels. |
-| **Git review and workflow** | Review changes and inline diffs, stage/unstage files, commit the staged index, create/switch local branches, and explore commit history with a branch graph. |
-| **A flexible workbench** | Resize, split, or expand tool panels; use workspace focus mode while keeping navigation within reach. Each chat retains its own tool tabs until the page reloads. |
-| **Models, skills, and plugins** | Configure providers and models, manage Pi packages/extensions/skills, and toggle bundled Files, Terminal, and Git capabilities. Optional official plugins add Excalidraw diagrams and OpenPencil UI design, and supported Web plugins can add their own UI. |
-| **Browser and desktop entry points** | Use the background launcher, open `/web` from Pi's terminal, or launch the Electron desktop app with bundled Node/Pi. |
+| **Live agent conversations** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project directory before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
+| **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and use native **`/tree` branch navigation** (with bookmark labels, filters, rewind-and-edit, and a docked Markdown preview). |
+| **Files beside the conversation** | Browse the workspace, search by name or content (`?`), view Git status colors, follow file links from chat, **edit and save code/text/Markdown directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
+| **Real integrated terminals** | Run interactive shells in the workspace, use Ctrl+C, approve Pi-proposed terminal commands, and keep processes and output when switching chats or panels. |
+| **Git review and workflow** | Review changes and inline diffs, stage/unstage files, commit the staged index (with opt-in co-authorship), create/switch local branches, and explore commit history with a branch graph. |
+| **A flexible workbench** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen tool panels, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
+| **Models, skills, and plugins** | Configure providers and models, manage Pi packages/extensions/skills, and toggle bundled Files, Terminal, and Git capabilities. Optional official plugins add **Excalidraw** diagrams, **OpenPencil** UI design, and **Video** (OpenFilm). |
+| **Browser and desktop entry points** | Use the background launcher, open `/web` from Pi's terminal, or launch the Electron desktop app with bundled Node/Pi and Web Preview. |
 
 > Chats run independently, but files and Git changes in the same worktree are shared. Switching chats does not stop work; stopping the service ends its background tasks. Terminals and agent tools run with your system permissions, not in a sandbox.
 
@@ -142,16 +156,16 @@ Enter **`/web`** inside Pi. The browser stays synchronized with that terminal se
 The **pi** desktop app bundles Node and Pi—no separate runtime installation needed. It can reuse a compatible Web service, open the same service in your browser, and let you choose whether background tasks continue after closing the app. Bring your own model credentials, Git/SSH setup, and project toolchains.
 
 - **Install:** macOS: drag **pi.app** from the DMG into Applications. Windows: run the EXE installer. Linux: make the AppImage executable and run it; see the release notes for the FUSE alternative.
-- **Verify:** compare the installer with `SHA256SUMS` from the same release. Confirm **build 17** in **pi → 关于 pi (About pi)**. Quit the old desktop before replacing it; do not delete `~/.pi`.
+- **Verify:** compare the installer with `SHA256SUMS` from the same release. Confirm **build 18** in **pi → 关于 pi (About pi)**. Quit the old desktop before replacing it; do not delete `~/.pi`.
 - **Test-release limits:** these are opt-in prereleases, not publisher-signed stable distributions. macOS uses ad-hoc signatures without Apple notarization and may be blocked by Gatekeeper; follow the [macOS test installation guide](docs/desktop-testing.md) and stop if verification fails. Windows/Linux packages are unsigned. Never disable system security globally. Desktop shell updates require manual installation; business-package updates use the app's Settings. Windows ARM and Linux ARM are not included.
 
 ## Architecture highlights
 
 **Shared React workbench → local Node host → Pi execution.** This is a local, modular application—not a microservice cluster. Pi owns agent execution and session persistence; pi-webapp adds the interface, session orchestration, and workspace capabilities.
 
-[![Three-layer architecture: shared React UI, HTTP/NDJSON transport, local Node host, and Pi execution; typed contracts, optional hosted plugins, and diagnostics alongside](assets/readme/architecture-en.png)](assets/readme/architecture-en.png)
+[![Five-layer system architecture: Launchers & Shells, Browser Workbench, Host Server Core, Capability Plugins & Contracts (with optional Hosted Workers), and Runtime & Ecosystem](assets/readme/architecture-en.png)](assets/readme/architecture-en.png)
 
-*Three main connectors show the layer boundaries. Components within a layer are peers, not a sequential call chain. Click to view full size.*
+*Data and control flow from Browser/Electron and CLI/Pi launchers down through the shared React workbench, Loopback HTTP/NDJSON transport, local Node host, built-in and hosted plugins, and Pi SDK/system resources. Peers within a layer do not imply sequential calls. Click to view full size.*
 
 | Design choice | Why it matters |
 | --- | --- |
@@ -162,7 +176,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | **Guardrails at the host boundary** | Loopback transport uses token/origin checks; file previews enforce workspace and symlink boundaries. Git writes reject stale state and coordinate known chats sharing the worktree. These checks are not an OS sandbox. |
 | **One UI across entry points** | React + TypeScript power the workbench, Vite/esbuild bundle the app, and Electron provides the desktop shell without a separate conversation UI. |
 
-**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin and UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
+**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), and video authoring to `@chengzhiyi/pi-video` (OpenFilm), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
 
 ### Source map
 
@@ -171,7 +185,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | `web/src/ui/` · `src/host/client/` | Shared UI, conversation shell, workbench, and browser plugin management |
 | `src/host/server/` | Transport, sessions, workspaces, model configuration, and plugin lifecycle |
 | `src/adapters/pi/` | Thin Pi extension entry point |
-| `src/plugins/builtin/` | Files, Git, and Terminal; each owns server, client, and contracts |
+| `src/plugins/builtin/` | Files, Git, Terminal, and desktop Web Preview; each owns server, client, and contracts |
 | `src/contracts/` · `src/platform/telemetry/` | Wire contracts and shared diagnostics |
 | `bin/` · `desktop/` | CLI launcher and Electron shell |
 
@@ -179,7 +193,7 @@ Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin
 
 ## Guides & development
 
-- **New users:** [Quick start](docs/en/getting-started.md) · [Conversations](docs/en/conversation.md) · [Sessions and workspaces](docs/en/sessions.md) · [Files, terminal and Git](docs/en/workspace-tools.md) · [Diagrams](docs/en/diagrams.md) · [UI design](docs/en/design.md)
+- **New users:** [Quick start](docs/en/getting-started.md) · [Conversations](docs/en/conversation.md) · [Sessions and workspaces](docs/en/sessions.md) · [Files, terminal and Git](docs/en/workspace-tools.md) · [Diagrams](docs/en/diagrams.md) · [UI design](docs/en/design.md) · [Video](docs/en/video.md)
 - **Configuration:** [Overview](docs/en/configuration.md) · [Models and providers](docs/en/models.md) · [Packages, skills and plugins](docs/en/extensions.md) · [Updates](docs/en/updates.md) · [Security and privacy](docs/en/security.md)
 - **Help and reference:** [Troubleshooting](docs/en/troubleshooting.md) · [FAQ](docs/en/faq.md) · [Command line](docs/en/reference/cli.md) · [Environment variables](docs/en/reference/environment.md)
 - **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](docs/en/developers.md)

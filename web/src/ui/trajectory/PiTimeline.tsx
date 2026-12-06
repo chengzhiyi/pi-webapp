@@ -20,11 +20,18 @@ export function PiTimeline({ t, model, actualTime, selectedIndex, matchingIndexe
 }) {
   const root = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
+  const hoverLine = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; clientX: number; time: number; index: number | null; pan: boolean; viewportStart: number } | null>(null);
   const [draft, setDraft] = useState<Range | null>(null);
   const [viewport, setViewport] = useState<Range | null>(null);
-  const [hover, setHover] = useState<number | null>(null);
   const [panning, setPanning] = useState(false);
+  const setHoverPosition = (value: number | null) => {
+    const element = hoverLine.current;
+    if (!element) return;
+    if (value === null) { element.style.display = "none"; return; }
+    element.style.display = "";
+    element.style.setProperty("--trajectory-hover-left", `${value * 100}%`);
+  };
   const full = Math.max(1, (model?.end ?? 1) - (model?.start ?? 0));
   const width = viewport && model ? clamp(viewport.end - viewport.start, 1, full) : full;
   const start = model ? clamp(viewport?.start ?? model.start, model.start, model.end - width) : 0;
@@ -86,7 +93,7 @@ export function PiTimeline({ t, model, actualTime, selectedIndex, matchingIndexe
         else setDraft({ start: time, end: time });
       }}
       onPointerMove={(event) => {
-        setHover(fraction(event));
+        setHoverPosition(drag.current ? null : fraction(event));
         const active = drag.current;
         if (!active || active.pointerId !== event.pointerId) return;
         if (active.pan) {
@@ -115,9 +122,9 @@ export function PiTimeline({ t, model, actualTime, selectedIndex, matchingIndexe
         const nextStart = clamp(center - selectionWidth / 2, model.start, model.end - selectionWidth);
         onRangeChange({ start: nextStart, end: nextStart + selectionWidth });
       }}
-      onPointerCancel={() => { drag.current = null; setDraft(null); setPanning(false); }}
-      onPointerLeave={() => { if (!drag.current) setHover(null); }}>
-      {hover !== null && !draft && <div className={timelineCss.hoverLine} style={{ "--trajectory-hover-left": `${hover * 100}%` } as CSSProperties} aria-hidden="true" />}
+      onPointerCancel={() => { drag.current = null; setDraft(null); setPanning(false); setHoverPosition(null); }}
+      onPointerLeave={() => { if (!drag.current) setHoverPosition(null); }}>
+      <div ref={hoverLine} className={timelineCss.hoverLine} style={{ display: "none" }} aria-hidden="true" />
       {selectionStyle && <><div className={timelineCss.selection} style={selectionStyle} aria-hidden="true" /><div className={timelineCss.selectionEdges} style={selectionStyle} aria-hidden="true" /></>}
       <div className={timelineCss.turnBoundaries} style={domainStyle} aria-hidden="true">{model.boundaries.slice(1).map((boundary) => <span key={boundary.turn} className={timelineCss.turnBoundary} style={{ "--trajectory-turn-left": `${(boundary.time - model.start) / full * 100}%` } as CSSProperties} />)}</div>
       <div className={timelineCss.lanes} style={domainStyle}>{model.spans.map((span) => {
