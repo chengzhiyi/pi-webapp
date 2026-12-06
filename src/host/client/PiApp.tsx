@@ -45,6 +45,7 @@ export function PiApp() {
     "toggle.collapse": t("收起侧栏", "Collapse sidebar"),
     "sidebar.label": t("对话管理", "Conversation navigation"),
     "sidebar.close": t("关闭侧栏", "Close sidebar"),
+    "sidebar.drag.collapse": t("继续拖动以收起侧栏", "Keep dragging to collapse sidebar"),
     "panels.label": t("面板", "Panels"),
     "rightbar.drag.focus": t("继续拖动以专注工作区", "Keep dragging to focus workspace"),
     "rightbar.drag.collapse": t("继续拖动以收起工作区面板", "Keep dragging to collapse workspace panel"),
@@ -157,6 +158,9 @@ export function PiApp() {
     setSidebar(width: number) {
       lastSidebarWidth.current = Math.min(420, Math.max(264, Math.round(width)));
       setLayout((previous) => ({ ...previous, sidebar: lastSidebarWidth.current }));
+    },
+    collapseSidebar() {
+      setLayout((previous) => previous.sidebar === 0 ? previous : { ...previous, sidebar: 0 });
     },
     setRightbar(width: number) { setLayout((previous) => ({ ...previous, rightbar: clampWidth(width, RIGHTBAR_MIN, previous.viewportWidth * RIGHTBAR_MAX_RATIO) })); },
     focusRightbar() { setLayout(previous => ({ ...previous, rightbarFocus: true })); },
