@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SessionTreeNavigateRequest, SessionTreeView } from "../../../../src/contracts/bridge-contract.ts";
 import { showToast } from "../primitives/index.ts";
 import { localize as t } from "../locale/preference.ts";
@@ -19,6 +19,44 @@ interface SummaryChoice {
   desc: string;
 }
 
+function kindLabel(kind: string): string {
+  const map: Record<string, [string, string]> = {
+    user: ["用户", "User"],
+    assistant: ["助手", "Assistant"],
+    tool: ["工具", "Tool"],
+    system: ["系统", "System"],
+    custom: ["自定义", "Custom"],
+    compaction: ["压缩", "Compaction"],
+    branch_summary: ["分支摘要", "Branch summary"],
+  };
+  const entry = map[kind];
+  return entry ? t(entry[0], entry[1]) : kind;
+}
+
+// Lightweight de-markdown for the preview so raw ** / ` / links / table pipes stay readable.
+function plainPreview(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1 ($2)")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/gm, "")
+    .replace(/^\s*\|(.*)\|\s*$/gm, (_m, row: string) => row.split("|").map((c) => c.trim()).join("  ·  "))
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function filterLabel(mode: string): string {
+  const map: Record<string, [string, string]> = {
+    default: ["默认", "default"],
+    "no-tools": ["隐藏工具", "no-tools"],
+    "user-only": ["仅用户", "user-only"],
+    "labeled-only": ["仅标签", "labeled-only"],
+    all: ["全部", "all"],
+  };
+  const entry = map[mode];
+  return entry ? t(entry[0], entry[1]) : mode;
+}
+
 function formatLabelTime(iso: string | undefined): string {
   if (!iso) return "";
   const parsed = new Date(iso);
@@ -37,6 +75,24 @@ export interface PiSessionTreeProps {
   onClose: () => void;
   onNavigate: (request: SessionTreeNavigateRequest) => void;
   onSetLabel: (entryId: string, label: string | undefined) => Promise<void>;
+  /** Renders the selected entry's text as Markdown in the docked preview; plain text when omitted. */
+  renderMarkdown?: (text: string) => ReactNode;
+}
+
+const PREVIEW_PREF_KEY = "pi.sessionTree.preview";
+
+function readPreviewPref(): boolean {
+  try { return window.localStorage.getItem(PREVIEW_PREF_KEY) !== "off"; } catch { return true; }
+}
+
+function PreviewIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M2 9h12" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M4.5 11.2h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export function PiSessionTree({
@@ -48,12 +104,21 @@ export function PiSessionTree({
   onClose,
   onNavigate,
   onSetLabel,
+  renderMarkdown,
 }: PiSessionTreeProps) {
   const [step, setStep] = useState<PaletteStep>("tree");
   const [filterMode, setFilterMode] = useState<TreeFilterMode>("default");
   const [searchQuery, setSearchQuery] = useState("");
   const [showLabelTime, setShowLabelTime] = useState(false);
-  const [peekOpen, setPeekOpen] = useState(false);
+  const [peekOpen, setPeekOpenState] = useState(readPreviewPref);
+  const setPeekOpen = useCallback((update: boolean | ((current: boolean) => boolean)) => {
+    setPeekOpenState((current) => {
+      const next = typeof update === "function" ? update(current) : update;
+      try { window.localStorage.setItem(PREVIEW_PREF_KEY, next ? "on" : "off"); } catch { /* preference is best-effort */ }
+      return next;
+    });
+  }, []);
+  const previewRef = useRef<HTMLDivElement>(null);
   const [foldedIds, setFoldedIds] = useState<ReadonlySet<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pendingTargetId, setPendingTargetId] = useState<string | null>(null);
@@ -67,18 +132,18 @@ export function PiSessionTree({
   const customRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const summaryChoices: SummaryChoice[] = useMemo(() => [
-    { id: "none", title: "No summary", desc: t("直接切换，不生成分支摘要", "Switch immediately without summarizing") },
-    { id: "auto", title: "Summarize", desc: t("总结离开的分支并挂载到目标节点", "Summarize the abandoned branch onto the target") },
-    { id: "custom", title: "Summarize with custom prompt", desc: t("输入自定义摘要指令后再切换", "Summarize with custom instructions") },
-  ], []);
+  // Not memoized: labels must follow the current locale.
+  const summaryChoices: SummaryChoice[] = [
+    { id: "none", title: t("不生成摘要", "No summary"), desc: t("直接切换，不生成分支摘要", "Switch immediately without summarizing") },
+    { id: "auto", title: t("生成摘要", "Summarize"), desc: t("总结离开的分支并挂载到目标节点", "Summarize the abandoned branch onto the target") },
+    { id: "custom", title: t("自定义摘要指令", "Summarize with custom prompt"), desc: t("输入自定义摘要指令后再切换", "Summarize with custom instructions") },
+  ];
 
   // Reset transient state whenever the palette opens.
   useEffect(() => {
     if (!open) return;
     setStep("tree");
     setSearchQuery("");
-    setPeekOpen(false);
     setPendingTargetId(null);
     setSummaryIndex(0);
     setCustomPrompt("");
@@ -120,6 +185,11 @@ export function PiSessionTree({
     el?.scrollIntoView({ block: "nearest" });
   }, [open, step, activeSelectedId]);
 
+  // A new selection starts reading from the top of the preview.
+  useEffect(() => {
+    if (previewRef.current) previewRef.current.scrollTop = 0;
+  }, [activeSelectedId]);
+
   const toggleFold = useCallback((id: string) => {
     setFoldedIds((current) => {
       const next = new Set(current);
@@ -133,7 +203,7 @@ export function PiSessionTree({
     setFilterMode((current) => {
       const idx = TREE_FILTER_MODES.indexOf(current);
       const next = TREE_FILTER_MODES[(idx + delta + TREE_FILTER_MODES.length) % TREE_FILTER_MODES.length]!;
-      showToast({ key: "tree-filter", message: t(`过滤模式：${next}`, `Filter: ${next}`) });
+      showToast({ key: "tree-filter", message: t(`过滤模式：${filterLabel(next)}`, `Filter: ${next}`) });
       return next;
     });
   }, []);
@@ -295,7 +365,7 @@ export function PiSessionTree({
           const target = directFilter[key]!;
           setFilterMode((current) => {
             const next = current === target ? "default" : target;
-            showToast({ key: "tree-filter", message: t(`过滤模式：${next}`, `Filter: ${next}`) });
+            showToast({ key: "tree-filter", message: t(`过滤模式：${filterLabel(next)}`, `Filter: ${next}`) });
             return next;
           });
           return;
@@ -353,32 +423,32 @@ export function PiSessionTree({
 
   const renderRole = (row: FlatTreeRow) => {
     const { node } = row;
-    if (node.kind === "user") return <span className={`${css.rolePrefix} ${css.roleUser}`}>user:</span>;
+    if (node.kind === "user") return <span className={`${css.rolePrefix} ${css.roleUser}`}>{t("用户：", "user:")}</span>;
     if (node.kind === "assistant") {
-      return <span className={`${css.rolePrefix} ${node.isError ? css.roleError : css.roleAssistant}`}>assistant:</span>;
+      return <span className={`${css.rolePrefix} ${node.isError ? css.roleError : css.roleAssistant}`}>{t("助手：", "assistant:")}</span>;
     }
-    if (node.kind === "branch_summary") return <span className={`${css.rolePrefix} ${css.roleSummary}`}>[branch summary]:</span>;
-    if (node.kind === "compaction") return <span className={`${css.rolePrefix} ${css.roleCompaction}`}>[compaction]:</span>;
+    if (node.kind === "branch_summary") return <span className={`${css.rolePrefix} ${css.roleSummary}`}>{t("[分支摘要]：", "[branch summary]:")}</span>;
+    if (node.kind === "compaction") return <span className={`${css.rolePrefix} ${css.roleCompaction}`}>{t("[压缩]：", "[compaction]:")}</span>;
     if (node.kind === "tool") {
       return <span className={`${css.rolePrefix} ${node.isError ? css.roleError : css.roleTool}`}>[{node.toolName || "tool"}]:</span>;
     }
-    if (node.kind === "custom") return <span className={`${css.rolePrefix} ${css.roleTool}`}>[custom]:</span>;
-    return <span className={`${css.rolePrefix} ${css.roleSystem}`}>[system]</span>;
+    if (node.kind === "custom") return <span className={`${css.rolePrefix} ${css.roleTool}`}>{t("[自定义]：", "[custom]:")}</span>;
+    return <span className={`${css.rolePrefix} ${css.roleSystem}`}>{t("[系统]", "[system]")}</span>;
   };
 
   return (
     <div className={css.overlay} data-session-tree-overlay="">
       <div className={css.mask} onClick={onClose} aria-hidden="true" />
-      <div className={css.palette} role="dialog" aria-modal="true" aria-label={t("会话树", "Session Tree")}>
+      <div className={`${css.palette} ${step === "tree" && peekOpen ? css.paletteSplit : ""}`} role="dialog" aria-modal="true" aria-label={t("会话树", "Session Tree")}>
         <div className={css.accentRule} />
 
         <div className={css.header}>
           <div className={css.titleBar}>
             <div className={css.titleGroup}>
-              <h2 className={css.title}>Session Tree</h2>
-              {filterMode !== "default" && <span className={css.filterBadge}>[{filterMode}]</span>}
+              <h2 className={css.title}>{t("会话树", "Session Tree")}</h2>
+              {filterMode !== "default" && <span className={css.filterBadge}>[{filterLabel(filterMode)}]</span>}
               {step === "label" && <span className={css.stepBadge}>· {t("编辑标签", "Edit label")}</span>}
-              {step === "summary" && <span className={css.stepBadge}>· Summarize branch?</span>}
+              {step === "summary" && <span className={css.stepBadge}>· {t("是否生成分支摘要？", "Summarize branch?")}</span>}
               {step === "customPrompt" && <span className={css.stepBadge}>· {t("自定义摘要指令", "Custom summarization instructions")}</span>}
             </div>
             <button type="button" className={css.escButton} onClick={onClose} title={t("关闭 (Esc)", "Close (Esc)")}>Esc</button>
@@ -387,24 +457,24 @@ export function PiSessionTree({
           {step === "tree" && (
             <>
               <div className={css.helpRow}>
-                <span>↑/↓ move</span>
+                <span>{t("↑/↓ 移动", "↑/↓ move")}</span>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={() => selectedRow?.hasChildren && toggleFold(selectedRow.node.id)}>←/→ fold</button>
+                <button type="button" className={css.helpAction} onClick={() => selectedRow?.hasChildren && toggleFold(selectedRow.node.id)}>{t("←/→ 折叠", "←/→ fold")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={() => jumpSiblingBranch(1)}>alt+←/→ branch</button>
+                <button type="button" className={css.helpAction} onClick={() => jumpSiblingBranch(1)}>{t("alt+←/→ 切换分支", "alt+←/→ branch")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={copySelected}>ctrl+x copy</button>
+                <button type="button" className={css.helpAction} onClick={copySelected}>{t("ctrl+x 复制", "ctrl+x copy")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={beginLabelEdit}>shift+l label</button>
+                <button type="button" className={css.helpAction} onClick={beginLabelEdit}>{t("shift+l 标签", "shift+l label")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={() => setShowLabelTime((v) => !v)}>shift+t time</button>
+                <button type="button" className={css.helpAction} onClick={() => setShowLabelTime((v) => !v)}>{t("shift+t 时间", "shift+t time")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={() => cycleFilter(1)}>ctrl+o filter</button>
+                <button type="button" className={css.helpAction} onClick={() => cycleFilter(1)}>{t("ctrl+o 过滤", "ctrl+o filter")}</button>
                 <span className={css.helpSep}>·</span>
-                <button type="button" className={css.helpAction} onClick={() => setPeekOpen((v) => !v)}>space preview</button>
+                <button type="button" className={css.helpAction} onClick={() => setPeekOpen((v) => !v)}>{t("空格 预览", "space preview")}</button>
               </div>
               <div className={css.searchRow}>
-                <span className={css.searchPrompt}>Type to search:</span>
+                <span className={css.searchPrompt}>{t("搜索：", "Search:")}</span>
                 <input
                   ref={searchRef}
                   type="text"
@@ -477,30 +547,51 @@ export function PiSessionTree({
               })}
             </div>
 
-            {peekOpen && selectedRow && (
-              <div className={css.peekBox}>
+            {peekOpen && (
+              <section className={css.peekBox} aria-label={t("节点预览", "Entry preview")}>
                 <div className={css.peekHead}>
-                  <span>
-                    {selectedRow.node.kind} · {selectedRow.node.id} · {formatLabelTime(selectedRow.node.timestamp)}
-                    {selectedRow.node.label ? ` · [${selectedRow.node.label}]` : ""}
-                    {selectedRow.isLeaf ? ` · ${t("当前位置", "current leaf")}` : ""}
+                  {selectedRow ? (
+                    <span className={css.peekMeta}>
+                      <span className={css.peekRole}>{kindLabel(selectedRow.node.kind)}</span>
+                      {formatLabelTime(selectedRow.node.timestamp) && <span>{formatLabelTime(selectedRow.node.timestamp)}</span>}
+                      {selectedRow.node.label && <span className={css.labelTag}>[{selectedRow.node.label}]</span>}
+                      {selectedRow.isLeaf && <span className={css.peekLeaf}>{t("当前位置", "Current leaf")}</span>}
+                    </span>
+                  ) : <span className={css.peekMeta}>{t("预览", "Preview")}</span>}
+                  <span className={css.peekActions}>
+                    {selectedRow && <span className={css.peekId}>#{selectedRow.node.id.slice(0, 8)}</span>}
+                    <button type="button" className={css.peekIconBtn} disabled={!selectedRow} onClick={copySelected}>{t("复制", "Copy")}</button>
                   </span>
-                  <button type="button" className={css.helpAction} onClick={() => setPeekOpen(false)}>
-                    {t("收起 (Space)", "Hide (Space)")}
-                  </button>
                 </div>
-                <div className={css.peekContent}>{selectedRow.node.fullText ?? selectedRow.node.text}</div>
-              </div>
+                <div ref={previewRef} className={css.peekScroll}>
+                  {selectedRow ? (
+                    <div className={css.peekContent}>
+                      {renderMarkdown
+                        ? renderMarkdown(selectedRow.node.fullText ?? selectedRow.node.text)
+                        : <div className={css.peekPlain}>{plainPreview(selectedRow.node.fullText ?? selectedRow.node.text)}</div>}
+                    </div>
+                  ) : (
+                    <div className={css.peekEmpty}>{t("选择一个节点查看完整内容", "Select an entry to see its full content")}</div>
+                  )}
+                </div>
+              </section>
             )}
 
             <div className={css.footer}>
               <div className={css.footerLeft}>
                 <span>{rows.length > 0 ? `(${selectedIndex + 1}/${rows.length})` : "(0/0)"}</span>
-                <span>{t("Enter 跳转 · 双击选择", "Enter to navigate · Double-click to select")}</span>
+                <span className={css.footerHint}>{t("Enter 切换到所选节点 · 双击同样可切换", "Enter to switch to selected entry · or double-click")}</span>
               </div>
               <div className={css.footerRight}>
-                <button type="button" className={css.ghostBtn} disabled={!selectedRow} onClick={() => setPeekOpen((v) => !v)}>
-                  {peekOpen ? t("收起预览", "Hide preview") : t("预览", "Preview")}
+                <button
+                  type="button"
+                  className={`${css.toggleBtn} ${peekOpen ? css.toggleBtnOn : ""}`}
+                  aria-pressed={peekOpen}
+                  title={peekOpen ? t("隐藏预览 (Space)", "Hide preview (Space)") : t("显示预览 (Space)", "Show preview (Space)")}
+                  onClick={() => setPeekOpen((v) => !v)}
+                >
+                  <PreviewIcon />
+                  <span>{t("预览", "Preview")}</span>
                 </button>
                 <button
                   type="button"
@@ -525,7 +616,7 @@ export function PiSessionTree({
               {t(`编辑节点 ${selectedRow.node.id} 的书签标签：`, `Edit label for entry ${selectedRow.node.id}:`)} {selectedRow.node.text.slice(0, 80)}
             </div>
             <div className={css.labelInputWrap}>
-              <span className={css.searchPrompt}>Label:</span>
+              <span className={css.searchPrompt}>{t("标签：", "Label:")}</span>
               <input
                 ref={labelRef}
                 type="text"

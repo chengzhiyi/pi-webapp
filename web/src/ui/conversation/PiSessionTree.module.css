@@ -85,7 +85,7 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
@@ -102,7 +102,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
@@ -132,7 +132,7 @@
   align-items: center;
   gap: 8px;
   padding-top: 2px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 13px;
   line-height: 20px;
 }
@@ -350,33 +350,136 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.paletteSplit {
+  height: min(82vh, 720px);
+}
+
+.paletteSplit .body {
+  flex: 1 1 0;
+  min-height: 96px;
+}
+
 .peekBox {
-  flex: none;
-  max-height: 168px;
-  overflow-y: auto;
-  padding: 10px 16px;
+  flex: 0 0 44%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-specific-sidebar-fill);
   font-size: 12px;
-  line-height: 19px;
+  line-height: 18px;
 }
 
 .peekHead {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  padding: 7px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-tertiary);
+}
+
+.peekMeta, .peekActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.peekRole {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.peekLeaf { color: var(--dsw-alias-state-business-primary); }
+
+.peekId {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  opacity: 0.7;
+}
+
+.peekIconBtn {
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.peekIconBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.peekIconBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.peekScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 20px 16px;
 }
 
 .peekContent {
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
-  line-height: 20px;
-  white-space: pre-wrap;
-  word-break: break-word;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+.peekContent > :global(.pi-markdown) > div { font-size: 13px; }
+
+.peekPlain { white-space: pre-wrap; }
+
+.peekEmpty {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.footerHint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 13px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition: background 120ms, color 120ms, border-color 120ms;
+}
+
+.toggleBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.toggleBtnOn {
+  color: var(--dsw-alias-state-business-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+}
+
+.toggleBtnOn:hover {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
 }
 
 .subStep {
@@ -458,7 +561,7 @@
 }
 
 .choiceTitle {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 500;
   font-size: 13px;
   color: var(--dsw-alias-label-primary);
   margin-right: 8px;
@@ -497,7 +600,7 @@
   gap: 8px;
   padding: 8px 16px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
 }

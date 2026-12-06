@@ -1166,6 +1166,7 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
         onClose={() => { treeAbort.current?.abort(); setTreeOpen(false); }}
         onNavigate={handleNavigateTree}
         onSetLabel={handleSetEntryLabel}
+        renderMarkdown={(text) => <PiMarkdown text={text} />}
       />
     </div>
   );
