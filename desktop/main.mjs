@@ -44,8 +44,14 @@ let startup = true;
 function showWindow() {
   if (!backendUrl || quitting) return;
   if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
+  const titleBarOptions = process.platform === "darwin"
+    ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 } }
+    : process.platform === "win32"
+      ? { titleBarStyle: "hidden", titleBarOverlay: { color: "#00000000", symbolColor: "#61666b", height: 44 } }
+      : {};
   window = new BrowserWindow({ width: 1360, height: 900, minWidth: 720, minHeight: 480,
-    title: appName, icon: iconPath, backgroundColor: "#faf9f6", show: false,
+    title: appName, icon: iconPath, backgroundColor: "#f9fafb", show: false,
+    ...titleBarOptions,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true,
       webSecurity: true, allowRunningInsecureContent: false, spellcheck: false,
       preload: fileURLToPath(new URL("./web-preview-preload.cjs", import.meta.url)) } });

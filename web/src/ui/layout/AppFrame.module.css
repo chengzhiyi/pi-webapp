@@ -7,9 +7,28 @@
      terminal's textarea) is revealed, which slid narrow fullscreen panels
      sideways. The frame itself never scrolls. */
   overflow: clip;
-  background: var(--dsw-alias-bg-base);
+  background: var(--dsw-specific-sidebar-fill);
+  --piw-topbar-height: 44px;
+  --piw-header-leading-inset: 0px;
+  --piw-header-trailing-inset: 0px;
+  --piw-canvas-top-right-radius: 6px;
   /* Collapse/expand animates the tracks using the shared motion tokens. */
   transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+/* macOS hiddenInset traffic lights (~78px) extend slightly past the 56px collapsed rail:
+   pad the main topbar smoothly so leading controls never collide with them. */
+.frame[data-desktop-titlebar='macos'][data-sidebar-collapsed] {
+  --piw-header-leading-inset: 22px;
+}
+
+/* Windows titleBarOverlay reserves space for native caption buttons on the right. */
+.frame[data-desktop-titlebar='windows'][data-rightbar-collapsed] {
+  --piw-header-trailing-inset: 138px;
+}
+
+.frame[data-rightbar-collapsed] {
+  --piw-canvas-top-right-radius: 0px;
 }
 
 /* Dragging writes widths at pointer cadence; easing them would detach the
@@ -30,7 +49,6 @@
   min-width: 0;
   overflow: hidden;
   background: var(--dsw-specific-sidebar-fill);
-  border-right: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .centerCol {
@@ -40,6 +58,15 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: var(--dsw-specific-sidebar-fill);
+  box-sizing: border-box;
+}
+
+/* When the workspace panel is open, carve an 8px chrome gutter between the
+   conversation canvas and the workspace canvas so both read as distinct
+   surfaces and give the resize grip a natural channel. */
+.frame:not([data-rightbar-collapsed]):not([data-rightbar-fullscreen]):not([data-rightbar-focus]) .centerCol {
+  padding-right: 8px;
 }
 
 .frame[data-sidebar-drawer] .sidebarCol {
@@ -74,16 +101,48 @@
    over the centre. */
 .handle {
   position: absolute;
-  top: 0;
+  top: var(--piw-topbar-height, 44px);
   bottom: 0;
-  width: 8px;
-  margin-left: -4px;
+  width: 10px;
+  margin-left: -5px;
   cursor: col-resize;
   z-index: 11;
   touch-action: none;
-  /* Rides the same curve as the tracks so the pill stays on the moving
-     border during collapse/expand; paused while dragging (frame rule). */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Rides the same curve as the tracks so the grip stays centered in the
+     gutter during collapse/expand; paused while dragging (frame rule). */
   transition: left var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+/* Centered inside the 8px gutter between conversation and workspace canvases. */
+.handle[data-side='rightbar'] {
+  margin-left: -9px;
+}
+
+.handle::before {
+  content: '';
+  width: 3px;
+  height: 32px;
+  border-radius: 999px;
+  background: transparent;
+  transition:
+    background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    height var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    opacity var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+/* Subtle resting grip between conversation and workspace so users immediately
+   recognize the split is draggable without drawing a harsh full-height rule. */
+.handle[data-side='rightbar']::before {
+  background: var(--dsw-alias-border-l2);
+}
+
+.handle:hover::before,
+.handle[data-dragging]::before {
+  height: 52px;
+  background: var(--dsw-alias-state-business-primary);
 }
 
 .frame[data-dragging] .handle {

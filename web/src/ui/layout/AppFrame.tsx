@@ -21,6 +21,7 @@ import { computeColumns, rightbarDragAction, rightbarElasticWidth, CENTER_MIN, R
 import { useDialogFocus } from '../primitives/useDialogFocus.ts'
 import { DialogFocusOwner } from '../primitives/dialog-focus-scope.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
+import { desktopClient } from '../settings/desktop-client.ts'
 import css from './AppFrame.module.css'
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -241,6 +242,7 @@ export function AppFrame({
     setDragging(false)
   }, [])
   const productTitle = t('brand.localBuild')
+  const desktopTitlebar = typeof navigator === 'undefined' ? null : (desktopClient(navigator.userAgent)?.titlebar ?? null)
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
@@ -258,6 +260,7 @@ export function AppFrame({
         gridTemplateColumns:
           `${cols.sidebar}px minmax(0, 1fr) ${trackWidth}px`,
       }}
+      data-desktop-titlebar={desktopTitlebar ?? undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-sidebar-drawer={drawerOpen || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}

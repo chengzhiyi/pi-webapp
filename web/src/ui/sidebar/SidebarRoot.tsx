@@ -24,6 +24,7 @@ import {
 import type {
   SidebarPanelMetadata, SidebarRootComponentProps, SidebarSectionOwnerProps,
 } from './contract/slots.ts'
+import { desktopClient } from '../settings/desktop-client.ts'
 import css from './SidebarRoot.module.css'
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -85,6 +86,7 @@ export function SidebarRoot({
   renderSlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels(snapshot => snapshot)
+  const isMacDesktop = typeof navigator !== 'undefined' && desktopClient(navigator.userAgent)?.titlebar === 'macos'
   // Wide content stays mounted while the collapse animates (fading via
   // .collapsed .wide), unmounts at settle, and remounts right away on expand.
   const [settled, setSettled] = useState(collapsed)
@@ -163,10 +165,10 @@ export function SidebarRoot({
       }}
       onPointerLeave={() => { armLinger() }}
     >
-      <div className={css.logoRow}>
-        {/* Expanded, the brand doubles as a New Session shortcut; the
-            collapsed rail's logo is the expand toggle below instead. */}
-        {wide && (
+      <div className={clsx(css.logoRow, isMacDesktop && css.desktopDrag)}>
+        {/* Expanded on web/Windows, the brand doubles as a New Session shortcut;
+            macOS hiddenInset reserves the leading 78px for native traffic lights. */}
+        {wide && !isMacDesktop && (
           <button
             type="button"
             className={clsx(css.brand, css.wide)}
@@ -176,7 +178,7 @@ export function SidebarRoot({
           >
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
-                {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <PiLogo size={24} /> })}
+                {renderSlot('sidebar.brand.mark', { size: 22 }, { fallback: <PiLogo size={22} /> })}
               </span>
               <span className={css.brandName}>
                 {renderSlot('sidebar.brand.name', {}, {
@@ -186,26 +188,28 @@ export function SidebarRoot({
             </span>
           </button>
         )}
-        {/* Rail resting state is the Pi mark; hovering swaps in the panel
-            icon (the expand affordance, figma sidebar-hover flow). */}
-        <Tooltip label={collapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
-          <button
-            type="button"
-            className={clsx(css.iconButton, css.toggle)}
-            aria-label={collapsed ? t('toggle.open') : t('toggle.collapse')}
-            aria-expanded={!collapsed}
-            data-sidebar-toggle
-            onClick={() => { toggleSidebar() }}
-          >
-            {!wide && (
-              <span className={css.railMark} aria-hidden="true">
-                {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <PiLogo size={24} /> })}
-              </span>
-            )}
-            {/* Rail icons render at 18 (figma rail spec); expanded keeps the glyph-native sizes. */}
-            <IconPanelLeftOutline16 className={css.panelIcon} size={wide ? 16 : 18} />
-          </button>
-        </Tooltip>
+        {/* On macOS collapsed rail, the expand toggle moves to the main topbar so
+            traffic lights never overlap the 56px rail header. */}
+        {!(isMacDesktop && !wide) && (
+          <Tooltip label={collapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
+            <button
+              type="button"
+              className={clsx(css.iconButton, css.toggle)}
+              aria-label={collapsed ? t('toggle.open') : t('toggle.collapse')}
+              aria-expanded={!collapsed}
+              data-sidebar-toggle
+              onClick={() => { toggleSidebar() }}
+            >
+              {!wide && (
+                <span className={css.railMark} aria-hidden="true">
+                  {renderSlot('sidebar.brand.mark', { size: 22 }, { fallback: <PiLogo size={22} /> })}
+                </span>
+              )}
+              {/* Rail icons render at 18 (figma rail spec); expanded keeps the glyph-native sizes. */}
+              <IconPanelLeftOutline16 className={css.panelIcon} size={wide ? 16 : 18} />
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       {/* Expanded, the button carries its own label — tooltip only on the rail. */}
