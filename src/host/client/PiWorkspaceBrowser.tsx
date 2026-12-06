@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceSessionView } from "../../contracts/bridge-contract.ts";
 import { subagentStatusText, subagentTitle } from "./subagent-session-labels.ts";
-import { IconFolderOpen16, IconProjectAddOutline16, StateDot, useErrorToast } from "../../../web/src/ui/primitives/index.ts";
-import { IconChevronDownOutline14, IconCloseFill14, IconSearchOutline16, IconFolderClose16, IconNewChatOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
+import { IconFolderClose16, IconFolderOpen16, IconProjectAddOutline16, StateDot, useErrorToast } from "../../../web/src/ui/primitives/index.ts";
+import { IconChevronDownOutline14, IconCloseFill14, IconSearchOutline16, IconNewChatOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
 import { Button } from "../../../web/src/ui/primitives/Button.tsx";
 import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
 import { PiSessionActions, PiWorkspaceActions } from "./PiWorkspaceActions.tsx";
