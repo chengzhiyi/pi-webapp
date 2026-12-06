@@ -1,6 +1,6 @@
 {
   "name": "pi-webapp",
-  "version": "0.1.58",
+  "version": "0.1.60",
   "type": "module",
   "piWebappDesktopProtocol": 1,
   "piWebappDataVersion": 1,
@@ -9,7 +9,13 @@
     "runtimeProtocol": 1,
     "pairJournal": 1,
     "ownershipProtocol": 2,
-    "capabilities": ["state", "workspace", "legacy", "panels", "messages"]
+    "capabilities": [
+      "state",
+      "workspace",
+      "legacy",
+      "panels",
+      "messages"
+    ]
   },
   "description": "One workspace for your Pi coding agent: live chat, files, real terminals, and Git review side by side, plus optional Excalidraw diagrams and OpenPencil UI design, in your browser or on desktop",
   "repository": {
