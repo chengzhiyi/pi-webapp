@@ -186,7 +186,6 @@
 .tabHost:not(.float) > .tabHostBody {
   background: var(--dsw-alias-bg-base);
   border-top-left-radius: 6px;
-  overflow: hidden;
 }
 
 .tabLayoutDivider {
