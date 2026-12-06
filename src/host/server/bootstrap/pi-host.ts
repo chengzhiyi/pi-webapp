@@ -6,6 +6,7 @@ import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, Setti
 import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
 import { contentBlocks, projectSession, sessionTitleFromPrompt, PAUSED_ENTRY, type ViewMessage } from "../sessions/view.ts";
+import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
 import { sessionsForWorkspace } from "../sessions/sessions-for-workspace.ts";
@@ -468,6 +469,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     void publishWorkspaces();
   });
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
+  pi.on("session_tree", (_event, ctx) => {
+    shared.tuiStreaming = null;
+    if (shared.selected === "tui") shared.bridge?.publish({ type: "stream", message: null });
+    publishSnapshot(ctx);
+    void publishWorkspaces();
+  });
   pi.on("message_update", (event, ctx) => {
     shared.current = ctx;
     if (event.message.role !== "assistant") return;
@@ -788,6 +795,71 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               const active = sameSession(sessionId);
               if (!active.isIdle()) throw new Error("请等待当前回复结束");
               active.compact();
+            },
+            sessionTree(sessionId) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.sessionTree();
+              const active = sameSession(sessionId);
+              const manager = active.sessionManager;
+              return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
+                canNavigate: shared.commandContext !== null,
+                ...(shared.commandContext === null ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
+                canAbortSummary: false,
+              });
+            },
+            async navigateTree(sessionId, request) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.navigateTree(request);
+              const active = sameSession(sessionId);
+              if (shared.tuiPrompts.sending || shared.tuiPrompts.length > 0) throw new Error("当前有待发送队列，请先处理队列后再切换分支");
+              const targetEntry = active.sessionManager.getEntry(request.targetId);
+              if (!targetEntry) throw new Error("目标节点不存在");
+              if (request.targetId === active.sessionManager.getLeafId()) return { cancelled: false };
+              if (shared.commandContext === null) throw new Error("当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。");
+              if (!active.isIdle()) {
+                shared.tools?.cancel();
+                active.abort();
+                shared.tuiStreaming = null;
+                shared.bridge?.publish({ type: "stream", message: null });
+              }
+              const result = await shared.commandContext.navigateTree(request.targetId, {
+                summarize: request.summarize,
+                customInstructions: request.customInstructions,
+                replaceInstructions: request.replaceInstructions,
+                label: request.label,
+              });
+              if (shared.current && shared.selected === "tui") publishSnapshot(shared.current);
+              void publishWorkspaces();
+              const editorText = !result.cancelled && targetEntry.type === "message" && targetEntry.message.role === "user"
+                ? (typeof targetEntry.message.content === "string"
+                  ? targetEntry.message.content
+                  : targetEntry.message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"))
+                : undefined;
+              const leaf = shared.current?.sessionManager.getLeafEntry();
+              const summaryEntryId = !result.cancelled && leaf?.type === "branch_summary" ? leaf.id : undefined;
+              return {
+                cancelled: result.cancelled,
+                ...(editorText ? { editorText } : {}),
+                ...(summaryEntryId ? { summaryEntryId } : {}),
+              };
+            },
+            abortTreeSummary(sessionId) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") shared.workspaceSessions!.abortBranchSummary();
+            },
+            setEntryLabel(sessionId, entryId, label) {
+              activeSession(sessionId);
+              if (shared.selected === "sdk") return shared.workspaceSessions!.setEntryLabel(entryId, label);
+              const active = sameSession(sessionId);
+              if (!shared.pi) throw new Error("Pi 会话不可用");
+              if (!active.sessionManager.getEntry(entryId)) throw new Error("目标节点不存在");
+              shared.pi.setLabel(entryId, label);
+              const manager = active.sessionManager;
+              return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
+                canNavigate: shared.commandContext !== null,
+                ...(shared.commandContext === null ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
+                canAbortSummary: false,
+              });
             },
             async setModel(sessionId, provider, id) {
               activeSession(sessionId);

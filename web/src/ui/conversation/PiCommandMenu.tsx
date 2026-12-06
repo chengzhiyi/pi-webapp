@@ -7,9 +7,21 @@ import { MenuSurface } from "../shared/primitives/MenuSurface.tsx";
 import css from "./MenuView.module.css";
 import { localize as t } from "../locale/preference.ts";
 
+function IconTreeOutlineRegular({ size = 16, className }: { size?: number; className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" width={size} height={size} className={className} fill="none" aria-hidden="true">
+      <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <circle cx="11.5" cy="6.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M4.5 5.1v5.8M4.5 8.5c0-1.35 1.3-2 5.4-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function builtInCommands(): ComposerCommand[] {
   return [
     { name: "file", label: t("文件", "File"), section: "add", icon: IconPaperclipOutlineRegular, menuOnly: false },
+    { name: "tree", label: t("会话树", "Session tree"), icon: IconTreeOutlineRegular, description: t("浏览、切换或总结对话分支", "Browse, switch, or summarize conversation branches") },
     { name: "compact", label: t("压缩", "Compact"), icon: IconCompactOutlineRegular, description: t("压缩当前会话内容", "Compact the current session") },
     { name: "model", label: t("模型", "Model"), icon: IconDataOutlineRegular, description: t("选择本会话使用的模型", "Choose the model for this session") },
     { name: "new", label: t("新会话", "New session"), icon: IconNewChatOutlineRegular, description: t("创建新会话", "Create a new session") },

@@ -23,6 +23,9 @@ export interface SubagentNotice {
   status: "completed" | "failed" | "cancelled" | "unknown";
   description?: string;
 }
+export interface BranchSummaryNotice {
+  fromId: string;
+}
 export interface ViewMessage {
   id: string;
   role: "user" | "assistant" | "tool" | "notice";
@@ -30,6 +33,8 @@ export interface ViewMessage {
   blocks: ViewBlock[];
   /** The blocks of a subagent notice are details for the trajectory, not chat text. */
   subagentNotice?: SubagentNotice;
+  /** Present on a notice message projected from a Pi branch_summary session entry. */
+  branchSummary?: BranchSummaryNotice;
   /** Provenance of a user-role message in a read-only subagent transcript. */
   subagentInput?: "dispatch" | "steering";
   isError?: boolean;
@@ -93,6 +98,42 @@ export interface SubagentSessionView {
 }
 export interface WorkspaceSessionView { id: string; workspaceId: string; path: string | null; name: string; modified: string; idle?: boolean; subagent?: SubagentSessionView }
 export interface WorkspaceListView { items: WorkspaceView[]; activeId: string | null; sessions: WorkspaceSessionView[] }
+export type SessionTreeEntryKind = "user" | "assistant" | "tool" | "branch_summary" | "compaction" | "custom" | "system";
+export interface SessionTreeNodeView {
+  id: string;
+  parentId: string | null;
+  kind: SessionTreeEntryKind;
+  timestamp: string;
+  text: string;
+  fullText?: string;
+  toolName?: string;
+  isError?: boolean;
+  label?: string;
+  labelTimestamp?: string;
+  settingsOnly?: boolean;
+  children: SessionTreeNodeView[];
+}
+export interface SessionTreeView {
+  sessionId: string;
+  currentLeafId: string | null;
+  canNavigate: boolean;
+  canNavigateReason?: string;
+  canAbortSummary?: boolean;
+  roots: SessionTreeNodeView[];
+}
+export interface SessionTreeNavigateRequest {
+  targetId: string;
+  summarize?: boolean;
+  customInstructions?: string;
+  replaceInstructions?: boolean;
+  label?: string;
+}
+export interface SessionTreeNavigateResult {
+  cancelled: boolean;
+  aborted?: boolean;
+  editorText?: string;
+  summaryEntryId?: string;
+}
 export interface DirectoryEntry { name: string; path: string; hidden: boolean }
 export interface DirectoryListing { path: string; home: string; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
 export type DirectoryPickerKind = "native" | "browse";
