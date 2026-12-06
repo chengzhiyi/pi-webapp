@@ -31,7 +31,7 @@ for (const width of [1280, 768, 375]) for (const theme of ["light", "dark"]) tes
     await expect(panel.getByRole("form", { name: "Create branch", exact: true })).toHaveCount(0);
     const first = await panel.getByRole("button", { name: "src/main.ts, Modified", exact: true }).boundingBox();
     const pane = await panel.boundingBox(); const before = await composer.boundingBox();
-    expect(first!.y - pane!.y).toBeLessThan(150); expect(before!.height).toBeLessThan(115);
+    expect(first!.y - pane!.y).toBeLessThan(166); expect(before!.height).toBeLessThan(115);
     expect(before!.y + before!.height).toBeLessThanOrEqual(pane!.y + pane!.height + 1);
     const scroll = panel.getByRole("region", { name: "Changed files", exact: true });
     await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });

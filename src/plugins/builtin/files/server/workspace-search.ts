@@ -17,6 +17,7 @@ const CONTENT_BUDGET_MS = 4000;
 const CONTENT_BATCH_SIZE = 24;
 const CANDIDATES_TTL_MS = 2000;
 const MAX_CANDIDATES_CACHE = 16;
+const MAX_DIR_STAT_CHECK = 200;
 const MAX_LINE_TEXT = 240;
 /** Outside Git there is no ignore file to consult; skip the directories that are never worth scanning. */
 const WALK_SKIP = new Set([".git", "node_modules", ".hg", ".svn"]);
@@ -24,9 +25,43 @@ const WALK_SKIP = new Set([".git", "node_modules", ".hg", ".svn"]);
 interface CandidateCacheEntry {
   expiresAt: number;
   rootMtimeMs: number;
+  dirMtimes: Map<string, number> | null;
   value: { root: string; paths: string[]; truncated: boolean };
 }
 const candidatesCache = new Map<string, CandidateCacheEntry>();
+
+async function snapshotDirMtimes(root: string, paths: string[]): Promise<Map<string, number> | null> {
+  const dirs = new Set<string>([""]);
+  for (const path of paths) {
+    let slash = path.lastIndexOf("/");
+    while (slash > 0) {
+      const dir = path.slice(0, slash);
+      if (dirs.has(dir)) break;
+      dirs.add(dir);
+      if (dirs.size > MAX_DIR_STAT_CHECK) return null;
+      slash = dir.lastIndexOf("/");
+    }
+  }
+  const entries = await Promise.all([...dirs].map(async (dir) => {
+    const stat = await lstat(dir ? join(root, dir) : root).catch(() => null);
+    return stat ? [dir, stat.mtimeMs] as const : null;
+  }));
+  const map = new Map<string, number>();
+  for (const entry of entries) {
+    if (!entry) return null;
+    map.set(entry[0], entry[1]);
+  }
+  return map;
+}
+
+async function dirMtimesMatch(root: string, dirMtimes: Map<string, number> | null): Promise<boolean> {
+  if (!dirMtimes) return true;
+  const checks = await Promise.all([...dirMtimes].map(async ([dir, mtimeMs]) => {
+    const stat = await lstat(dir ? join(root, dir) : root).catch(() => null);
+    return stat !== null && stat.mtimeMs === mtimeMs;
+  }));
+  return checks.every(Boolean);
+}
 
 export function clearWorkspaceSearchCache(): void {
   candidatesCache.clear();
@@ -78,13 +113,14 @@ async function candidates(cwd: string): Promise<{ root: string; paths: string[];
   const rootStat = await lstat(root).catch(() => null);
   const now = Date.now();
   const cached = candidatesCache.get(root);
-  if (cached && cached.expiresAt > now && rootStat && cached.rootMtimeMs === rootStat.mtimeMs) {
+  if (cached && cached.expiresAt > now && rootStat && cached.rootMtimeMs === rootStat.mtimeMs && await dirMtimesMatch(root, cached.dirMtimes)) {
     return cached.value;
   }
-  const store = (value: { root: string; paths: string[]; truncated: boolean }) => {
+  const store = async (value: { root: string; paths: string[]; truncated: boolean }) => {
     if (rootStat) {
+      const dirMtimes = await snapshotDirMtimes(root, value.paths);
       candidatesCache.delete(root);
-      candidatesCache.set(root, { expiresAt: Date.now() + CANDIDATES_TTL_MS, rootMtimeMs: rootStat.mtimeMs, value });
+      candidatesCache.set(root, { expiresAt: Date.now() + CANDIDATES_TTL_MS, rootMtimeMs: rootStat.mtimeMs, dirMtimes, value });
       if (candidatesCache.size > MAX_CANDIDATES_CACHE) candidatesCache.delete(candidatesCache.keys().next().value!);
     }
     return value;
@@ -95,7 +131,7 @@ async function candidates(cwd: string): Promise<{ root: string; paths: string[];
     try {
       const output = await git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."], 32 * 1024 * 1024);
       const paths = output.split("\0").filter(Boolean);
-      return store({ root, paths: paths.slice(0, MAX_CANDIDATES), truncated: paths.length > MAX_CANDIDATES });
+      return await store({ root, paths: paths.slice(0, MAX_CANDIDATES), truncated: paths.length > MAX_CANDIDATES });
     } catch (error) { if (!(error instanceof WorkspaceGitError)) throw error; }
   }
   const paths: string[] = [];
@@ -109,12 +145,12 @@ async function candidates(cwd: string): Promise<{ root: string; paths: string[];
       // Symbolic links are never followed, so the walk cannot leave the workspace.
       if (entry.isDirectory()) { if (!WALK_SKIP.has(entry.name)) queue.push(path); }
       else if (entry.isFile()) {
-        if (paths.length === MAX_CANDIDATES) return store({ root, paths, truncated: true });
+        if (paths.length === MAX_CANDIDATES) return await store({ root, paths, truncated: true });
         paths.push(path);
       }
     }
   }
-  return store({ root, paths, truncated: false });
+  return await store({ root, paths, truncated: false });
 }
 
 /** Lower is better; undefined when the query letters do not appear in order. */
