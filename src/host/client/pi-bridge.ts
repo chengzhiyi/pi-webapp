@@ -198,8 +198,16 @@ export function usePiBridge() {
   useEffect(() => {
     if (connection !== "connected") return;
     let active = true;
-    setModelsStatus("loading");
-    void get<PluginManagementView>("/api/plugin-management").then(view => { if (active) setDisabledPlugins(view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id)); }).catch(() => { /* Catalog loading reports management availability separately. */ });
+    void get<PluginManagementView>("/api/plugin-management").then(view => {
+      if (active) setDisabledPlugins(view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id));
+    }).catch(() => { /* Catalog loading reports management availability separately. */ });
+    return () => { active = false; };
+  }, [connection]);
+
+  useEffect(() => {
+    if (connection !== "connected") return;
+    let active = true;
+    setModelsStatus(previous => previous === "ready" ? previous : "loading");
     void get<ModelOption[]>("/api/models").then((items) => { if (active) { setModels(items); setModelsStatus("ready"); } }).catch((cause) => {
       if (active) { setModelsStatus("error"); setError(cause instanceof Error ? cause.message : t("无法获取模型列表", "Could not load the model list")); }
     });

@@ -1,11 +1,13 @@
-import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, SessionManager, type AgentSession, type EventBusController, type ExtensionContext, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, type AgentSession, type EventBusController, type ExtensionContext, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
 import { acceptsInteraction } from "../plugins/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "../../../contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
-import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionPaused, PAUSED_ENTRY, type SessionView, type ViewMessage } from "./view.ts";
+import { join } from "node:path";
+import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
 import { projectSessionTree } from "./tree.ts";
 import { WebPluginCatalog } from "../plugins/web-plugins.ts";
+import { listAllSessions } from "./session-index.ts";
 import { sessionsForWorkspace } from "./sessions-for-workspace.ts";
 import { identifySubagentSessions } from "./subagent-sessions.ts";
 import { sessionTrashDirectory } from "./session-trash.ts";
@@ -57,6 +59,12 @@ interface DetachedState { owner: string; events: DetachedEvent[]; seq: number; l
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 const isBuiltinPlugin = (id: string) => (Object.values(BUILTIN_IDS) as string[]).includes(id);
 const MAX_DETACHED_EVENTS = 200;
+const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 8;
+
+export interface WorkspaceSessionsOptions {
+  /** Maximum number of idle non-active background sessions kept warm in memory. */
+  maxRetainedIdleSessions?: number;
+}
 
 export interface WorkspaceTelemetry {
   enabled(): boolean;
@@ -71,6 +79,8 @@ export class WorkspaceSessions {
   private active: WorkspaceRuntime | null = null;
   private readonly runtimes = new Map<string, WorkspaceRuntime>();
   private readonly selectedByWorkspace = new Map<string, WorkspaceRuntime>();
+  private readonly modelRuntimes = new Map<string, Promise<ModelRuntime>>();
+  private readonly maxRetainedIdleSessions: number;
   private readonly queue = new LifecycleQueue();
   private generation = 0;
   private disposed = false;
@@ -84,8 +94,9 @@ export class WorkspaceSessions {
   private readonly offHosted?: () => void;
   private readonly hosted?: HostedWorkspaceOptions;
 
-  constructor(publish: (event: HostEvent) => void, fallbackModel: () => ExtensionContext["model"], isProjectTrusted: (cwd: string) => boolean = () => false, reportError: (cause: unknown, context: DiagnosticFields) => string | undefined = () => undefined, telemetry: WorkspaceTelemetry = { enabled: () => false, breadcrumb: () => {}, anonymize: () => "unavailable" }, onSessionsChanged: () => void = () => {}, customTools: ToolDefinition[] = [], hosted?: HostedWorkspaceOptions) {
+  constructor(publish: (event: HostEvent) => void, fallbackModel: () => ExtensionContext["model"], isProjectTrusted: (cwd: string) => boolean = () => false, reportError: (cause: unknown, context: DiagnosticFields) => string | undefined = () => undefined, telemetry: WorkspaceTelemetry = { enabled: () => false, breadcrumb: () => {}, anonymize: () => "unavailable" }, onSessionsChanged: () => void = () => {}, customTools: ToolDefinition[] = [], hosted?: HostedWorkspaceOptions, options?: WorkspaceSessionsOptions) {
     this.hosted = hosted;
+    this.maxRetainedIdleSessions = Math.max(0, options?.maxRetainedIdleSessions ?? DEFAULT_MAX_RETAINED_IDLE_SESSIONS);
     this.publish = publish; this.fallbackModel = fallbackModel; this.isProjectTrusted = isProjectTrusted; this.reportError = reportError;
     this.onSessionsChanged = onSessionsChanged;
     this.customTools = customTools;
@@ -100,6 +111,28 @@ export class WorkspaceSessions {
   get path(): string | null { return this.active?.cwd ?? null; }
   get catalog(): WebPluginCatalog | null { return this.active?.catalog ?? null; }
 
+  private getModelRuntime(cwd: string, trusted: boolean): Promise<ModelRuntime> {
+    const agentDir = getAgentDir();
+    const key = `${agentDir}\0${cwd}\0${trusted ? "1" : "0"}`;
+    let pending = this.modelRuntimes.get(key);
+    if (!pending) {
+      pending = ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+      }).catch((error) => {
+        if (this.modelRuntimes.get(key) === pending) this.modelRuntimes.delete(key);
+        throw error;
+      });
+      this.modelRuntimes.set(key, pending);
+    }
+    return pending;
+  }
+
+  async refreshModelRuntimes(options?: { providers?: string[]; allowNetwork?: boolean }): Promise<void> {
+    const runtimes = await Promise.all([...this.modelRuntimes.values()].map((promise) => promise.catch(() => null)));
+    await Promise.all(runtimes.map((runtime) => runtime?.refresh(options)));
+  }
+
   open(path: string, target: "continue" | "new" | { sessionFile: string } | { sessionManager: SessionManager } | { sessionId: string }): Promise<void> {
     return this.queue.run(async () => {
       this.ensureAvailable();
@@ -108,14 +141,14 @@ export class WorkspaceSessions {
         : typeof target === "object" && "sessionId" in target ? this.runtimes.get(target.sessionId) : undefined;
       if (retained) {
         if (retained.cwd !== canonical) throw new Error("会话不属于该工作区");
-        this.activate(retained);
+        await this.activate(retained);
         return;
       }
       if (typeof target === "object" && "sessionId" in target) throw new Error("会话不存在");
       let manager: SessionManager;
       if (target === "new") manager = SessionManager.create(canonical);
       else if (target === "continue") {
-        const all = await SessionManager.listAll();
+        const all = await listAllSessions();
         const local = await sessionsForWorkspace(canonical, all);
         const subagents = local[0]?.parentSessionPath ? await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir())) : null;
         const recent = local.find(row => !subagents?.has(row.id));
@@ -125,7 +158,7 @@ export class WorkspaceSessions {
       const existing = this.runtimes.get(manager.getSessionId());
       if (existing) {
         if (existing.cwd !== canonical) throw new Error("会话不属于该工作区");
-        this.activate(existing); return;
+        await this.activate(existing); return;
       }
       await this.replace(canonical, manager, target === "new" ? "new" : "resume");
     });
@@ -137,7 +170,7 @@ export class WorkspaceSessions {
       this.ensureAvailable();
       const untouched = this.selectedByWorkspace.get(await requireWorkspaceDirectory(path));
       if (!untouched || !this.blank(untouched)) return false;
-      this.activate(untouched);
+      await this.activate(untouched);
       return true;
     });
   }
@@ -149,6 +182,7 @@ export class WorkspaceSessions {
       const current = this.active;
       if (!current) throw new Error("没有活动工作区会话");
       if (!current.session.isIdle || current.prompts.sending) throw new Error("Pi 正在运行，请等待当前回复结束");
+      this.modelRuntimes.clear();
       await this.replace(current.cwd, current.session.sessionManager, "reload");
     });
   }
@@ -162,22 +196,30 @@ export class WorkspaceSessions {
   }
   hasSession(cwd: string, id: string): boolean { return this.runtimes.get(id)?.cwd === cwd; }
   hasWorkspace(cwd: string): boolean { return this.selectedByWorkspace.has(cwd); }
+  busyWorkspacePaths(): string[] {
+    const paths: string[] = [];
+    for (const runtime of this.runtimes.values()) {
+      if (!runtime.closing && (!runtime.session.isIdle || runtime.prompts.sending)) paths.push(runtime.cwd);
+    }
+    return paths;
+  }
   retainedSessions() {
     return [...this.runtimes.values()].map((runtime) => {
       const { session, cwd, prompts } = runtime;
       const branch = session.sessionManager.getBranch();
-      const messages = branch.flatMap(entry => { const message = projectEntry(entry); return message ? [message] : []; });
+      const { name, hasUserMessage } = sessionSummaryFromBranch(session.sessionManager.getSessionName(), branch);
+      const idle = session.isIdle && !prompts.sending;
       return {
-        sessionId: session.sessionManager.getSessionId(), cwd, path: session.sessionManager.getSessionFile() ?? null, idle: session.isIdle && !prompts.sending,
-        name: sessionTitle(session.sessionManager.getSessionName(), messages), modified: branch.at(-1)?.timestamp ?? new Date().toISOString(),
-        blank: this.blank(runtime),
+        sessionId: session.sessionManager.getSessionId(), cwd, path: session.sessionManager.getSessionFile() ?? null, idle,
+        name, modified: branch.at(-1)?.timestamp ?? new Date().toISOString(),
+        blank: !runtime.detached && !runtime.closing && idle && prompts.length === 0 && !hasUserMessage,
       };
     });
   }
   /** Nothing sent, queued or running: an empty chat the sidebar need not list. */
   private blank(runtime: WorkspaceRuntime): boolean {
-    return !runtime.detached && !runtime.closing && runtime.session.isIdle && !runtime.prompts.sending && runtime.prompts.length === 0
-      && !runtime.session.sessionManager.getBranch().some(entry => projectEntry(entry)?.role === "user");
+    if (runtime.detached || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending || runtime.prompts.length > 0) return false;
+    return !sessionSummaryFromBranch(undefined, runtime.session.sessionManager.getBranch()).hasUserMessage;
   }
   /** Names a retained chat; false when this service does not hold it. */
   rename(id: string, name: string): boolean {
@@ -204,12 +246,45 @@ export class WorkspaceSessions {
       return { path, cwd: runtime.cwd, wasActive };
     });
   }
-  private activate(runtime: WorkspaceRuntime): void {
+  private isEvictableIdle(runtime: WorkspaceRuntime): boolean {
+    const id = runtime.session.sessionManager.getSessionId();
+    return runtime !== this.active
+      && !runtime.detached
+      && !runtime.closing
+      && runtime.session.isIdle
+      && !runtime.prompts.sending
+      && runtime.prompts.length === 0
+      && runtime.interactions.pending(id).length === 0
+      // Unpersisted blank sessions exist only in memory; only evict once persisted or empty chats won't lose work.
+      && Boolean(runtime.session.sessionManager.getSessionFile());
+  }
+  private async evictIdleRuntimes(): Promise<void> {
+    const idle: Array<[string, WorkspaceRuntime]> = [];
+    for (const entry of this.runtimes.entries()) {
+      if (this.isEvictableIdle(entry[1])) idle.push(entry);
+    }
+    const excess = idle.length - this.maxRetainedIdleSessions;
+    if (excess <= 0) return;
+    const victims = idle.slice(0, excess);
+    for (const [id, runtime] of victims) {
+      this.runtimes.delete(id);
+      if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
+    }
+    await Promise.all(victims.map(([, runtime]) => this.close(runtime, "quit")));
+  }
+  private async activate(runtime: WorkspaceRuntime): Promise<void> {
     this.ensureAvailable();
+    const id = runtime.session.sessionManager.getSessionId();
+    // Refresh LRU order so recently visited sessions stay warm.
+    if (this.runtimes.has(id)) {
+      this.runtimes.delete(id);
+      this.runtimes.set(id, runtime);
+    }
     this.active = runtime;
     this.selectedByWorkspace.set(runtime.cwd, runtime);
     this.publish({ type: "snapshot", session: this.snapshotOf(runtime) });
     this.onSessionsChanged();
+    await this.evictIdleRuntimes();
   }
   private publishFor(runtime: WorkspaceRuntime, event: HostEvent): void {
     if (!this.disposed && this.active === runtime && !runtime.closing) this.publish(event);
@@ -221,19 +296,23 @@ export class WorkspaceSessions {
   }
   private async replace(cwd: string, manager: SessionManager, reason: SessionShutdownEvent["reason"], detachedOwner?: string): Promise<void> {
     const old = this.runtimes.get(manager.getSessionId());
-    const catalog = await WebPluginCatalog.discover(cwd, this.isProjectTrusted(cwd));
+    const trusted = this.isProjectTrusted(cwd);
+    const { catalog, resolvedExtensions } = await WebPluginCatalog.discoverWithResolved(cwd, trusted);
     const bus = createEventBus();
-    const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, this.isProjectTrusted(cwd));
+    const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, trusted, resolvedExtensions);
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, additionalExtensionPaths: runtimePaths.paths, eventBus: bus,
       extensionFactories: this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : [],
     });
     let candidate: WorkspaceRuntime | null = null;
     try {
-      await resourceLoader.reload();
+      const [, modelRuntime] = await Promise.all([
+        resourceLoader.reload(),
+        this.getModelRuntime(cwd, trusted),
+      ]);
       const loadErrors = resourceLoader.getExtensions().errors;
       if (loadErrors.length) throw new Error(loadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
       const model = manager.buildSessionProjection().model ? undefined : this.active?.session.model ?? this.fallbackModel();
-      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, resourceLoader, customTools: this.customTools });
+      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, resourceLoader, customTools: this.customTools });
       const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
       const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, streaming: null, prompts: null!,
         detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined };
@@ -314,7 +393,7 @@ export class WorkspaceSessions {
       }
       this.runtimes.set(session.sessionManager.getSessionId(), runtime);
       candidate = null;
-      if (runtime.detached) this.onSessionsChanged(); else this.activate(runtime);
+      if (runtime.detached) this.onSessionsChanged(); else await this.activate(runtime);
     } catch (error) {
       this.hosted?.adapter.releasePending(manager.getSessionId());
       if (candidate) await this.close(candidate, "quit"); else { bus.clear(); await runtimePaths.release(); }
@@ -333,20 +412,33 @@ export class WorkspaceSessions {
   }
   private snapshotOf(runtime: WorkspaceRuntime): SessionView {
     const { session, cwd, catalog } = runtime;
-    const messages = session.sessionManager.getBranch().flatMap(entry => { const message = projectEntry(entry); return message ? [message] : []; });
+    const branch = session.sessionManager.getBranch();
+    const messages: ViewMessage[] = [];
+    for (const entry of branch) {
+      const message = projectEntry(entry);
+      if (message) messages.push(message);
+    }
     return {
       schemaVersion: 1, sessionId: session.sessionManager.getSessionId(), cwd,
       name: sessionTitle(session.sessionManager.getSessionName(), messages),
       model: session.model ? `${session.model.provider}/${session.model.id}` : null,
       thinkingLevel: session.thinkingLevel, thinkingLevels: session.getAvailableThinkingLevels(), idle: session.isIdle && !runtime.prompts.sending,
       activityId: runtime.activityId,
-      paused: sessionPaused(session.sessionManager.getBranch()),
+      paused: sessionPaused(branch),
       promptQueue: { steering: [...session.getSteeringMessages()], followUp: [...session.getFollowUpMessages()] },
       queuedPrompts: runtime.prompts.view(),
       contextUsage: session.getContextUsage() ?? null, messages,
       streaming: runtime.streaming,
       interactions: runtime.interactions.pending(session.sessionManager.getSessionId()),
-      pluginEntries: projectPluginEntries(session.sessionManager.getBranch(), catalog.ids()),
+      pluginEntries: projectPluginEntries(branch, catalog.ids()),
+    };
+  }
+  sessionMeta(): SessionMeta {
+    if (!this.active) throw new Error("没有活动工作区会话");
+    return {
+      sessionId: this.active.session.sessionManager.getSessionId(),
+      cwd: this.active.cwd,
+      idle: this.active.session.isIdle && !this.active.prompts.sending,
     };
   }
   snapshot(): SessionView {
@@ -431,7 +523,10 @@ export class WorkspaceSessions {
   async send(text: string, images: Array<{ type: "image"; data: string; mimeType: string }> = [], correlation?: ErrorCorrelation, delivery?: PromptDelivery): Promise<void> {
     if (this.disposed || !this.session || this.active?.closing) throw new Error("Pi 会话不可用");
     const runtime = this.active!;
-    assertPromptDelivery(this.snapshot(), text, delivery);
+    assertPromptDelivery({
+      idle: runtime.session.isIdle && !runtime.prompts.sending,
+      interactions: runtime.interactions.pending(runtime.session.sessionManager.getSessionId()),
+    }, text, delivery);
     if (delivery === "followUp" && (!runtime.session.isIdle || runtime.prompts.length > 0)) {
       runtime.prompts.enqueue(text, images, correlation);
       this.scheduleQueued(runtime);
@@ -444,7 +539,10 @@ export class WorkspaceSessions {
   private async prompt(runtime: WorkspaceRuntime, text: string, images: Array<{ type: "image"; data: string; mimeType: string }>, correlation?: ErrorCorrelation, delivery?: PromptDelivery): Promise<void> {
     if (this.disposed || runtime.closing) throw new Error("Pi 会话不可用");
     assertModelAdmission(() => this.hosted?.adapter.assertAdmission(), correlation, this.reportError);
-    assertPromptDelivery({ ...this.snapshotOf(runtime), idle: runtime.session.isIdle }, text, delivery);
+    assertPromptDelivery({
+      idle: runtime.session.isIdle,
+      interactions: runtime.interactions.pending(runtime.session.sessionManager.getSessionId()),
+    }, text, delivery);
     // Acknowledge after Pi validates the model and credentials, while the
     // model response continues through the session event stream.
     const active = runtime.session;
@@ -585,6 +683,7 @@ export class WorkspaceSessions {
       this.active = null;
       this.runtimes.clear();
       this.selectedByWorkspace.clear();
+      this.modelRuntimes.clear();
       await Promise.all(runtimes.map(runtime => this.close(runtime, "quit")));
     });
   }

@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdir, mkdtemp, realpath, rm, unlink, appendFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { clearSessionIndexCache, listAllSessions, sessionIndexStats } from "../src/host/server/sessions/session-index.ts";
+import { sessionsForWorkspace } from "../src/host/server/sessions/sessions-for-workspace.ts";
+import { WorkspaceSessions } from "../src/host/server/sessions/workspace-sessions.ts";
+import { startBridge, type BridgeEvent, type BridgeHost } from "../src/host/server/transport/bridge.ts";
+import { conversationTurns, sameMessages, sameTurn, sameTurnResults, toolResults } from "../src/host/client/conversation-turns.ts";
+import type { ViewMessage } from "../src/host/client/pi-bridge.ts";
+import { controlledReply } from "./helpers/controlled-reply.ts";
+
+const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
+
+function appendSyntheticTurn(manager: SessionManager, turnIndex: number, payloadSize: number, baseTime: number) {
+  const toolCallId = `call-${turnIndex}`;
+  manager.appendMessage({ role: "user", content: `Prompt turn ${turnIndex}`, timestamp: baseTime + turnIndex * 3 });
+  manager.appendMessage({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: `Reasoning for turn ${turnIndex}` },
+      { type: "toolCall", id: toolCallId, name: "bash", arguments: { command: `echo turn-${turnIndex}` } },
+    ],
+    api: "openai-responses",
+    provider: "test",
+    model: "test-model",
+    usage: { input: 100, output: 50, cacheRead: 20, cacheWrite: 0, totalTokens: 170, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "toolUse",
+    timestamp: baseTime + turnIndex * 3 + 1,
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+  manager.appendMessage({
+    role: "toolResult",
+    toolCallId,
+    toolName: "bash",
+    isError: false,
+    content: [{ type: "text", text: `user output ${"x".repeat(payloadSize)}` }],
+    timestamp: baseTime + turnIndex * 3 + 1,
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: `Completed turn ${turnIndex}` }],
+    api: "openai-responses",
+    provider: "test",
+    model: "test-model",
+    usage: { input: 120, output: 60, cacheRead: 40, cacheWrite: 0, totalTokens: 220, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+    timestamp: baseTime + turnIndex * 3 + 2,
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+}
+
+test("perf: SessionIndex caches unchanged files, invalidates incrementally, and deduplicates cwd resolution", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-index-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const agentDir = join(root, "agent");
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  clearSessionIndexCache();
+  try {
+    const workspaceCount = 6;
+    const sessionsPerWorkspace = 8;
+    const workspaces: string[] = [];
+    const createdFiles: string[] = [];
+    const now = Date.now();
+    for (let w = 0; w < workspaceCount; w++) {
+      const dir = join(root, `ws-${w}`);
+      await mkdir(dir, { recursive: true });
+      const canonical = await realpath(dir);
+      workspaces.push(canonical);
+      for (let s = 0; s < sessionsPerWorkspace; s++) {
+        const manager = SessionManager.create(canonical);
+        appendSyntheticTurn(manager, 0, 8_192, now + w * 1000 + s * 10);
+        if (s === 0) manager.appendSessionInfo(`Workspace ${w} pinned`);
+        createdFiles.push(manager.getSessionFile()!);
+      }
+    }
+    const total = workspaceCount * sessionsPerWorkspace;
+
+    // Cold scan populates the index.
+    const cold = await listAllSessions(agentDir);
+    assert.equal(cold.length, total);
+    assert.equal(cold.filter((item) => item.name?.startsWith("Workspace ")).length, workspaceCount);
+    assert.ok(cold.every((item) => item.firstMessage === "Prompt turn 0"));
+    const afterCold = sessionIndexStats();
+    assert.equal(afterCold.misses, total);
+    assert.equal(afterCold.hits, 0);
+
+    // Warm scan must hit cache for every unchanged file and stay fast.
+    const warmStart = performance.now();
+    const warm = await listAllSessions(agentDir);
+    const warmMs = performance.now() - warmStart;
+    assert.equal(warm.length, total);
+    const afterWarm = sessionIndexStats();
+    assert.equal(afterWarm.misses, total, "warm scan must not re-parse any unchanged session file");
+    assert.equal(afterWarm.hits, total);
+    assert.ok(warmMs < 250, `warm listAllSessions took ${warmMs.toFixed(1)}ms, expected < 250ms`);
+
+    // Touching one file must re-parse only that single file.
+    const targetFile = createdFiles[0]!;
+    await appendFile(targetFile, `${JSON.stringify({ type: "session_info", id: "rename-1", parentId: null, timestamp: new Date().toISOString(), name: "Updated title" })}\n`);
+    const incremental = await listAllSessions(agentDir);
+    const afterTouch = sessionIndexStats();
+    assert.equal(afterTouch.misses, total + 1, "modifying one file must cause exactly one cache miss");
+    assert.equal(afterTouch.hits, total + (total - 1));
+    assert.equal(incremental.find((item) => item.path === targetFile)?.name, "Updated title");
+
+    // Deleting a file prunes it from cache.
+    await unlink(createdFiles[1]!);
+    const afterDelete = await listAllSessions(agentDir);
+    assert.equal(afterDelete.length, total - 1);
+    assert.equal(sessionIndexStats().cachedFiles, total - 1);
+
+    // Shared cwdCache deduplicates realpath lookups across workspaces.
+    const cwdCache = new Map<string, Promise<string | null>>();
+    const grouped = await Promise.all(workspaces.map((ws) => sessionsForWorkspace(ws, afterDelete, cwdCache)));
+    assert.equal(cwdCache.size, workspaceCount, "each unique session cwd should be resolved once across all workspaces");
+    assert.equal(grouped.reduce((sum, rows) => sum + rows.length, 0), total - 1);
+  } finally {
+    clearSessionIndexCache();
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: WorkspaceSessions emits one snapshot per switch, caches projections, and evicts idle sessions via LRU", { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-sessions-"));
+  const savedAgent = process.env.PI_CODING_AGENT_DIR;
+  const savedDev = process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = "";
+  const cwd = join(root, "workspace");
+  await mkdir(cwd);
+  const events: BridgeEvent[] = [];
+  const host = new WorkspaceSessions(
+    (event) => events.push(event),
+    () => undefined,
+    () => false,
+    () => undefined,
+    undefined,
+    () => {},
+    [],
+    undefined,
+    { maxRetainedIdleSessions: 2 },
+  );
+  try {
+    // Prepare 4 persisted sessions with substantial history (40 turns = 160 messages each).
+    const canonical = await realpath(cwd);
+    const files: Array<{ id: string; file: string }> = [];
+    for (let i = 0; i < 4; i++) {
+      const manager = SessionManager.create(canonical);
+      for (let t = 0; t < 40; t++) appendSyntheticTurn(manager, t, 2_048, Date.now() + i * 100_000);
+      files.push({ id: manager.getSessionId(), file: manager.getSessionFile()! });
+    }
+
+    // Cold-open session 0 and verify single snapshot + cached entry projection.
+    events.length = 0;
+    await host.open(canonical, { sessionFile: files[0]!.file });
+    assert.equal(events.filter((e) => e.type === "snapshot").length, 1, "opening a session emits exactly one snapshot");
+
+    const firstSnap = host.snapshot();
+    const secondSnap = host.snapshot();
+    assert.equal(firstSnap.messages.length, secondSnap.messages.length);
+    assert.equal(firstSnap.messages[0], secondSnap.messages[0], "immutable entries reuse cached ViewMessage projections");
+
+    // Verify retainedSessions() and busyWorkspacePaths() stay fast on large sessions.
+    const metaStart = performance.now();
+    for (let i = 0; i < 50; i++) {
+      const retained = host.retainedSessions();
+      assert.equal(retained.length, 1);
+      assert.equal(retained[0]!.name, "Prompt turn 0");
+      assert.equal(host.busyWorkspacePaths().length, 0);
+    }
+    const metaMs = performance.now() - metaStart;
+    assert.ok(metaMs < 150, `50 retainedSessions + busyWorkspacePaths calls took ${metaMs.toFixed(1)}ms, expected < 150ms`);
+
+    // Open sessions 1, 2, 3 -> maxRetainedIdleSessions=2 means active(3) + 2 newest idle(1, 2); session 0 evicted.
+    await host.open(canonical, { sessionFile: files[1]!.file });
+    await host.open(canonical, { sessionFile: files[2]!.file });
+    events.length = 0;
+    await host.open(canonical, { sessionFile: files[1]!.file }); // Warm switch refreshes LRU order: [0, 2, 1(active)]
+    assert.equal(events.filter((e) => e.type === "snapshot").length, 1, "warm switch emits exactly one snapshot");
+    const warmSwitchStart = performance.now();
+    await host.open(canonical, { sessionFile: files[2]!.file });
+    const warmSwitchMs = performance.now() - warmSwitchStart;
+    assert.ok(warmSwitchMs < 100, `warm session switch took ${warmSwitchMs.toFixed(1)}ms, expected < 100ms`);
+
+    // Opening session 3 exceeds maxRetainedIdleSessions=2 -> oldest idle (session 0) must be evicted.
+    await host.open(canonical, { sessionFile: files[3]!.file });
+    assert.equal(host.hasSession(canonical, files[0]!.id), false, "oldest idle session must be evicted by LRU");
+    assert.equal(host.hasSession(canonical, files[1]!.id), true, "recently used idle session stays warm");
+    assert.equal(host.hasSession(canonical, files[2]!.id), true, "recently used idle session stays warm");
+    assert.equal(host.hasSession(canonical, files[3]!.id), true, "active session stays warm");
+
+    // Running background sessions are never evicted even when exceeding idle cap.
+    await host.open(canonical, "new");
+    const runningSession = host.session!;
+    const runningId = runningSession.sessionManager.getSessionId();
+    const reply = await controlledReply(runningSession, "still working");
+    await host.send("Keep running");
+    await reply.ready;
+    assert.deepEqual(host.busyWorkspacePaths(), [canonical]);
+    await host.open(canonical, { sessionFile: files[0]!.file });
+    await host.open(canonical, { sessionFile: files[1]!.file });
+    await host.open(canonical, { sessionFile: files[2]!.file });
+    assert.equal(host.hasSession(canonical, runningId), true, "running background session must never be evicted");
+    reply.finish();
+    await runningSession.waitForIdle();
+  } finally {
+    await host.dispose();
+    if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = savedAgent;
+    if (savedDev === undefined) delete process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS; else process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = savedDev;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: bridge request guards use sessionMeta() instead of full snapshot() projection", async () => {
+  let snapshotCalls = 0;
+  let metaCalls = 0;
+  const sessionView = {
+    schemaVersion: 1 as const,
+    sessionId: "session-perf",
+    cwd: process.cwd(),
+    name: "Perf session",
+    model: null,
+    thinkingLevel: null,
+    thinkingLevels: [],
+    idle: true,
+    contextUsage: null,
+    messages: [],
+    pluginEntries: [],
+  };
+  const host: BridgeHost = {
+    snapshot() { snapshotCalls++; return sessionView; },
+    sessionMeta() { metaCalls++; return { sessionId: sessionView.sessionId, cwd: sessionView.cwd, idle: sessionView.idle }; },
+    image() { return { data: Buffer.from("png"), mimeType: "image/png" }; },
+    send() {},
+    abort() {},
+    async newSession() {},
+    workspaces: async () => ({ items: [], activeId: null, sessions: [] }),
+    async addWorkspace() {},
+    async selectWorkspace() {},
+    async newSessionInWorkspace() {},
+    async removeWorkspace() {},
+    async selectSession() {},
+    models: () => [],
+    async setModel() {},
+    async setThinkingLevel() {},
+    config: () => ({ projectTrusted: true, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+    async updateConfig() { return this.config(); },
+  };
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-bridge-"));
+  const bridge = await startBridge(host, webRoot, undefined, { pluginSettingsFile: join(root, "plugins.json") });
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    for (let i = 0; i < 10; i++) {
+      const img = await fetch(`${url.origin}/api/image?sessionId=session-perf&messageId=m1&index=0`, { headers });
+      assert.equal(img.status, 200);
+      const files = await fetch(`${url.origin}/api/workspace/files/status`, {
+        method: "POST", headers, body: JSON.stringify({ sessionId: "session-perf" }),
+      });
+      assert.equal(files.status, 200);
+    }
+    assert.equal(snapshotCalls, 0, "guard-only routes must not invoke full snapshot() projection");
+    assert.ok(metaCalls >= 20, `expected sessionMeta() to handle guard checks, got ${metaCalls}`);
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: structural sameMessages / sameTurn / toolResults scale cleanly on 1000-message transcripts", () => {
+  const messages: ViewMessage[] = [];
+  for (let i = 0; i < 250; i++) {
+    const callId = `call-${i}`;
+    messages.push(
+      { id: `u-${i}`, role: "user", timestamp: "2026-01-01T00:00:00Z", blocks: [{ kind: "text", text: `Question ${i}` }] },
+      {
+        id: `a-${i}-1`, role: "assistant", timestamp: "2026-01-01T00:00:01Z",
+        blocks: [
+          { kind: "thinking", text: `Thinking ${i} ${"t".repeat(512)}` },
+          { kind: "toolCall", toolCallId: callId, toolName: "bash", text: `{"command":"echo ${i}"}` },
+        ],
+        usage: { input: 100, output: 50, cacheRead: 20, cacheWrite: 0, totalTokens: 170, cost: 0.001 },
+      },
+      { id: `r-${i}`, role: "tool", timestamp: "2026-01-01T00:00:02Z", toolCallId: callId, toolName: "bash", blocks: [{ kind: "text", text: `Result ${i} ${"r".repeat(4_096)}` }] },
+      {
+        id: `a-${i}-2`, role: "assistant", timestamp: "2026-01-01T00:00:03Z",
+        blocks: [{ kind: "text", text: `Answer ${i} ${"a".repeat(1_024)}` }],
+        usage: { input: 200, output: 80, cacheRead: 100, cacheWrite: 0, totalTokens: 380, cost: 0.002 },
+      },
+    );
+  }
+  const cloned = structuredClone(messages);
+
+  const diffStart = performance.now();
+  for (let i = 0; i < 50; i++) {
+    assert.equal(sameMessages(messages, cloned), true);
+  }
+  const diffMs = performance.now() - diffStart;
+  assert.ok(diffMs < 200, `50 structural diffs across 1,000 cloned messages took ${diffMs.toFixed(1)}ms, expected < 200ms`);
+
+  // Verify mutations are still caught accurately.
+  const mutated = structuredClone(messages);
+  mutated[mutated.length - 1]!.blocks[0]!.text += "!";
+  assert.equal(sameMessages(messages, mutated), false);
+
+  // Verify turn grouping + sameTurn + sameTurnResults stay fast and accurate.
+  const turnsA = conversationTurns(messages);
+  const turnsB = conversationTurns(cloned);
+  const resultsA = toolResults(messages);
+  const resultsB = toolResults(cloned);
+  assert.equal(turnsA.length, 250);
+  const turnCheckStart = performance.now();
+  for (let i = 0; i < turnsA.length; i++) {
+    assert.equal(sameTurn(turnsA[i]!, turnsB[i]!), true);
+    assert.equal(sameTurnResults(turnsA[i]!, resultsA, resultsB), true);
+  }
+  const turnCheckMs = performance.now() - turnCheckStart;
+  assert.ok(turnCheckMs < 50, `sameTurn + sameTurnResults across 250 turns took ${turnCheckMs.toFixed(1)}ms, expected < 50ms`);
+
+  const mutatedResults = new Map(resultsB);
+  mutatedResults.set("call-10", { ...resultsB.get("call-10")!, blocks: [{ kind: "text", text: "changed" }] });
+  assert.equal(sameTurnResults(turnsA[10]!, resultsA, mutatedResults), false);
+  assert.equal(sameTurnResults(turnsA[11]!, resultsA, mutatedResults), true);
+});

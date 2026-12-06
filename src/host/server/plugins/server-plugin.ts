@@ -1,12 +1,14 @@
 import type { ServerResponse } from "node:http";
 import type { SessionView, WorkspaceListView } from "../../../contracts/bridge-contract.ts";
 import type { PluginMetadata } from "../../../contracts/plugins.ts";
+import type { SessionMeta } from "../sessions/view.ts";
 
 export interface PluginRequestContext {
   path: string;
   body: { sessionId: string } & Record<string, unknown>;
   res: ServerResponse;
   snapshot(): SessionView;
+  sessionMeta?(): SessionMeta;
   busyWorkspaces(): string[];
   /** Present only on independently authorized local desktop requests. */
   localFileRequest?: { workspaces(): Promise<WorkspaceListView>; trusted(): boolean };

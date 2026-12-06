@@ -25,6 +25,9 @@
 [data-phase="hero"] .pi-editor { min-height: 52px; }
 .pi-message { display: flex; flex-direction: column; gap: 16px; }
 .pi-turn { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pi-earlier-turns { display: flex; justify-content: center; padding: 4px 0 12px; }
+.pi-earlier-turns-btn { border: 0; border-radius: var(--dsw-radius-sm, 6px); padding: 6px 12px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.pi-earlier-turns-btn:hover { background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover)); color: var(--dsw-alias-label-primary); }
 .pi-turn > [data-message-role='user'] { margin-bottom: 8px; }
 .pi-turn-process-content { display: flex; flex-direction: column; gap: 8px; }
 .pi-input-context, .pi-model-label, .pi-header-state { color: var(--dsw-alias-label-tertiary); font-size: 12px; }

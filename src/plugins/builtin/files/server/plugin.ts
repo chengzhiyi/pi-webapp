@@ -10,15 +10,16 @@ export const filesPlugin: ServerPlugin = {
   metadata,
   routes: ["/api/workspace/files/list", "/api/workspace/files/preview", "/api/workspace/files/raw", "/api/workspace/files/write", "/api/workspace/files/status", "/api/workspace/files/search", localFileActionRoute],
   async handle(context) {
-    const { path, body, snapshot, json, res } = context;
+    const { path, body, snapshot, sessionMeta, json, res } = context;
     if (path === localFileActionRoute) return handleNativeFileRequest(context);
-    const session = snapshot();
+    const meta = sessionMeta ?? snapshot;
+    const session = meta();
     if (body.sessionId !== session.sessionId) { json(409, { error: "会话已切换" }); return; }
     const operation = path.slice(path.lastIndexOf("/") + 1);
     const pathless = operation === "status" || operation === "search";
     if (!pathless && (typeof body.path !== "string" || body.path.length > 4096)) { json(400, { error: "工作区文件路径无效" }); return; }
     const filePath = body.path as string;
-    const switched = () => { const current = snapshot(); return current.sessionId !== session.sessionId || current.cwd !== session.cwd; };
+    const switched = () => { const current = meta(); return current.sessionId !== session.sessionId || current.cwd !== session.cwd; };
     try {
       if (operation === "raw") {
         const image = await readWorkspaceImage(session.cwd, filePath);

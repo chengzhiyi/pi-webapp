@@ -18,7 +18,7 @@ import { conversationActivity, conversationIsWorking } from "./conversation-acti
 import { useActivityElapsed } from "./use-activity-elapsed.ts";
 import { ToolRow, TurnActions, TurnProcess } from "../../../web/src/ui/chat/ProcessRow.tsx";
 import { useHostedTranscript } from "./hosted/transcript.ts";
-import { cardAwaitsUser, conversationTurns, toolResults, toolViewCalls, toolViewTurnKey, type ConversationTurn } from "./conversation-turns.ts";
+import { cardAwaitsUser, conversationTurns, sameTurn, sameTurnResults, toolResults, toolViewCalls, toolViewTurnKey, type ConversationTurn } from "./conversation-turns.ts";
 import { PiTrajectory } from "../../../web/src/ui/trajectory/PiTrajectory.tsx";
 import { PiModelSelect } from "../../../web/src/ui/conversation/PiModelSelect.tsx";
 import { PiAttachmentItem } from "../../../web/src/ui/conversation/PiAttachmentItem.tsx";
@@ -146,7 +146,7 @@ function BranchSummaryRow({ message }: { message: ViewMessage }) {
   );
 }
 
-function PiMessage({ message, results, loadImage, running = false, onInspect, cwd }: { message: ViewMessage; results: Map<string, ViewMessage>; loadImage: Props["onLoadImage"]; running?: boolean; onInspect?: (id: string) => void; cwd?: string }) {
+const PiMessage = memo(function PiMessage({ message, results, loadImage, running = false, onInspect, cwd }: { message: ViewMessage; results: Map<string, ViewMessage>; loadImage: Props["onLoadImage"]; running?: boolean; onInspect?: (id: string) => void; cwd?: string }) {
   if (message.role === "tool" && message.toolCallId && results.has(message.toolCallId)) return null;
   if (message.role === "notice" && message.branchSummary) {
     return <BranchSummaryRow message={message} />;
@@ -198,7 +198,7 @@ function PiMessage({ message, results, loadImage, running = false, onInspect, cw
       })}
     </div>
   );
-}
+});
 
 function ModelErrorCard({ error, onDismiss }: { error: string; onDismiss: () => void }) {
   const [copied, setCopied] = useState(false);
@@ -212,9 +212,12 @@ function ModelErrorCard({ error, onDismiss }: { error: string; onDismiss: () => 
   </div>;
 }
 
-function PiTurn({ turn, results, model, loadImage, onInspect, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false }: {
-  turn: ConversationTurn; results: Map<string, ViewMessage>; model: string | null; loadImage: Props["onLoadImage"]; onInspect: (id: string) => void; renderPluginSlot: Props["renderPluginSlot"]; renderToolView: Props["renderToolView"]; artifactTools: readonly string[]; viewTools: readonly string[]; running?: boolean; cwd?: string; superseded?: boolean;
-}) {
+interface PiTurnProps {
+  turn: ConversationTurn; results: Map<string, ViewMessage>; model: string | null; loadImage: Props["onLoadImage"]; onInspect: (id: string) => void; renderPluginSlot: Props["renderPluginSlot"]; renderToolView: Props["renderToolView"]; artifactTools: readonly string[]; viewTools: readonly string[]; hasTurnTailSlot?: boolean; running?: boolean; cwd?: string; superseded?: boolean;
+}
+
+const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false }: PiTurnProps) {
+  useLocale();
   const lastAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant" && message.blocks.some((block) => block.kind === "text" && block.text.trim()));
   const answerBlocks = lastAssistant?.blocks.filter((block) => block.kind === "text") ?? [];
   const process: Array<{ message: ViewMessage; block: ViewBlock; index: number }> = [];
@@ -251,7 +254,26 @@ function PiTurn({ turn, results, model, loadImage, onInspect, renderPluginSlot, 
     {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} />}
     {renderPluginSlot("turn.tail", { id: turn.id, completed: !running, messageIds: turn.messages.map((message) => message.id), toolCallIds: turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)) })}
   </div>;
-}
+}, (previous, next) => {
+  if (previous.running !== next.running
+    || previous.superseded !== next.superseded
+    || previous.model !== next.model
+    || previous.cwd !== next.cwd
+    || previous.hasTurnTailSlot !== next.hasTurnTailSlot
+    || previous.viewTools !== next.viewTools
+    || previous.artifactTools !== next.artifactTools
+    || previous.onInspect !== next.onInspect) {
+    return false;
+  }
+  if (!sameTurn(previous.turn, next.turn)) return false;
+  if (!sameTurnResults(next.turn, previous.results, next.results)) return false;
+  if (next.hasTurnTailSlot && previous.renderPluginSlot !== next.renderPluginSlot) return false;
+  if (next.viewTools.length > 0 && toolViewCalls(next.turn.messages, next.viewTools).length > 0 && previous.renderToolView !== next.renderToolView) return false;
+  return true;
+});
+
+const INITIAL_VISIBLE_TURNS = 30;
+const TURN_WINDOW_STEP = 30;
 
 const noHistoryImage = async () => { throw new Error("Image is not available in the subtask history"); };
 const noPluginSlot = () => null;
@@ -921,11 +943,11 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
   useEffect(() => {
     if (optimistic && (confirmed || (session && session.sessionId !== optimistic.sessionId))) setOptimistic(null);
   }, [optimistic, confirmed, session?.sessionId]);
-  const pending = optimistic && !confirmed && session?.sessionId === optimistic.sessionId ? {
+  const pending = useMemo(() => (optimistic && !confirmed && session?.sessionId === optimistic.sessionId ? {
     id: optimistic.id, role: "user" as const, timestamp: optimistic.timestamp,
     blocks: [{ kind: "text" as const, text: optimistic.wire }, ...optimistic.files.filter((file) => /\.(?:png|jpe?g|webp|gif)$/iu.test(file.name) || /^image\/(?:png|jpeg|webp|gif)$/.test(file.type)).map(() => ({ kind: "image" as const, text: "" }))],
     localFiles: optimistic.files,
-  } : null;
+  } : null), [optimistic, confirmed, session?.sessionId]);
   const activity = conversationActivity(session, streaming, connection, pending !== null);
   const working = conversationIsWorking(session, streaming, connection, pending !== null);
   const elapsedSeconds = useActivityElapsed(working, session?.sessionId, session?.activityId);
@@ -933,8 +955,13 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
   const floatingStatus = useMemo(() => floatingSummary(session, streaming, sending, working, elapsedSeconds), [session, streaming, sending, working, elapsedSeconds]);
   const viewTools = useMemo(() => plugins.flatMap(plugin => plugin.definition.workbench?.toolViews?.flatMap(view => view.tools) ?? []), [plugins]);
   const artifactTools = useMemo(() => plugins.flatMap((plugin) => plugin.definition.artifactTools ?? []), [plugins]);
+  const hasTurnTailSlot = useMemo(() => plugins.some((plugin) => plugin.definition.slots?.some((slot) => slot.slot === "turn.tail")), [plugins]);
   const inspect = useCallback((id: string) => { setInspectCallId(id); setActiveTab("trajectory"); }, []);
-  const transcript = useHostedTranscript(session?.sessionId, [...(session?.messages ?? []), ...(pending ? [pending] : []), ...(streaming ? [streaming] : [])], viewTools);
+  const incomingMessages = useMemo(
+    () => [...(session?.messages ?? []), ...(pending ? [pending] : []), ...(streaming ? [streaming] : [])],
+    [session?.messages, pending, streaming],
+  );
+  const transcript = useHostedTranscript(session?.sessionId, incomingMessages, viewTools);
   const empty = session === null || (transcript.messages.length === 0 && activity === null);
   const dismissError = useRef(onDismissError);
   dismissError.current = onDismissError;
@@ -967,7 +994,53 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
     catch (cause) { setOptimistic((current) => current?.id === id ? null : current); throw cause; }
   };
   const root = useRef<HTMLDivElement>(null);
-  const { scroll, content, composer, onScroll, onWheel, showLatest, returnToLatest } = useConversationScroll(session?.sessionId, !empty && activeTab === "chat", pending?.id);
+  const liveMessages = transcript.messages;
+  const results = useMemo(() => toolResults(liveMessages), [liveMessages]);
+  const turns = useMemo(() => conversationTurns(liveMessages), [liveMessages]);
+  const [visibleTurnCount, setVisibleTurnCount] = useState(INITIAL_VISIBLE_TURNS);
+  const pendingScrollRestore = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const lastScrollTop = useRef(0);
+  const lastAutoExpandAt = useRef(0);
+  useEffect(() => {
+    pendingScrollRestore.current = null;
+    lastScrollTop.current = 0;
+    lastAutoExpandAt.current = 0;
+    setVisibleTurnCount(INITIAL_VISIBLE_TURNS);
+  }, [session?.sessionId]);
+  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnCount);
+  const visibleTurns = useMemo(() => hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns, [turns, hiddenTurnCount]);
+  const lastLiveMessage = liveMessages.at(-1);
+  const lastLiveTextLength = lastLiveMessage?.blocks.reduce((sum, block) => sum + block.text.length, 0) ?? 0;
+  const scrollContentKey = `${liveMessages.length}:${lastLiveMessage?.id ?? ""}:${lastLiveTextLength}:${activity ?? ""}`;
+  const { scroll, content, composer, onScroll, onWheel, showLatest, returnToLatest } = useConversationScroll(session?.sessionId, !empty && activeTab === "chat", pending?.id, scrollContentKey);
+  const loadEarlierTurns = useCallback(() => {
+    const element = scroll.current;
+    if (element) pendingScrollRestore.current = { scrollHeight: element.scrollHeight, scrollTop: element.scrollTop };
+    lastAutoExpandAt.current = Date.now();
+    setVisibleTurnCount((count) => count + TURN_WINDOW_STEP);
+  }, [scroll]);
+  useLayoutEffect(() => {
+    const snapshot = pendingScrollRestore.current;
+    const element = scroll.current;
+    if (!snapshot || !element) return;
+    pendingScrollRestore.current = null;
+    const delta = element.scrollHeight - snapshot.scrollHeight;
+    if (delta > 0) {
+      element.scrollTop = snapshot.scrollTop + delta;
+      lastScrollTop.current = element.scrollTop;
+    }
+  }, [visibleTurnCount, scroll]);
+  const handleScroll = useCallback(() => {
+    onScroll();
+    const element = scroll.current;
+    if (!element) return;
+    const top = element.scrollTop;
+    const scrollingUp = top < lastScrollTop.current;
+    lastScrollTop.current = top;
+    if (hiddenTurnCount > 0 && scrollingUp && top < 120 && !pendingScrollRestore.current && Date.now() - lastAutoExpandAt.current > 200) {
+      loadEarlierTurns();
+    }
+  }, [onScroll, scroll, hiddenTurnCount, loadEarlierTurns]);
   const [columnWidth, setColumnWidth] = useState(0);
   useLayoutEffect(() => {
     const element = root.current;
@@ -978,9 +1051,6 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const liveMessages = transcript.messages;
-  const results = toolResults(liveMessages);
-  const turns = conversationTurns(liveMessages);
   // The floating composer's unfolded conversation renders the same turns as the chat, tool cards
   // included: a plugin's "apply this change" lives in its card, so hiding it would strand the edit.
   // Hosted tool views support several mounts of one call. Recent turns keep it light.
@@ -988,7 +1058,7 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
     const recent = turns.slice(-20);
     if (recent.length === 0 && !activity) return <p className="pi-floating-transcript-empty">{t("还没有对话。", "No messages yet.")}</p>;
     return <div className="pi-floating-transcript">
-      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} />)}
+      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} />)}
       {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} />}
     </div>;
   };
@@ -1164,10 +1234,15 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
         </div>
       </header>
       <div className={conversationCss.body}>
-        <div ref={scroll} className={conversationCss.scrollBody} data-conversation-scroll="" onScroll={onScroll} onWheel={onWheel}>
+        <div ref={scroll} className={conversationCss.scrollBody} data-conversation-scroll="" onScroll={handleScroll} onWheel={onWheel}>
           {!empty && <div ref={content} className={conversationCss.viewArea}>{activeTab === "chat" ? <div className={chatCss.root}><div className={chatCss.scroll}><div className={chatCss.column}>
             <>
-              {turns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} />)}
+              {hiddenTurnCount > 0 && <div className="pi-earlier-turns">
+                <button type="button" className="pi-earlier-turns-btn" onClick={loadEarlierTurns}>
+                  {t(`显示更早的 ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} 轮对话（共剩余 ${hiddenTurnCount} 轮）`, `Show ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} earlier turns (${hiddenTurnCount} remaining)`)}
+                </button>
+              </div>}
+              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} />)}
               {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} />}
             </>
           </div></div></div> : <PiTrajectory messages={liveMessages} inspectCallId={inspectCallId} renderCallAction={renderCallAction} />}</div>}

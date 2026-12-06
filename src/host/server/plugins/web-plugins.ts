@@ -48,6 +48,10 @@ export class WebPluginCatalog {
   }
 
   static async discover(cwd: string, projectTrusted: boolean, devRoots = pluginDevRoots()): Promise<WebPluginCatalog> {
+    return (await WebPluginCatalog.discoverWithResolved(cwd, projectTrusted, devRoots)).catalog;
+  }
+
+  static async discoverWithResolved(cwd: string, projectTrusted: boolean, devRoots = pluginDevRoots()): Promise<{ catalog: WebPluginCatalog; resolvedExtensions: ResolvedResource[] }> {
     const settings = SettingsManager.create(cwd, undefined, { projectTrusted });
     const manager = new DefaultPackageManager({ cwd, agentDir: getAgentDir(), settingsManager: settings });
     const resolved = await manager.resolve(async () => "skip");
@@ -81,7 +85,7 @@ export class WebPluginCatalog {
       }
     }
     plugins.sort((a, b) => a.id.localeCompare(b.id));
-    return new WebPluginCatalog(plugins, errors, extensionRoots);
+    return { catalog: new WebPluginCatalog(plugins, errors, extensionRoots), resolvedExtensions: resolved.extensions };
   }
 
   has(id: string): boolean { return this.plugins.some((item) => item.id === id); }

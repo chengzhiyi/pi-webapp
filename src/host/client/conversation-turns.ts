@@ -56,12 +56,87 @@ export function toolViewTurnKey(turn: ConversationTurn, tools: readonly string[]
   return first ? `tool:${first.key}` : `message:${turn.id}`;
 }
 
-/** Deep equality for transcript snapshots. Committed messages keep their identity
- * while a reply streams, so only replaced entries pay for serialization. */
+function sameUsage(previous: ViewUsage | null | undefined, next: ViewUsage | null | undefined): boolean {
+  if (previous === next) return true;
+  if (!previous || !next) return false;
+  return previous.input === next.input
+    && previous.output === next.output
+    && previous.cacheRead === next.cacheRead
+    && previous.cacheWrite === next.cacheWrite
+    && previous.totalTokens === next.totalTokens
+    && previous.cost === next.cost
+    && previous.reasoning === next.reasoning;
+}
+
+function sameBlock(previous: ViewBlock, next: ViewBlock): boolean {
+  if (previous === next) return true;
+  return previous.kind === next.kind
+    && previous.text === next.text
+    && previous.toolName === next.toolName
+    && previous.toolCallId === next.toolCallId;
+}
+
+export function sameMessage(previous: ViewMessage, next: ViewMessage): boolean {
+  if (previous === next) return true;
+  if (previous.id !== next.id
+    || previous.role !== next.role
+    || previous.timestamp !== next.timestamp
+    || previous.toolCallId !== next.toolCallId
+    || previous.toolName !== next.toolName
+    || previous.isError !== next.isError
+    || previous.model !== next.model
+    || previous.error !== next.error
+    || previous.subagentInput !== next.subagentInput
+    || previous.branchSummary?.fromId !== next.branchSummary?.fromId
+    || previous.subagentNotice?.status !== next.subagentNotice?.status
+    || previous.subagentNotice?.description !== next.subagentNotice?.description
+    || previous.blocks.length !== next.blocks.length
+    || !sameUsage(previous.usage, next.usage)) {
+    return false;
+  }
+  if (previous.localFiles !== next.localFiles) {
+    if (!previous.localFiles || !next.localFiles || previous.localFiles.length !== next.localFiles.length) return false;
+    for (let i = 0; i < previous.localFiles.length; i++) {
+      if (previous.localFiles[i] !== next.localFiles[i]) return false;
+    }
+  }
+  for (let i = 0; i < previous.blocks.length; i++) {
+    if (!sameBlock(previous.blocks[i]!, next.blocks[i]!)) return false;
+  }
+  return true;
+}
+
+/** Structural equality for transcript snapshots without JSON.stringify allocations. */
 export function sameMessages(previous: readonly ViewMessage[], next: readonly ViewMessage[]): boolean {
   if (previous === next) return true;
   if (previous.length !== next.length) return false;
-  return previous.every((message, index) => message === next[index] || JSON.stringify(message) === JSON.stringify(next[index]));
+  for (let i = 0; i < previous.length; i++) {
+    if (!sameMessage(previous[i]!, next[i]!)) return false;
+  }
+  return true;
+}
+
+export function sameTurn(previous: ConversationTurn, next: ConversationTurn): boolean {
+  if (previous === next) return true;
+  return previous.id === next.id
+    && previous.index === next.index
+    && sameUsage(previous.usage, next.usage)
+    && sameMessages(previous.messages, next.messages);
+}
+
+/** Whether every tool result referenced by a turn is unchanged across two result maps. */
+export function sameTurnResults(turn: ConversationTurn, previous: Map<string, ViewMessage>, next: Map<string, ViewMessage>): boolean {
+  if (previous === next) return true;
+  for (const message of turn.messages) {
+    for (const block of message.blocks) {
+      if (block.kind !== "toolCall" || !block.toolCallId) continue;
+      const before = previous.get(block.toolCallId);
+      const after = next.get(block.toolCallId);
+      if (before === after) continue;
+      if (!before || !after || !sameMessage(before, after)) return false;
+    }
+  }
+  return true;
 }
 
 export function toolResults(messages: ViewMessage[]): Map<string, ViewMessage> {

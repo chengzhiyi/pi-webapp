@@ -1,15 +1,15 @@
 import type { ServerResponse } from "node:http";
-import type { SessionView } from "../../../../host/server/sessions/view.ts";
+import type { SessionMeta } from "../../../../host/server/sessions/view.ts";
 import { TerminalLaunchError, TerminalRegistry } from "./terminals.ts";
 import { validTerminalSize } from "../contract/terminal.ts";
 
 /** Called only after the bridge has checked bearer auth, origin, JSON and sessionId. */
-export async function terminalRoute(path: string, body: { sessionId: string } & Record<string, unknown>, res: ServerResponse, snapshot: () => SessionView, registry: TerminalRegistry, streams: Set<ServerResponse>) {
+export async function terminalRoute(path: string, body: { sessionId: string } & Record<string, unknown>, res: ServerResponse, sessionMeta: () => SessionMeta, registry: TerminalRegistry, streams: Set<ServerResponse>) {
   const reply = (status: number, value: object) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
   if (typeof body.id !== "string" || !/^[a-f0-9-]{36}$/i.test(body.id)) { reply(400, { error: "终端标识无效" }); return; }
   const action = path.slice("/api/terminal/".length);
   // Closing an owned inactive terminal is allowed, so late tab cleanup cannot leak processes.
-  const session = snapshot();
+  const session = sessionMeta();
   if (action !== "close" && body.sessionId !== session.sessionId) { reply(409, { error: "会话已切换" }); return; }
   if ((action === "create" || action === "resize") && !validTerminalSize(body.cols, body.rows)) { reply(400, { error: "终端尺寸无效" }); return; }
   if (action === "input" && (typeof body.data !== "string" || Buffer.byteLength(body.data) > 16_384)) { reply(400, { error: "终端输入无效或过大" }); return; }
