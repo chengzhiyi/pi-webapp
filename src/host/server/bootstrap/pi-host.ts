@@ -625,6 +625,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
           }, () => { scheduleWorkspacesPublish(120); }, builtinTools, { adapter: shared.hosted!.adapter, scope: trustedScope });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
+          // Warm global extension factories shortly after bridge startup so even the first cross-project switch avoids cold jiti transpilation.
+          setTimeout(() => { void shared.workspaceSessions?.warmupExtensions(ctx.cwd); }, 1_000).unref();
           const host: BridgeHost = {
             hosted: shared.hosted?.handlers,
             selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
@@ -704,24 +706,26 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             async selectSession(workspaceId, id, path) {
               const workspace = shared.workspaces?.get(workspaceId);
               if (!workspace) throw new Error("工作区不存在");
-              await requireWorkspaceDirectory(workspace.path);
-              if (id === shared.current?.sessionManager.getSessionId() && workspace.path === await workspaceDirectory(shared.current.cwd)) {
+              const canonical = await requireWorkspaceDirectory(workspace.path);
+              if (id === shared.current?.sessionManager.getSessionId() && canonical === await workspaceDirectory(shared.current.cwd)) {
                 shared.selected = "tui";
                 shared.activeWorkspaceId = workspaceId;
                 shared.bridge?.publish({ type: "stream", message: null });
                 shared.bridge?.publish({ type: "snapshot", session: snapshot() });
               } else {
-                if (shared.selected === "sdk" && shared.workspaceSessions?.session?.sessionManager.getSessionId() === id && shared.workspaceSessions.path === workspace.path) return;
+                if (shared.selected === "sdk" && shared.workspaceSessions?.session?.sessionManager.getSessionId() === id && shared.workspaceSessions.path === canonical) return;
                 const wasSdk = shared.selected === "sdk";
-                if (shared.workspaceSessions?.hasSession(workspace.path, id)) {
-                  await shared.workspaceSessions.open(workspace.path, { sessionId: id });
+                if (shared.workspaceSessions?.hasSession(canonical, id)) {
+                  await shared.workspaceSessions.open(canonical, { sessionId: id });
                 } else {
                   const all = await listAllSessions();
-                  const saved = await sessionsForWorkspace(workspace.path, all);
-                  if (!saved.some((item) => item.id === id && item.path === path)) throw new Error("会话不属于该工作区");
-                  const subagents = await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir()));
-                  if (subagents.has(id)) throw new Error("子任务记录为只读");
-                  await shared.workspaceSessions!.open(workspace.path, { sessionFile: path });
+                  const match = all.find((item) => item.id === id && item.path === path);
+                  if (!match || !match.cwd || await workspaceDirectory(match.cwd).catch(() => null) !== canonical) throw new Error("会话不属于该工作区");
+                  if (match.parentSessionPath && /#[a-f\d]{8}$/i.test(match.name ?? "")) {
+                    const subagents = await identifySubagentSessions(all, sessionTrashDirectory(getAgentDir()));
+                    if (subagents.has(id)) throw new Error("子任务记录为只读");
+                  }
+                  await shared.workspaceSessions!.open(canonical, { sessionFile: path });
                 }
                 shared.selected = "sdk";
                 shared.activeWorkspaceId = workspaceId;

@@ -18,6 +18,7 @@ import { assertPromptDelivery } from "./prompt-delivery.ts";
 import type { PromptDelivery, QueuedPromptAction, SessionTreeNavigateRequest, SessionTreeNavigateResult, SessionTreeView } from "../../../contracts/bridge-contract.ts";
 import { EditablePromptQueue, PromptQueueError } from "./editable-prompt-queue.ts";
 import { sessionRuntimePaths } from "../plugins/plugin-runtime-paths.ts";
+import { ExtensionFactoryCache } from "./extension-factory-cache.ts";
 import type { BridgeEvent } from "../transport/bridge.ts";
 import { opaqueError, type DiagnosticFields, type ErrorCorrelation } from "../../../contracts/telemetry.ts";
 import { ToolDiagnostics } from "../../../platform/telemetry/tool-diagnostics.ts";
@@ -59,7 +60,7 @@ interface DetachedState { owner: string; events: DetachedEvent[]; seq: number; l
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 const isBuiltinPlugin = (id: string) => (Object.values(BUILTIN_IDS) as string[]).includes(id);
 const MAX_DETACHED_EVENTS = 200;
-const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 8;
+const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 12;
 
 export interface WorkspaceSessionsOptions {
   /** Maximum number of idle non-active background sessions kept warm in memory. */
@@ -81,6 +82,7 @@ export class WorkspaceSessions {
   private readonly selectedByWorkspace = new Map<string, WorkspaceRuntime>();
   private readonly modelRuntimes = new Map<string, Promise<ModelRuntime>>();
   private readonly globalCatalogCache = new Map<string, Promise<{ catalog: WebPluginCatalog; resolvedExtensions: Awaited<ReturnType<typeof WebPluginCatalog.discoverWithResolved>>["resolvedExtensions"] }>>();
+  private readonly extensionCache = new ExtensionFactoryCache();
   private readonly maxRetainedIdleSessions: number;
   private readonly queue = new LifecycleQueue();
   private generation = 0;
@@ -149,6 +151,27 @@ export class WorkspaceSessions {
     await Promise.all(runtimes.map((runtime) => runtime?.refresh(options)));
   }
 
+  /** Pre-compile global extension factories in the background so even the first cross-project switch is instant. */
+  async warmupExtensions(cwd: string): Promise<void> {
+    if (this.disposed) return;
+    try {
+      const canonical = await requireWorkspaceDirectory(cwd);
+      if (this.disposed) return;
+      const trusted = this.isProjectTrusted(canonical);
+      const { catalog, resolvedExtensions } = await this.discoverCatalog(canonical, trusted);
+      if (this.disposed) return;
+      const runtimePaths = await sessionRuntimePaths(canonical, catalog.extensionRoots, trusted, resolvedExtensions);
+      try {
+        for (const extPath of runtimePaths.paths) {
+          if (this.disposed) break;
+          await this.extensionCache.loadFactory(extPath);
+        }
+      } finally {
+        await runtimePaths.release();
+      }
+    } catch { /* Best-effort background warmup; errors surface normally on actual open. */ }
+  }
+
   open(path: string, target: "continue" | "new" | { sessionFile: string } | { sessionManager: SessionManager } | { sessionId: string }): Promise<void> {
     return this.queue.run(async () => {
       this.ensureAvailable();
@@ -204,6 +227,7 @@ export class WorkspaceSessions {
       if (!current.session.isIdle || current.prompts.sending) throw new Error("Pi 正在运行，请等待当前回复结束");
       this.modelRuntimes.clear();
       this.globalCatalogCache.clear();
+      this.extensionCache.clear();
       await this.replace(current.cwd, current.session.sessionManager, "reload");
     });
   }
@@ -321,8 +345,18 @@ export class WorkspaceSessions {
     const { catalog, resolvedExtensions } = await this.discoverCatalog(cwd, trusted);
     const bus = createEventBus();
     const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, trusted, resolvedExtensions);
-    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, additionalExtensionPaths: runtimePaths.paths, eventBus: bus,
-      extensionFactories: this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : [],
+    const prepared = await this.extensionCache.prepare(
+      runtimePaths.paths,
+      this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : [],
+    );
+    const resourceLoader = new DefaultResourceLoader({
+      cwd,
+      agentDir: getAgentDir(),
+      noExtensions: true,
+      additionalExtensionPaths: prepared.additionalExtensionPaths,
+      eventBus: bus,
+      extensionFactories: prepared.extensionFactories,
+      extensionsOverride: prepared.extensionsOverride,
     });
     let candidate: WorkspaceRuntime | null = null;
     try {
@@ -706,6 +740,7 @@ export class WorkspaceSessions {
       this.selectedByWorkspace.clear();
       this.modelRuntimes.clear();
       this.globalCatalogCache.clear();
+      this.extensionCache.clear();
       await Promise.all(runtimes.map(runtime => this.close(runtime, "quit")));
     });
   }

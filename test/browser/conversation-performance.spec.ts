@@ -58,6 +58,7 @@ test("long conversation switch renders windowed turns quickly, expands earlier t
   };
   let activeId: "chat-a" | "chat-b" = "chat-a";
   let pluginManagementRequests = 0;
+  let hostedPluginsRequests = 0;
 
   const host: BridgeHost = {
     snapshot: () => sessions[activeId]!,
@@ -99,7 +100,9 @@ test("long conversation switch renders windowed turns quickly, expands earlier t
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/plugin-management") pluginManagementRequests++;
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/plugin-management") pluginManagementRequests++;
+    if (pathname === "/api/hosted-plugins") hostedPluginsRequests++;
   });
   await page.addInitScript(() => { localStorage.setItem("pi-web-locale", "en"); });
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -133,11 +136,12 @@ test("long conversation switch renders windowed turns quickly, expands earlier t
     await expect(turns).toHaveCount(30);
     expect(switchMs).toBeLessThan(1_500);
 
-    // Switching back resets again and does not re-fetch global /api/plugin-management.
+    // Switching back resets again and does not re-fetch global /api/plugin-management or /api/hosted-plugins.
     await page.getByRole("button", { name: "Long chat A", exact: true }).click();
     await expect(page.getByText("A reply 90", { exact: false })).toBeVisible();
     await expect(turns).toHaveCount(30);
     expect(pluginManagementRequests).toBe(1);
+    expect(hostedPluginsRequests).toBeLessThanOrEqual(1);
 
     // Trajectory tab renders cleanly and caps inline tool result previews instead of dumping multi-KB text into table cells.
     await page.getByRole("tab", { name: "Trajectory", exact: true }).click();

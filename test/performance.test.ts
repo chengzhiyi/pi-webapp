@@ -472,3 +472,79 @@ test("perf: scoped Git working-tree diff and commit diff stay fast with many unt
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("perf: cross-project session switches reuse compiled extension factories instead of re-importing on CWD change", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-ext-cache-"));
+  const agentDir = join(root, "agent");
+  const extDir = join(agentDir, "extensions");
+  const extFile = join(extDir, "cross-cwd-probe.ts");
+  const wsA = join(root, "project-a");
+  const wsB = join(root, "project-b");
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const g = globalThis as Record<string, unknown>;
+  g.__PI_PERF_EXT_IMPORTS__ = 0;
+  g.__PI_PERF_EXT_CWDS__ = [];
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  await Promise.all([
+    mkdir(extDir, { recursive: true }),
+    mkdir(wsA, { recursive: true }),
+    mkdir(wsB, { recursive: true }),
+  ]);
+  const makeExtensionSource = (version: number) => `
+    // version ${version}${"!".repeat(version)}
+    const g = globalThis as Record<string, any>;
+    g.__PI_PERF_EXT_IMPORTS__ = (g.__PI_PERF_EXT_IMPORTS__ ?? 0) + 1;
+    export default function probeExtension(pi: any) {
+      pi.registerCommand("perf-probe-${version}", { description: "probe v${version}", handler: async () => {} });
+      pi.on("session_start", (_event: unknown, ctx: { cwd: string }) => {
+        g.__PI_PERF_EXT_CWDS__.push(ctx.cwd);
+      });
+    }
+  `;
+  await writeFile(extFile, makeExtensionSource(1));
+  const canonicalExtFile = await realpath(extFile);
+  const canonicalA = await realpath(wsA);
+  const canonicalB = await realpath(wsB);
+
+  const host = new WorkspaceSessions(() => {}, () => undefined);
+  try {
+    // 1. Cold open in Project A compiles and caches the extension module once.
+    await host.open(wsA, "new");
+    assert.equal(g.__PI_PERF_EXT_IMPORTS__, 1);
+    const loadedA = host.session!.resourceLoader.getExtensions().extensions.find((e) => e.path === canonicalExtFile);
+    assert.ok(loadedA, "cached extension must retain its real file path");
+    assert.equal(loadedA.resolvedPath, canonicalExtFile);
+
+    // 2. Switching to Project B must NOT re-import the extension module even though CWD changed.
+    const crossStart = performance.now();
+    await host.open(wsB, "new");
+    const crossMs = performance.now() - crossStart;
+    assert.equal(g.__PI_PERF_EXT_IMPORTS__, 1, "cross-project open must reuse cached extension factory");
+    assert.ok(crossMs < 1_000, `cross-project open with cached extension took ${crossMs.toFixed(1)}ms, expected < 1000ms`);
+
+    // 3. Opening a second cold session back in Project A still reuses the cached factory.
+    await host.open(wsA, "new");
+    assert.equal(g.__PI_PERF_EXT_IMPORTS__, 1);
+    assert.deepEqual(g.__PI_PERF_EXT_CWDS__, [canonicalA, canonicalB, canonicalA]);
+
+    // 4. Editing the extension on disk invalidates the stat fingerprint and re-imports cleanly.
+    await writeFile(extFile, makeExtensionSource(2));
+    await host.open(wsB, "new");
+    assert.equal(g.__PI_PERF_EXT_IMPORTS__, 2, "edited extension file must invalidate stat cache");
+    assert.ok(
+      host.session!.extensionRunner.getRegisteredCommands().some((cmd) => cmd.invocationName === "perf-probe-2"),
+      "edited extension must expose updated command",
+    );
+
+    // 5. Explicit host.reload() clears the extension cache and re-imports.
+    await host.reload();
+    assert.equal(g.__PI_PERF_EXT_IMPORTS__, 3, "reload() must clear extension factory cache");
+  } finally {
+    await host.dispose();
+    delete g.__PI_PERF_EXT_IMPORTS__;
+    delete g.__PI_PERF_EXT_CWDS__;
+    if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});

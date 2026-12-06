@@ -208,7 +208,14 @@ export function usePiBridge() {
     if (connection !== "connected") return;
     let active = true;
     setModelsStatus(previous => previous === "ready" ? previous : "loading");
-    void get<ModelOption[]>("/api/models").then((items) => { if (active) { setModels(items); setModelsStatus("ready"); } }).catch((cause) => {
+    void get<ModelOption[]>("/api/models").then((items) => {
+      if (!active) return;
+      setModels(previous => previous.length === items.length && previous.every((model, index) => {
+        const next = items[index]!;
+        return model.provider === next.provider && model.id === next.id && model.name === next.name;
+      }) ? previous : items);
+      setModelsStatus("ready");
+    }).catch((cause) => {
       if (active) { setModelsStatus("error"); setError(cause instanceof Error ? cause.message : t("无法获取模型列表", "Could not load the model list")); }
     });
     return () => { active = false; };
