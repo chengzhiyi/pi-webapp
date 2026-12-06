@@ -29,6 +29,12 @@ npm run desktop:package   # 在 desktop-release/ 下生成当前系统的安装�
 
 把 `PI_WEBAPP_PLUGIN_DEV_ROOTS` 设为受信任的本地插件源码目录。多个目录之间用你所在平台的路径分隔符隔开（macOS 和 Linux 是 `:`，Windows 是 `;`）。启动器会把它们作为 Pi 扩展加载，并在插件构建出的 `dist/extension.js` 变化时重新加载。只使用你信任的目录：它们以你的权限运行。
 
+## 系统架构
+
+pi-webapp 以本地模块化宿主方式运行，自上而下分为五层：启动入口与运行外壳、共享 React 前端工作台、本地 Node 宿主服务端、能力插件与跨端契约（含 Excalidraw、OpenPencil、Video 等独立托管 Worker），以及底层 Pi SDK 与本地系统资源。
+
+![pi-webapp 五层系统架构图](/images/zh/architecture-zh.png)
+
 ## GitHub 上的工程文档
 
 这些文档描述 pi-webapp 是怎么构建和发布的。它们不属于本站，可能提到内部的工作事项，而且是英文的。

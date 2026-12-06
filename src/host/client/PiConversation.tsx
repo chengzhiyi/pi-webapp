@@ -858,14 +858,20 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
             </span>}
             <div className={floatingCss.editor}>{editorView}</div>
             <span className={floatingCss.model} data-floating-model>{modelControl}</span>
+            <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
+            <span className={floatingCss.divider} aria-hidden="true" />
             <button className={floatingCss.action} type="button" data-active={transcriptOpen || undefined} aria-expanded={transcriptOpen}
               aria-label={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")} title={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")}
               onMouseDown={(event) => event.preventDefault()} onClick={() => openTranscript(!transcriptOpen)}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 4.6A1.6 1.6 0 0 1 4.6 3h6.8A1.6 1.6 0 0 1 13 4.6v4.8A1.6 1.6 0 0 1 11.4 11H7.2L4.4 13.2V11h0A1.6 1.6 0 0 1 3 9.4z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" /></svg>
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M2.8 4.4A1.6 1.6 0 0 1 4.4 2.8h7.2a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.2l-2.8 2.2V11h0a1.6 1.6 0 0 1-1.6-1.6z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
             </button>
-            <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
             <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
             <span className={floatingCss.send}>{sendControls}</span>
           </div>

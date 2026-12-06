@@ -302,7 +302,7 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
             <PiLogo size={18} />
             {iconState !== "idle" && iconState !== "offline" && <span className={css.badge} aria-hidden="true" />}
           </button>
-        : <>
+        : <div className={css.shell}>
             {status && <div className={css.status} data-floating-status>{status}</div>}
             <div className={css.bar}>
               {!docked && <button type="button" className={css.grip} aria-label={labels.grip} title={labels.snapHint}
@@ -312,7 +312,7 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
               </button>}
               {children({ collapse, releaseFocus })}
             </div>
-          </>}
+          </div>}
     </section>
   </>, host);
 }

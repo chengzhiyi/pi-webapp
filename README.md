@@ -163,9 +163,9 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 
 **Shared React workbench → local Node host → Pi execution.** This is a local, modular application—not a microservice cluster. Pi owns agent execution and session persistence; pi-webapp adds the interface, session orchestration, and workspace capabilities.
 
-[![Three-layer architecture: shared React UI, HTTP/NDJSON transport, local Node host, and Pi execution; typed contracts, optional hosted plugins, and diagnostics alongside](assets/readme/architecture-en.png)](assets/readme/architecture-en.png)
+[![Five-layer system architecture: Launchers & Shells, Browser Workbench, Host Server Core, Capability Plugins & Contracts (with optional Hosted Workers), and Runtime & Ecosystem](assets/readme/architecture-en.png)](assets/readme/architecture-en.png)
 
-*Three main connectors show the layer boundaries. Components within a layer are peers, not a sequential call chain. Click to view full size.*
+*Data and control flow from Browser/Electron and CLI/Pi launchers down through the shared React workbench, Loopback HTTP/NDJSON transport, local Node host, built-in and hosted plugins, and Pi SDK/system resources. Peers within a layer do not imply sequential calls. Click to view full size.*
 
 | Design choice | Why it matters |
 | --- | --- |
@@ -185,7 +185,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | `web/src/ui/` · `src/host/client/` | Shared UI, conversation shell, workbench, and browser plugin management |
 | `src/host/server/` | Transport, sessions, workspaces, model configuration, and plugin lifecycle |
 | `src/adapters/pi/` | Thin Pi extension entry point |
-| `src/plugins/builtin/` | Files, Git, and Terminal; each owns server, client, and contracts |
+| `src/plugins/builtin/` | Files, Git, Terminal, and desktop Web Preview; each owns server, client, and contracts |
 | `src/contracts/` · `src/platform/telemetry/` | Wire contracts and shared diagnostics |
 | `bin/` · `desktop/` | CLI launcher and Electron shell |
 

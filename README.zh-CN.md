@@ -163,9 +163,9 @@ pi
 
 **共享 React 工作台 → 本地 Node 宿主 → Pi 执行能力。** 这是本地运行的模块化应用，不是微服务集群。Pi 负责 Agent 执行与会话持久化；pi-webapp 负责界面、会话编排与工作区能力。
 
-[![三层架构：共享 React 界面，经 HTTP/NDJSON 连接本地 Node 宿主与 Pi 执行能力；旁列跨端契约、可选 Hosted 插件和诊断支撑](assets/readme/architecture-zh.png)](assets/readme/architecture-zh.png)
+[![五层系统架构图：启动入口与运行外壳、前端工作台、宿主服务端内核、能力插件与跨端契约（含独立 Hosted Worker），以及底层运行时与外部生态](assets/readme/architecture-zh.png)](assets/readme/architecture-zh.png)
 
-*三条主干连线突出层间边界；同层模块为并列能力，不表示串行调用。点击图片可查看原图。*
+*展示从 Browser/Electron 与 CLI/Pi 入口出发，经共享 React 工作台、Loopback HTTP/NDJSON 传输、本地 Node 宿主、内置与托管插件到 Pi SDK 及底层资源的分层边界；同层组件为并列能力，不表示串行调用。点击图片可查看原图。*
 
 | 设计 | 带来的价值 |
 | --- | --- |
@@ -185,7 +185,7 @@ pi
 | `web/src/ui/` · `src/host/client/` | 共享 UI、对话外壳、工作台与浏览器插件管理 |
 | `src/host/server/` | 传输、会话、工作区、模型配置与插件生命周期 |
 | `src/adapters/pi/` | 轻量 Pi 扩展入口 |
-| `src/plugins/builtin/` | 文件、Git、终端，各自拥有服务端、客户端和契约 |
+| `src/plugins/builtin/` | 文件、Git、终端与桌面端网页预览，各自拥有服务端、客户端和契约 |
 | `src/contracts/` · `src/platform/telemetry/` | 跨端数据契约与共享诊断 |
 | `bin/` · `desktop/` | CLI 启动器与 Electron 外壳 |
 

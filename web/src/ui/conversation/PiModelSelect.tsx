@@ -98,7 +98,12 @@ export function PiModelSelect({ openSignal = 0, compact = false, current, models
 
   return <div ref={rootRef} className={css.root} onKeyDown={onKeyDown}>
     <button ref={triggerRef} className={`${css.trigger} ${compact ? css.compact : ""}`} data-compact={compact || undefined} type="button" aria-label={t(`切换模型，当前 ${label}${effortLabel ? `，推理强度${effortLabel}` : ""}`, `Change model, current ${label}${effortLabel ? `, reasoning effort ${effortLabel}` : ""}`)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} title={effortLabel ? `${label} · ${effortLabel}` : label} disabled={disabled || busy} onClick={() => open ? close() : setOpen(true)}>
-      <IconDataOutline16 className={css.triggerIcon} size={16} />
+      {compact
+        ? <svg className={css.triggerIcon} viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+            <path d="M6.8 2.2 8 5.4l3.2 1.2L8 7.8 6.8 11 5.6 7.8 2.4 6.6 5.6 5.4z" strokeLinejoin="round" />
+            <path d="M12.2 9.4l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z" strokeLinejoin="round" />
+          </svg>
+        : <IconDataOutline16 className={css.triggerIcon} size={16} />}
       {!compact && <span className={css.triggerLabel}>{label}</span>}
       {!compact && effortLabel && <span className={css.triggerEffort}>{effortLabel}</span>}
       {!compact && <IconChevronDownOutline14 className={`${css.chevron} ${open ? css.chevronOpen : ""}`} />}

@@ -1,93 +1,169 @@
-<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1400" height="1120" viewBox="0 0 1400 1120" role="img" aria-labelledby="title desc">
-  <title id="title">一个工作台，连接完整的 Agent 工作流</title>
-  <desc id="desc">浏览器与 Electron 复用 React 工作台，经 HTTP 动作和 NDJSON 事件连接本地 Node 宿主。宿主编排 Pi 会话与插件，由 Pi SDK、模型服务和本地工具提供执行能力。跨端契约、可选 Hosted 扩展与诊断支撑并列展示。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1460" height="1300" viewBox="0 0 1460 1300" role="img" aria-labelledby="title desc">
+  <title id="title">pi-webapp 项目架构图</title>
+  <desc id="desc">五层架构：启动入口与运行外壳（Browser/Electron、CLI 启动器、Pi 扩展入口）、前端工作台（UI 基础原语、宿主工作台客户端、内置插件前端与 Hosted 桥接）、宿主服务端内核（HTTP/NDJSON 传输、工作区、会话生命周期、应用装配、插件注册表与 Hosted Runtime 引擎）、能力插件与跨端契约（Files/Git/Terminal 服务端、跨端契约与诊断、Excalidraw/OpenPencil/Video 独立 Worker），以及底层运行时与外部生态。</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#7b8fa1"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#4a7ab5"/></marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#6e5cc2"/></marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#0f766e"/></marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#2b8263"/></marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#b86121"/></marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 9 5 1 9Z" fill="#64748b"/></marker>
   </defs>
-  <rect width="1400" height="1120" rx="16" fill="#ffffff"/>
-  <g font-family="Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" stroke-linejoin="round" stroke-linecap="round">
-    <text x="60" y="54" font-size="16" fill="#64748b" font-weight="600" text-anchor="start">SYSTEM ARCHITECTURE / PI WEBAPP</text>
-    <text x="60" y="110" font-size="36" fill="#0f172a" font-weight="700" text-anchor="start">一个工作台，连接完整的 Agent 工作流</text>
-    <text x="60" y="150" font-size="18" fill="#64748b" font-weight="400" text-anchor="start">共享界面 · 本地优先 · 契约解耦 · 插件化扩展</text>
-    <rect x="60" y="190" width="1000" height="180" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="84" y="234" font-size="20" fill="#334155" font-weight="600" text-anchor="start">01  交互层</text>
-    <text x="1036" y="234" font-size="15" fill="#64748b" font-weight="400" text-anchor="end">web/src/ui · src/host/client</text>
-    <g id="entry" data-card="true">
-    <rect x="84" y="262" width="190" height="76" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="179" y="294" font-size="17" fill="#334155" font-weight="600" text-anchor="middle">浏览器 / Electron</text>
-    <text x="179" y="318" font-size="17" fill="#334155" font-weight="400" text-anchor="middle">共用 React 界面</text>
+  <rect width="1460" height="1300" rx="16" fill="#ffffff"/>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <text x="24" y="30" font-size="13" fill="#64748b" font-weight="600" text-anchor="start">SYSTEM ARCHITECTURE · PI WEBAPP</text>
+    <text x="24" y="66" font-size="30" fill="#0f172a" font-weight="700" text-anchor="start">pi-webapp 项目架构图</text>
+    <text x="24" y="94" font-size="15" fill="#475569" font-weight="400" text-anchor="start">Browser 与 Electron 桌面端共用同一套 Web UI、本地 Node 宿主、插件契约与会话存储</text>
+    <rect x="20" y="112" width="1340" height="152" rx="12" fill="#f4f8fd" stroke="#a6c5e8" stroke-width="1.5"/>
+    <text x="38" y="141" font-size="17" fill="#1e4b85" font-weight="600" text-anchor="start">① 启动入口与运行外壳</text>
+    <text x="1342" y="140" font-size="13.5" fill="#64748b" font-weight="400" text-anchor="end">bin/ · desktop/ · src/adapters/pi/</text>
+    <g id="browser" data-card="true">
+    <rect x="40" y="158" width="450" height="86" rx="12" fill="#e8f1fb" stroke="#6b9ed6" stroke-width="1.5"/>
+    <text x="265" y="195.7075" font-size="14.5" fill="#1e293b" font-weight="600" text-anchor="middle">Browser / Electron 桌面壳 (desktop/)</text>
+    <text x="265" y="216.73250000000002" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">main.mjs · backend.mjs · web-preview 隔离沙箱</text>
     </g>
-    <g id="workbench" data-card="true">
-    <rect x="298" y="262" width="464" height="76" rx="12" fill="#eaf2f9" stroke="#93b5d4" stroke-width="1.5"/>
-    <text x="530" y="294" font-size="18" fill="#334155" font-weight="600" text-anchor="middle">React + TypeScript 工作台</text>
-    <text x="530" y="318" font-size="18" fill="#334155" font-weight="400" text-anchor="middle">对话 · 会话导航 · Dock 面板 · 设置</text>
+    <g id="cli" data-card="true">
+    <rect x="536" y="158" width="378" height="86" rx="12" fill="#ffffff" stroke="#7eaadc" stroke-width="1.5"/>
+    <text x="725" y="195.7075" font-size="14.5" fill="#1e293b" font-weight="600" text-anchor="middle">CLI 启动器 (bin/pi-webapp.mjs)</text>
+    <text x="725" y="216.73250000000002" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">进程启停 · 状态检查 · local-file-grant 授权</text>
     </g>
-    <g id="plugin-ui" data-card="true">
-    <rect x="786" y="262" width="250" height="76" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="911" y="294" font-size="16" fill="#334155" font-weight="600" text-anchor="middle">插件视图</text>
-    <text x="911" y="318" font-size="16" fill="#334155" font-weight="400" text-anchor="middle">内置面板 / 扩展 UI</text>
+    <g id="pi" data-card="true">
+    <rect x="960" y="158" width="380" height="86" rx="12" fill="#ffffff" stroke="#7eaadc" stroke-width="1.5"/>
+    <text x="1150" y="195.7075" font-size="14.5" fill="#1e293b" font-weight="600" text-anchor="middle">Pi 扩展入口 (src/adapters/pi/)</text>
+    <text x="1150" y="216.73250000000002" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">dist/extension.js · 注册 /web 命令</text>
     </g>
+    <rect x="20" y="300" width="1340" height="214" rx="12" fill="#f6f4fc" stroke="#c2b8e8" stroke-width="1.5"/>
+    <text x="38" y="329" font-size="17" fill="#4a3891" font-weight="600" text-anchor="start">② 前端工作台</text>
+    <text x="1342" y="328" font-size="13.5" fill="#64748b" font-weight="400" text-anchor="end">web/src/ui/ · src/host/client/</text>
+    <g id="webui" data-card="true">
+    <rect x="40" y="348" width="356" height="146" rx="12" fill="#ffffff" stroke="#9382d6" stroke-width="1.5"/>
+    <text x="218" y="405.19500000000005" font-size="14.5" fill="#1e293b" font-weight="600" text-anchor="middle">UI 基础原语 (web/src/ui/)</text>
+    <text x="218" y="426.22" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">Primitives · Theme · Locale</text>
+    <text x="218" y="447.24500000000006" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">Chat · Trajectory · Workbench 布局</text>
+    </g>
+    <g id="hostcli" data-card="true">
+    <rect x="436" y="348" width="444" height="146" rx="12" fill="#ece7fb" stroke="#7a66cc" stroke-width="1.5"/>
+    <text x="658" y="405.19500000000005" font-size="14.5" fill="#1e293b" font-weight="600" text-anchor="middle">宿主工作台客户端 (src/host/client/)</text>
+    <text x="658" y="426.22" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">PiApp · PiConversation · pi-bridge</text>
+    <text x="658" y="447.24500000000006" font-size="14.5" fill="#1e293b" font-weight="400" text-anchor="middle">WorkspaceBrowser · Settings · PluginManager</text>
+    </g>
+    <g id="builtincli" data-card="true">
+    <rect x="920" y="348" width="420" height="65" rx="12" fill="#ffffff" stroke="#9382d6" stroke-width="1.5"/>
+    <text x="1130" y="375.39000000000004" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">内置插件前端 (builtin/*/client)</text>
+    <text x="1130" y="395.69000000000005" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Files · Git · Terminal (xterm) · WebPreview</text>
+    </g>
+    <g id="hostedcli" data-card="true">
+    <rect x="920" y="429" width="420" height="65" rx="12" fill="#ffffff" stroke="#9c8ce0" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="1130" y="456.39000000000004" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">Hosted 前端桥接 (client/hosted/)</text>
+    <text x="1130" y="476.69000000000005" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">FrameAdapter · ViewPoller · ToolCard</text>
+    </g>
+    <rect x="20" y="568" width="1340" height="250" rx="12" fill="#f2faf6" stroke="#99d1bc" stroke-width="1.5"/>
+    <text x="38" y="597" font-size="17" fill="#145e47" font-weight="600" text-anchor="start">③ 宿主服务端内核</text>
+    <text x="1342" y="596" font-size="13.5" fill="#64748b" font-weight="400" text-anchor="end">src/host/server/</text>
     <g id="transport" data-card="true">
-    <rect x="60" y="418" width="1000" height="74" rx="12" fill="#eef4f8" stroke="#a8bdce" stroke-width="1.5"/>
-    <text x="560" y="461" font-size="19" fill="#334155" font-weight="600" text-anchor="middle">通信边界     HTTP 动作请求 / NDJSON 实时事件 · Bearer + Origin 校验</text>
+    <rect x="40" y="616" width="320" height="80" rx="12" fill="#e2f4ec" stroke="#47a382" stroke-width="1.5"/>
+    <text x="200" y="650.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">HTTP &amp; NDJSON 传输 (transport/)</text>
+    <text x="200" y="671.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Loopback · Bearer/Origin · 4MiB 背压</text>
     </g>
-    <rect x="60" y="540" width="1000" height="228" rx="12" fill="#f5f3f9" stroke="#b8b0d1" stroke-width="1.5"/>
-    <text x="84" y="584" font-size="20" fill="#504565" font-weight="600" text-anchor="start">02  本地 Node 宿主</text>
-    <text x="1036" y="584" font-size="15" fill="#776e89" font-weight="400" text-anchor="end">src/host/server</text>
-    <g id="orchestration" data-card="true">
-    <rect x="84" y="610" width="440" height="82" rx="12" fill="#ffffff" stroke="#b8b0d1" stroke-width="1.5"/>
-    <text x="304" y="645" font-size="17" fill="#334155" font-weight="600" text-anchor="middle">应用编排与生命周期</text>
-    <text x="304" y="669" font-size="17" fill="#334155" font-weight="400" text-anchor="middle">会话 / 工作区 / 模型认证 / 附件</text>
+    <g id="workspaces" data-card="true">
+    <rect x="392" y="616" width="268" height="80" rx="12" fill="#ffffff" stroke="#6ab89b" stroke-width="1.5"/>
+    <text x="526" y="650.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">工作区与辅助服务</text>
+    <text x="526" y="671.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">workspaces/ · models/ · updates/</text>
     </g>
-    <g id="plugin-registry" data-card="true">
-    <rect x="548" y="610" width="488" height="82" rx="12" fill="#ebe7f4" stroke="#b8b0d1" stroke-width="1.5"/>
-    <text x="792" y="645" font-size="17" fill="#334155" font-weight="600" text-anchor="middle">插件注册与运行管理</text>
-    <text x="792" y="669" font-size="17" fill="#334155" font-weight="400" text-anchor="middle">Files · Git · Terminal / Hosted 扩展</text>
+    <g id="sessions" data-card="true">
+    <rect x="690" y="616" width="320" height="80" rx="12" fill="#e2f4ec" stroke="#47a382" stroke-width="1.5"/>
+    <text x="850" y="650.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">会话生命周期 (sessions/)</text>
+    <text x="850" y="671.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">前台扩展会话 · 后台 retained SDK</text>
     </g>
-    <text x="84" y="738" font-size="16" fill="#776e89" font-weight="400" text-anchor="start">Pi 薄适配入口 · 前台 / 后台会话 · 插件开关与资源清理</text>
-    <rect x="60" y="816" width="1000" height="156" rx="12" fill="#f1f7f4" stroke="#abc4b7" stroke-width="1.5"/>
-    <text x="84" y="860" font-size="20" fill="#365c4a" font-weight="600" text-anchor="start">03  执行与外部能力</text>
-    <g id="pi-runtime" data-card="true">
-    <rect x="84" y="884" width="292" height="62" rx="12" fill="#ffffff" stroke="#abc4b7" stroke-width="1.5"/>
-    <text x="230" y="921" font-size="18" fill="#334155" font-weight="600" text-anchor="middle">Pi SDK · AgentSession</text>
+    <g id="bootstrap" data-card="true">
+    <rect x="1042" y="616" width="298" height="80" rx="12" fill="#ffffff" stroke="#6ab89b" stroke-width="1.5"/>
+    <text x="1191" y="650.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">应用装配 (bootstrap/)</text>
+    <text x="1191" y="671.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">应用组合启动 · Pi 事件集成</text>
     </g>
-    <g id="model-providers" data-card="true">
-    <rect x="400" y="884" width="288" height="62" rx="12" fill="#ffffff" stroke="#abc4b7" stroke-width="1.5"/>
-    <text x="544" y="921" font-size="18" fill="#334155" font-weight="600" text-anchor="middle">模型服务 · Provider APIs</text>
+    <g id="reg" data-card="true">
+    <rect x="40" y="718" width="620" height="80" rx="12" fill="#e2f4ec" stroke="#3d9676" stroke-width="1.5"/>
+    <text x="350" y="752.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">插件注册表与偏好 (plugins/registry.ts &amp; preferences.ts)</text>
+    <text x="350" y="773.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">/api/plugin-action 统一分发 · pi-web/plugins.json 排他锁写入</text>
     </g>
-    <g id="local-tools" data-card="true">
-    <rect x="712" y="884" width="324" height="62" rx="12" fill="#ffffff" stroke="#abc4b7" stroke-width="1.5"/>
-    <text x="874" y="921" font-size="17" fill="#334155" font-weight="600" text-anchor="middle">文件系统 · Git · PTY / 进程</text>
+    <g id="hostedmgr" data-card="true">
+    <rect x="690" y="718" width="650" height="80" rx="12" fill="#ffffff" stroke="#5aad8f" stroke-width="1.5"/>
+    <text x="1015" y="752.89" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">Hosted Runtime 引擎 (plugins/hosted/ · protocol v2)</text>
+    <text x="1015" y="773.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Supervisor · StateBroker · 策略沙箱 · 更新租约与恢复日志</text>
+    </g>
+    <rect x="20" y="864" width="1340" height="210" rx="12" fill="#fdf8f2" stroke="#e3c19a" stroke-width="1.5"/>
+    <text x="38" y="893" font-size="17" fill="#964912" font-weight="600" text-anchor="start">④ 能力插件与跨端契约</text>
+    <g id="builtinsrv" data-card="true">
+    <rect x="40" y="912" width="460" height="142" rx="12" fill="#fef1e3" stroke="#d4843a" stroke-width="1.5"/>
+    <text x="270" y="957.5899999999999" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">内置插件服务端 (src/plugins/builtin/*/server)</text>
+    <text x="270" y="977.8899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Files: 工作区文件读写与预览</text>
+    <text x="270" y="998.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Git: 仓库状态 · Diff · 未跟踪预览</text>
+    <text x="270" y="1018.4899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Terminal: node-pty 真实终端 &amp; builtinAgentTools</text>
     </g>
     <g id="contracts" data-card="true">
-    <rect x="1092" y="190" width="248" height="302" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="1116" y="232" font-size="20" fill="#475569" font-weight="600" text-anchor="start">跨端契约</text>
-    <text x="1116" y="284" font-size="16" fill="#475569" font-weight="400" text-anchor="start">Typed DTO</text>
-    <text x="1116" y="309" font-size="16" fill="#475569" font-weight="400" text-anchor="start">事件校验</text>
-    <text x="1116" y="334" font-size="16" fill="#475569" font-weight="400" text-anchor="start">插件 / Workbench API</text>
-    <text x="1116" y="384" font-size="16" fill="#475569" font-weight="400" text-anchor="start">浏览器不依赖</text>
-    <text x="1116" y="409" font-size="16" fill="#475569" font-weight="400" text-anchor="start">Node / Pi 运行时对象</text>
-    <text x="1116" y="476" font-size="15" fill="#64748b" font-weight="400" text-anchor="start">src/contracts</text>
+    <rect x="536" y="912" width="378" height="142" rx="12" fill="#f8fafc" stroke="#738396" stroke-width="1.5"/>
+    <text x="725" y="957.5899999999999" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">跨端契约与诊断</text>
+    <text x="725" y="977.8899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">src/contracts/: Wire DTO · Workbench v1</text>
+    <text x="725" y="998.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">Hosted v2 · Bridge Events</text>
+    <text x="725" y="1018.4899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">src/platform/telemetry/: 共享诊断</text>
     </g>
-    <g id="extensions" data-card="true">
-    <rect x="1092" y="540" width="248" height="228" rx="12" fill="#faf7f1" stroke="#c5bba9" stroke-width="1.5"/>
-    <text x="1116" y="582" font-size="20" fill="#756044" font-weight="600" text-anchor="start">可选扩展</text>
-    <text x="1116" y="634" font-size="16" fill="#756044" font-weight="400" text-anchor="start">Hosted 插件运行时</text>
-    <text x="1116" y="659" font-size="16" fill="#756044" font-weight="400" text-anchor="start">独立 Node 子进程</text>
-    <text x="1116" y="709" font-size="16" fill="#756044" font-weight="400" text-anchor="start">Excalidraw 官方插件</text>
-    <text x="1116" y="734" font-size="16" fill="#756044" font-weight="400" text-anchor="start">可选安装，非内置</text>
+    <g id="workers" data-card="true">
+    <rect x="950" y="912" width="390" height="142" rx="12" fill="#fffaf5" stroke="#c97b3a" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="1145" y="957.5899999999999" font-size="14" fill="#1e293b" font-weight="600" text-anchor="middle">独立 Hosted 插件进程 (按需安装)</text>
+    <text x="1145" y="977.8899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">• @chengzhiyi/pi-excalidraw (图表/手绘)</text>
+    <text x="1145" y="998.1899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">• @chengzhiyi/pi-pencil (OpenPencil .fig)</text>
+    <text x="1145" y="1018.4899999999999" font-size="14" fill="#1e293b" font-weight="400" text-anchor="middle">• @chengzhiyi/pi-video (OpenFilm 视频)</text>
     </g>
-    <g id="support" data-card="true">
-    <rect x="1092" y="816" width="248" height="156" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="1116" y="858" font-size="20" fill="#475569" font-weight="600" text-anchor="start">横切支撑</text>
-    <text x="1116" y="910" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Sentry · 诊断</text>
-    <text x="1116" y="935" font-size="14" fill="#475569" font-weight="400" text-anchor="start">CLI / 桌面启动与更新</text>
+    <rect x="20" y="1114" width="1340" height="130" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="38" y="1143" font-size="17" fill="#475569" font-weight="600" text-anchor="start">⑤ 底层运行时与生态</text>
+    <g id="os" data-card="true">
+    <rect x="40" y="1154" width="310" height="74" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="195" y="1186.0725" font-size="13.5" fill="#334155" font-weight="600" text-anchor="middle">本地系统资源</text>
+    <text x="195" y="1205.6475" font-size="13.5" fill="#334155" font-weight="400" text-anchor="middle">工作区代码 · Git · PTY · 原生打开</text>
     </g>
-    <path d="M560 373 V411" fill="none" stroke="#7b8fa1" stroke-width="2" marker-end="url(#arrow)"/>
-    <path d="M560 495 V533" fill="none" stroke="#7b8fa1" stroke-width="2" marker-end="url(#arrow)"/>
-    <path d="M560 771 V809" fill="none" stroke="#7b8fa1" stroke-width="2" marker-end="url(#arrow)"/>
-    <path d="M60 1014 H1340" fill="none" stroke="#e2e8f0"/>
-    <text x="60" y="1058" font-size="16" fill="#64748b" font-weight="400" text-anchor="start">架构边界：本地模块化宿主，不是微服务集群；同层模块并列展示，不表示串行调用。</text>
-    <text x="60" y="1090" font-size="14" fill="#64748b" font-weight="400" text-anchor="start">依据当前源码：src/host · src/plugins/builtin · src/contracts · web · desktop</text>
+    <g id="sdk" data-card="true">
+    <rect x="380" y="1154" width="300" height="74" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="530" y="1186.0725" font-size="13.5" fill="#334155" font-weight="600" text-anchor="middle">Pi Coding Agent SDK</text>
+    <text x="530" y="1205.6475" font-size="13.5" fill="#334155" font-weight="400" text-anchor="middle">@earendil-works/pi-coding-agent · LLM</text>
+    </g>
+    <g id="persist" data-card="true">
+    <rect x="710" y="1154" width="310" height="74" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="865" y="1186.0725" font-size="13.5" fill="#334155" font-weight="600" text-anchor="middle">持久化存储</text>
+    <text x="865" y="1205.6475" font-size="13.5" fill="#334155" font-weight="400" text-anchor="middle">plugins.json · JSONL 会话 · 图稿/设计稿</text>
+    </g>
+    <g id="ext" data-card="true">
+    <rect x="1050" y="1154" width="290" height="74" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <text x="1195" y="1186.0725" font-size="13.5" fill="#334155" font-weight="600" text-anchor="middle">外部生态</text>
+    <text x="1195" y="1205.6475" font-size="13.5" fill="#334155" font-weight="400" text-anchor="middle">npm 按需下载 · 外部 Pi Web 插件</text>
+    </g>
+    <path d="M536 201 H492" fill="none" stroke="#4a7ab5" stroke-width="1.75" marker-end="url(#arrow-blue)"/>
+    <path d="M914 201 H958" fill="none" stroke="#4a7ab5" stroke-width="1.75" marker-end="url(#arrow-blue)"/>
+    <path d="M265 244 V278 H590 V346" fill="none" stroke="#4a7ab5" stroke-width="1.75" marker-end="url(#arrow-blue)"/>
+    <rect x="372" y="266" width="110" height="22" rx="4" fill="#ffffff"/>
+    <text x="427" y="282" font-size="13" fill="#4a7ab5" font-weight="500" text-anchor="middle">加载 Web UI</text>
+    <path d="M1340 201 H1392 V656 H1342" fill="none" stroke="#2b8263" stroke-width="1.75" marker-end="url(#arrow-green)"/>
+    <text x="1400" y="424" font-size="13" fill="#2b8263" font-weight="500" text-anchor="start">委派启动</text>
+    <path d="M396 421 H434" fill="none" stroke="#6e5cc2" stroke-width="1.75" marker-end="url(#arrow-purple)"/>
+    <path d="M920 380 H882" fill="none" stroke="#6e5cc2" stroke-width="1.75" marker-end="url(#arrow-purple)"/>
+    <path d="M920 461 H882" fill="none" stroke="#6e5cc2" stroke-width="1.75" stroke-dasharray="6 5" marker-end="url(#arrow-purple)"/>
+    <path d="M620 494 V539 H290 V614" fill="none" stroke="#0f766e" stroke-width="1.75" marker-end="url(#arrow-teal)"/>
+    <rect x="348" y="520" width="214" height="38" rx="6" fill="#ffffff"/>
+    <text x="455" y="535" font-size="13" fill="#0f766e" font-weight="600" text-anchor="middle">Loopback HTTP + Bearer +</text>
+    <text x="455" y="552" font-size="13" fill="#0f766e" font-weight="600" text-anchor="middle">NDJSON 事件流</text>
+    <path d="M200 696 V716" fill="none" stroke="#2b8263" stroke-width="1.75" marker-end="url(#arrow-green)"/>
+    <path d="M360 656 H390" fill="none" stroke="#2b8263" stroke-width="1.75" marker-end="url(#arrow-green)"/>
+    <path d="M850 696 V716" fill="none" stroke="#2b8263" stroke-width="1.75" marker-end="url(#arrow-green)"/>
+    <path d="M380 798 V910" fill="none" stroke="#b86121" stroke-width="1.75" marker-end="url(#arrow-orange)"/>
+    <rect x="310" y="832" width="140" height="20" rx="4" fill="#ffffff"/>
+    <text x="380" y="847" font-size="13" fill="#b86121" font-weight="500" text-anchor="middle">ServerPlugin 注册</text>
+    <path d="M600 798 V910" fill="none" stroke="#64748b" stroke-width="1.75" stroke-dasharray="6 5" marker-end="url(#arrow-slate)"/>
+    <rect x="556" y="832" width="88" height="20" rx="4" fill="#ffffff"/>
+    <text x="600" y="847" font-size="13" fill="#64748b" font-weight="500" text-anchor="middle">契约校验</text>
+    <path d="M1145 798 V910" fill="none" stroke="#b86121" stroke-width="1.75" marker-end="url(#arrow-orange)"/>
+    <rect x="1095" y="832" width="100" height="20" rx="4" fill="#ffffff"/>
+    <text x="1145" y="847" font-size="13" fill="#b86121" font-weight="500" text-anchor="middle">Worker 隔离</text>
+    <path d="M310 1054 V1152" fill="none" stroke="#64748b" stroke-width="1.75" marker-end="url(#arrow-slate)"/>
+    <path d="M975 1054 V1152" fill="none" stroke="#64748b" stroke-width="1.75" stroke-dasharray="6 5" marker-end="url(#arrow-slate)"/>
+    <path d="M1195 1054 V1152" fill="none" stroke="#64748b" stroke-width="1.75" stroke-dasharray="6 5" marker-end="url(#arrow-slate)"/>
+    <text x="24" y="1276" font-size="13.5" fill="#64748b" font-weight="400" text-anchor="start">本地模块化宿主（非微服务集群） · 同层组件为并列关系，不代表串行调用</text>
   </g>
 </svg>
