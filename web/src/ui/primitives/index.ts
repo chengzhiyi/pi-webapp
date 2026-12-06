@@ -4,6 +4,8 @@ export { StateDot } from "./StateDot.tsx";
 export {
   IconNewChatOutline16,
   IconPanelLeftOutline16,
+  IconPanelLeftOpenOutline16,
+  IconPanelLeftCloseOutline16,
   IconChevronDownOutline14,
   IconFolderClose16,
   IconFolderOpen16,
