@@ -6,7 +6,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "../../../plugins/builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/preferences.ts";
-import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView } from "../../../contracts/bridge-contract.ts";
+import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "../../../contracts/bridge-contract.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "../../../contracts/bridge-contract.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
 import { directoryPickerKind, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
@@ -53,6 +53,10 @@ export interface BridgeHost {
   addCustomProvider?(sessionId: string, input: CustomProviderInput): Promise<void>;
   commands?(): Array<{ name: string; description?: string }>;
   compact?(sessionId: string): void | Promise<void>;
+  sessionTree?(sessionId: string): SessionTreeView | Promise<SessionTreeView>;
+  navigateTree?(sessionId: string, request: SessionTreeNavigateRequest): Promise<SessionTreeNavigateResult>;
+  abortTreeSummary?(sessionId: string): void | Promise<void>;
+  setEntryLabel?(sessionId: string, entryId: string, label: string | undefined): SessionTreeView | Promise<SessionTreeView>;
   setModel(sessionId: string, provider: string, id: string): Promise<void>;
   setThinkingLevel(sessionId: string, level: string): Promise<void>;
   config(): ConfigView | Promise<ConfigView>;
@@ -355,6 +359,19 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
         return;
       }
+      if (req.method === "GET" && path === "/api/session/tree") {
+        const sessionId = new URL(req.url ?? path, origin).searchParams.get("sessionId") ?? "";
+        try {
+          const current = host.snapshot();
+          if (sessionId && sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+          if (!host.sessionTree) { json(res, 501, { error: "当前服务不支持会话树" }); return; }
+          json(res, 200, await host.sessionTree(sessionId || current.sessionId));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "无法读取会话树";
+          fail(error, message === "会话已切换" ? 409 : 400, message);
+        }
+        return;
+      }
       if (req.method === "GET" && path === "/api/plugin-management") {
         try { json(res, 200, pluginRegistry.inventory(await externalCatalog())); }
         catch (cause) { fail(cause, 503, "插件目录不可用"); }
@@ -414,7 +431,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         streams.add(res, { type: "snapshot", session: initial });
         return;
       }
-      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
+      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
         if (!originMatches) {
           json(res, 403, { error: "来源不匹配" });
           return;
@@ -638,6 +655,42 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             }
             await host.selectSession(body.workspaceId, body.id, body.path);
             json(res, 202, { accepted: true }); return;
+          }
+          if (path === "/api/session/tree/navigate") {
+            const input = body as Record<string, unknown>;
+            if (typeof input.targetId !== "string" || !input.targetId.trim() || input.targetId.length > 256
+              || (input.summarize !== undefined && typeof input.summarize !== "boolean")
+              || (input.customInstructions !== undefined && (typeof input.customInstructions !== "string" || input.customInstructions.length > 8192))
+              || (input.replaceInstructions !== undefined && typeof input.replaceInstructions !== "boolean")
+              || (input.label !== undefined && (typeof input.label !== "string" || input.label.length > 200))) {
+              json(res, 400, { error: "分支导航参数无效" }); return;
+            }
+            if (!host.navigateTree) { json(res, 501, { error: "当前服务不支持分支导航" }); return; }
+            const state = host.snapshot();
+            if (body.sessionId !== state.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            const result = await pluginRegistry.coordinateStart(state.cwd, async () => host.navigateTree!(body.sessionId as string, {
+              targetId: input.targetId as string,
+              ...(input.summarize !== undefined ? { summarize: input.summarize as boolean } : {}),
+              ...(input.customInstructions !== undefined ? { customInstructions: input.customInstructions as string } : {}),
+              ...(input.replaceInstructions !== undefined ? { replaceInstructions: input.replaceInstructions as boolean } : {}),
+              ...(input.label !== undefined ? { label: input.label as string } : {}),
+            }));
+            json(res, 200, result); return;
+          }
+          if (path === "/api/session/tree/abort-summary") {
+            if (!host.abortTreeSummary) { json(res, 501, { error: "当前服务不支持取消分支摘要" }); return; }
+            await host.abortTreeSummary(body.sessionId as string);
+            json(res, 202, { accepted: true }); return;
+          }
+          if (path === "/api/session/tree/label") {
+            const input = body as Record<string, unknown>;
+            if (typeof input.entryId !== "string" || !input.entryId.trim() || input.entryId.length > 256
+              || (input.label !== undefined && input.label !== null && (typeof input.label !== "string" || input.label.length > 200))) {
+              json(res, 400, { error: "标签参数无效" }); return;
+            }
+            if (!host.setEntryLabel) { json(res, 501, { error: "当前服务不支持编辑节点标签" }); return; }
+            const labelText = typeof input.label === "string" && input.label.trim() ? input.label.trim() : undefined;
+            json(res, 200, await host.setEntryLabel(body.sessionId as string, input.entryId, labelText)); return;
           }
           if (path === "/api/session/rename" || path === "/api/session/delete") {
             if (!("workspaceId" in body) || typeof body.workspaceId !== "string" || !("id" in body) || typeof body.id !== "string" || !("path" in body) || typeof body.path !== "string" || body.path.length > 4096) {

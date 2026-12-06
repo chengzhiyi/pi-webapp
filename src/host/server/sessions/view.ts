@@ -75,6 +75,15 @@ function projectSubagentNotice(entry: Extract<SessionEntry, { type: "custom_mess
 }
 
 export function projectEntry(entry: SessionEntry): ViewMessage | null {
+  if (entry.type === "branch_summary") {
+    return {
+      id: entry.id,
+      role: "notice",
+      timestamp: entry.timestamp,
+      blocks: contentBlocks(entry.summary),
+      branchSummary: { fromId: entry.fromId },
+    };
+  }
   if (entry.type === "custom_message") {
     if (!entry.display) return null;
     if (entry.customType === "subagent-notification") return projectSubagentNotice(entry);

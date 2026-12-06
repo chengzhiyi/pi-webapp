@@ -47,6 +47,20 @@ function makeRecords(messages: ViewMessage[]): TrajectoryRecord[] {
     const called = new Set(turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)));
     for (const message of turn.messages) {
       if (message.role === "tool" && message.toolCallId && called.has(message.toolCallId)) continue;
+      if (message.role === "notice" && message.branchSummary) {
+        const text = message.blocks.map((block) => block.text).join("\n\n");
+        records.push({
+          id: `${message.id}-branch-summary`,
+          kind: "message",
+          label: t("分支摘要", "Branch summary"),
+          preview: compact(text) || t("分支摘要", "Branch summary"),
+          text,
+          timestamp: message.timestamp,
+          turn: turn.index,
+          index: ++index,
+        });
+        continue;
+      }
       if (message.role === "notice" && message.subagentNotice) {
         records.push({
           id: `${message.id}-notice`,

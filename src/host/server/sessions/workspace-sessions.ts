@@ -4,6 +4,7 @@ import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHAN
 import { BUILTIN_IDS } from "../../../contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionPaused, PAUSED_ENTRY, type SessionView, type ViewMessage } from "./view.ts";
+import { projectSessionTree } from "./tree.ts";
 import { WebPluginCatalog } from "../plugins/web-plugins.ts";
 import { sessionsForWorkspace } from "./sessions-for-workspace.ts";
 import { identifySubagentSessions } from "./subagent-sessions.ts";
@@ -12,7 +13,7 @@ import { requireWorkspaceDirectory } from "../workspaces/workspaces.ts";
 import { LifecycleQueue, closeAgentSession } from "./lifecycle.ts";
 import { resumeMessage } from "./execution-control.ts";
 import { assertPromptDelivery } from "./prompt-delivery.ts";
-import type { PromptDelivery, QueuedPromptAction } from "../../../contracts/bridge-contract.ts";
+import type { PromptDelivery, QueuedPromptAction, SessionTreeNavigateRequest, SessionTreeNavigateResult, SessionTreeView } from "../../../contracts/bridge-contract.ts";
 import { EditablePromptQueue, PromptQueueError } from "./editable-prompt-queue.ts";
 import { sessionRuntimePaths } from "../plugins/plugin-runtime-paths.ts";
 import type { BridgeEvent } from "../transport/bridge.ts";
@@ -351,6 +352,60 @@ export class WorkspaceSessions {
   snapshot(): SessionView {
     if (!this.active) throw new Error("没有活动工作区会话");
     return this.snapshotOf(this.active);
+  }
+  sessionTree(): SessionTreeView {
+    const runtime = this.active;
+    if (this.disposed || !runtime || runtime.closing) throw new Error("没有活动工作区会话");
+    const manager = runtime.session.sessionManager;
+    return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
+      canNavigate: true,
+      canAbortSummary: true,
+    });
+  }
+  async navigateTree(request: SessionTreeNavigateRequest): Promise<SessionTreeNavigateResult> {
+    const runtime = this.active;
+    if (this.disposed || !runtime || runtime.closing) throw new Error("Pi 会话不可用");
+    if (runtime.prompts.sending || runtime.prompts.length > 0) throw new Error("当前有待发送队列，请先处理队列后再切换分支");
+    const session = runtime.session;
+    const manager = session.sessionManager;
+    if (!manager.getEntry(request.targetId)) throw new Error("目标节点不存在");
+    if (request.targetId === manager.getLeafId()) return { cancelled: false };
+    if (!session.isIdle) {
+      runtime.tools.cancel();
+      await session.abort();
+      runtime.streaming = null;
+      this.publishFor(runtime, { type: "stream", message: null });
+    }
+    if (session.isCompacting) throw new Error("请等待当前压缩或分支导航完成后再操作");
+    const result = await session.navigateTree(request.targetId, {
+      summarize: request.summarize,
+      customInstructions: request.customInstructions,
+      replaceInstructions: request.replaceInstructions,
+      label: request.label,
+    });
+    if (this.active === runtime && !runtime.closing) {
+      this.publishFor(runtime, { type: "snapshot", session: this.snapshotOf(runtime) });
+      this.onSessionsChanged();
+    }
+    return {
+      cancelled: result.cancelled,
+      ...(result.aborted ? { aborted: true } : {}),
+      ...(result.editorText !== undefined ? { editorText: result.editorText } : {}),
+      ...(result.summaryEntry ? { summaryEntryId: result.summaryEntry.id } : {}),
+    };
+  }
+  abortBranchSummary(): void {
+    const runtime = this.active;
+    if (this.disposed || !runtime || runtime.closing) return;
+    runtime.session.abortBranchSummary();
+  }
+  setEntryLabel(entryId: string, label: string | undefined): SessionTreeView {
+    const runtime = this.active;
+    if (this.disposed || !runtime || runtime.closing) throw new Error("Pi 会话不可用");
+    const manager = runtime.session.sessionManager;
+    if (!manager.getEntry(entryId)) throw new Error("目标节点不存在");
+    manager.appendLabelChange(entryId, label);
+    return this.sessionTree();
   }
   async invokePluginAction(request: ActionRequest): Promise<unknown> {
     const runtime = this.active;
