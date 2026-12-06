@@ -11,7 +11,7 @@ import { PluginManagementPage } from "./PluginManagementPage.tsx";
 import { PiUpdateShortcut } from "./PiUpdateShortcut.tsx";
 import { PiHelpMenu } from "./PiHelpMenu.tsx";
 import { AppUpdateProvider } from "../../../web/src/ui/settings/AppUpdateProvider.tsx";
-import { IconPluginPinwheelOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
+import { IconExtensionOutlineMedium } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
 import { getSubagentHistory, usePiBridge, type ViewMessage } from "./pi-bridge.ts";
 import type { WorkspaceSessionView } from "../../contracts/bridge-contract.ts";
 import { subagentTitle } from "./subagent-session-labels.ts";
@@ -44,6 +44,7 @@ export function PiApp() {
     "toggle.collapse": t("收起侧栏", "Collapse sidebar"),
     "sidebar.label": t("对话管理", "Conversation navigation"),
     "sidebar.close": t("关闭侧栏", "Close sidebar"),
+    "sidebar.drag.collapse": t("继续拖动以收起侧栏", "Keep dragging to collapse sidebar"),
     "panels.label": t("面板", "Panels"),
     "rightbar.drag.focus": t("继续拖动以专注工作区", "Keep dragging to focus workspace"),
     "rightbar.drag.collapse": t("继续拖动以收起工作区面板", "Keep dragging to collapse workspace panel"),
@@ -157,6 +158,14 @@ export function PiApp() {
       lastSidebarWidth.current = Math.min(420, Math.max(264, Math.round(width)));
       setLayout((previous) => ({ ...previous, sidebar: lastSidebarWidth.current }));
     },
+    collapseSidebar() {
+      setLayout((previous) => previous.sidebar === 0 ? previous : { ...previous, sidebar: 0 });
+    },
+    toggleSidebar() {
+      setLayout((previous) => previous.viewportWidth < SIDEBAR_AUTO_COLLAPSE || (previous.rightbarShown && previous.rightbarFullscreen)
+        ? { ...previous, sidebarDrawerOpen: !previous.sidebarDrawerOpen }
+        : { ...previous, sidebar: previous.sidebar === 0 ? lastSidebarWidth.current : 0 });
+    },
     setRightbar(width: number) { setLayout((previous) => ({ ...previous, rightbar: clampWidth(width, RIGHTBAR_MIN, previous.viewportWidth * RIGHTBAR_MAX_RATIO) })); },
     focusRightbar() { setLayout(previous => ({ ...previous, rightbarFocus: true })); },
     collapseRightbar() { setLayout(previous => ({ ...previous, rightbarFocus: false })); panel.controller.setExpanded(false); },
@@ -256,9 +265,6 @@ export function PiApp() {
   };
   hostedCallbacks.current = { openPanel, sendMessage: pluginProps.sendMessage, abort: bridge.stop };
   const renderPluginSlot = (slot: WebSlotName, turn?: TurnReference) => <PluginSlot plugins={plugins} slot={slot} props={{ ...pluginProps, turn }} />;
-  const toggleSidebar = () => setLayout((previous) => previous.viewportWidth < SIDEBAR_AUTO_COLLAPSE || (previous.rightbarShown && previous.rightbarFullscreen)
-    ? { ...previous, sidebarDrawerOpen: !previous.sidebarDrawerOpen }
-    : { ...previous, sidebar: previous.sidebar === 0 ? lastSidebarWidth.current : 0 });
   const useStore = <T,>(select: (state: { layoutInfo: LayoutInfo }) => T): T => select({ layoutInfo: layout });
   const usePanelInfo = <T,>(select: (state: PanelInfo) => T): T => select({ activePanelId: pluginsOpen ? "plugins" : null });
   const usePanels = <T,>(select: (value: readonly SidebarPanelMetadata[]) => T): T => select([{ id: "plugins", label: t("插件", "Plugins") }]);
@@ -266,7 +272,7 @@ export function PiApp() {
     if (key === "sidebar.brand.mark") return <PiLogo size={24} />;
     if (key === "sidebar.brand.name") return <span>pi-webapp</span>;
     if (key === "sidebar.footer.action") return <PiUpdateShortcut wide={owner.wide} hideError={settingsOpen} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} />;
-    if (key === "sidebar.panellist") return <IconPluginPinwheelOutlineRegular size={owner.size} />;
+    if (key === "sidebar.panellist") return <IconExtensionOutlineMedium size={owner.size} />;
     if (key === "sidebar.settings") return <div className={`pi-settings-trigger-row pi-settings-trigger-split ${owner.wide ? "" : "pi-settings-trigger-rail"}`}>{!owner.wide && <PiHelpMenu wide={false} />}<button className="pi-settings-sidebar" data-wide={owner.wide} type="button" aria-label={t("Pi 设置", "Pi Settings")} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>{owner.wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}{owner.wide && <span>{t("Pi 设置", "Pi Settings")}</span>}</button>{owner.wide && <PiHelpMenu wide />}</div>;
     if (key === "sidebar.workspaces") return <PiWorkspaceBrowser
       wide={owner.wide}
@@ -295,7 +301,7 @@ export function PiApp() {
       width={owner.width}
       startSession={() => { void navigate(bridge.newSession).catch(() => {}); }}
       sessionBusy={navigationBusy || bridge.connection !== "connected" || bridge.session === null}
-      toggleSidebar={toggleSidebar}
+      toggleSidebar={actions.toggleSidebar}
       selectPanel={() => { setPluginsOpen(true); closeSidebar(); }}
       usePanels={usePanels}
       usePanelInfo={usePanelInfo}

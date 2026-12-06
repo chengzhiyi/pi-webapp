@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, runtimeEnvironment, sameDocument } from "../backend.mjs";
+import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, runtimeEnvironment, sameDocument } from "../backend.mjs";
 import { setDesktopLocale } from "../locale.mjs";
 
 const token = "a".repeat(32);
@@ -47,6 +47,14 @@ test("navigation stays in the UI document and external links are protocol-allowl
   assert.equal(externalAddress("https://example.com/login?code=example"), "https://example.com/login?code=example");
   for (const value of ["file:///tmp/app", "javascript:alert(1)", "shell:open", "vscode://x", "https://user:secret@example.com/", "garbage"]) {
     assert.equal(externalAddress(value), null);
+  }
+  assert.equal(allowMainWindowRedirect(address, address, true), true);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo", address, true), false);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo", address, undefined), false);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo?piAppearanceParent=http%3A%2F%2F127.0.0.1%3A12345", address, false), true);
+  for (const value of ["https://127.0.0.1:24568/projects/demo", "http://127.0.0.1/no-port", "http://localhost:24568/projects/demo",
+    "http://user@127.0.0.1:24568/projects/demo", "https://evil.test/", "file:///tmp/x", "garbage"]) {
+    assert.equal(allowMainWindowRedirect(value, address, false), false);
   }
 });
 

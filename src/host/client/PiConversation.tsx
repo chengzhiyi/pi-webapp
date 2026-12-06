@@ -78,6 +78,7 @@ interface Props {
   floating?: FloatingTarget | null;
   composerFill?: ComposerFillRequest;
   composerInteraction?: ReactNode;
+  leadingControl?: ReactNode;
   rightbarControl?: ReactNode;
   projectPicker: ProjectPickerOptions;
   renderPluginSlot: (slot: WebSlotName, turn?: TurnReference) => ReactNode;
@@ -902,7 +903,7 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
   return { working, label, elapsedSeconds, tail, queued, latestReply };
 }
 
-export function PiConversation({ floating = null, composerFill, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction }: Props) {
+export function PiConversation({ floating = null, composerFill, leadingControl, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction }: Props) {
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
@@ -1118,16 +1119,24 @@ export function PiConversation({ floating = null, composerFill, rightbarControl,
 
   return (
     <div ref={root} className={conversationCss.root} data-phase={empty ? "hero" : "active"} style={{ "--piw-conversation-column-width": `${columnWidth}px` } as React.CSSProperties}>
-      {empty && <div className={conversationCss.heroTools}>{rightbarControl}</div>}
-      {session && !empty && <header className={conversationCss.header}>
+      <header className={conversationCss.header}>
         <div className={conversationCss.titleRow}>
           <div className={conversationCss.titleCluster}>
-            <div className={conversationCss.crumbs}>
-              <span className={`${conversationCss.crumb} ${conversationCss.crumbCurrent}`}>{session.name || t("新会话", "New chat")}</span>
-            </div>
+            {leadingControl}
+            {session && !empty && (
+              <>
+                <div className={conversationCss.crumbs}>
+                  <span className={`${conversationCss.crumb} ${conversationCss.crumbCurrent}`}>{session.name || t("新会话", "New chat")}</span>
+                </div>
+                <div className={conversationCss.tabs} role="tablist" aria-label={t("会话视图", "Session views")}>
+                  <button className={`${conversationCss.tab} ${activeTab === "chat" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "chat"} type="button" onClick={() => setActiveTab("chat")}>{t("对话", "Chat")}</button>
+                  <button className={`${conversationCss.tab} ${activeTab === "trajectory" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "trajectory"} type="button" onClick={() => setActiveTab("trajectory")}>{t("轨迹", "Trajectory")}</button>
+                </div>
+              </>
+            )}
           </div>
           <div className={conversationCss.headerActions}>
-            {onGetTree && (
+            {session && !empty && onGetTree && (
               <button
                 type="button"
                 className="pi-tree-trigger"
@@ -1145,15 +1154,15 @@ export function PiConversation({ floating = null, composerFill, rightbarControl,
               </button>
             )}
             {rightbarControl}
-            <StateDot state={connection === "connected" ? session.idle ? "done" : "ongoing" : "error"} />
-            <span className="pi-header-state">{connection === "connected" ? session.idle ? t("已连接", "Connected") : t("运行中", "Running") : t("已断开", "Disconnected")}</span>
+            {session && !empty && (
+              <>
+                <StateDot state={connection === "connected" ? session.idle ? "done" : "ongoing" : "error"} />
+                <span className="pi-header-state">{connection === "connected" ? session.idle ? t("已连接", "Connected") : t("运行中", "Running") : t("已断开", "Disconnected")}</span>
+              </>
+            )}
           </div>
         </div>
-        <div className={conversationCss.tabs} role="tablist" aria-label={t("会话视图", "Session views")}>
-          <button className={`${conversationCss.tab} ${activeTab === "chat" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "chat"} type="button" onClick={() => setActiveTab("chat")}>{t("对话", "Chat")}</button>
-          <button className={`${conversationCss.tab} ${activeTab === "trajectory" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "trajectory"} type="button" onClick={() => setActiveTab("trajectory")}>{t("轨迹", "Trajectory")}</button>
-        </div>
-      </header>}
+      </header>
       <div className={conversationCss.body}>
         <div ref={scroll} className={conversationCss.scrollBody} data-conversation-scroll="" onScroll={onScroll} onWheel={onWheel}>
           {!empty && <div ref={content} className={conversationCss.viewArea}>{activeTab === "chat" ? <div className={chatCss.root}><div className={chatCss.scroll}><div className={chatCss.column}>

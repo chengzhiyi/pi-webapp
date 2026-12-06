@@ -1,3 +1,6 @@
+import type { ComponentType } from "react";
+import type { HostedPluginCard } from "../../../contracts/hosted-plugins.ts";
+
 /** A light drafting grid sits directly on the card, rather than inside a thumbnail frame. */
 function DraftGrid() {
   return <path d="M9 12h156M9 20h156M9 28h156M9 36h156M9 44h156M9 52h156M9 60h156M9 68h156M9 76h156"
@@ -34,3 +37,27 @@ export function DesignArtwork() {
     <path d="M85 39h33m-33 7h40m-40 6h34m-34 6h20" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeOpacity=".45" />
   </svg>;
 }
+
+export function VideoArtwork() {
+  return <svg viewBox="0 0 174 88" width="174" height="88" aria-hidden="true" fill="none">
+    <DraftGrid />
+    <path d="M36 17h112a6 6 0 0 1 6 6v47a6 6 0 0 1-6 6H36Z" fill="currentColor" fillOpacity=".1" />
+    <rect x="20" y="11" width="122" height="58" rx="6" fill="var(--guide-paper)" />
+    <rect x="20.5" y="11.5" width="121" height="57" rx="5.5" stroke="currentColor" strokeOpacity=".36" />
+    <rect x="28" y="18" width="54" height="24" rx="3" fill="currentColor" fillOpacity=".12" stroke="currentColor" strokeOpacity=".45" />
+    <path d="M52 26l8 4-8 4Z" fill="currentColor" fillOpacity=".62" />
+    <path d="M90 23h36m-36 7h28m-28 7h20" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeOpacity=".45" />
+    <path d="M21 47h120" stroke="currentColor" strokeOpacity=".23" />
+    <rect x="28" y="52" width="38" height="6" rx="2" fill="currentColor" fillOpacity=".2" />
+    <rect x="70" y="52" width="52" height="6" rx="2" fill="currentColor" fillOpacity=".12" stroke="currentColor" strokeOpacity=".4" />
+    <rect x="44" y="61" width="60" height="4" rx="1.5" fill="currentColor" fillOpacity=".15" />
+    <path d="M62 47v21" stroke="currentColor" strokeWidth="1.3" strokeOpacity=".65" />
+    <circle cx="62" cy="47" r="2.2" fill="var(--guide-paper)" stroke="currentColor" strokeOpacity=".74" />
+  </svg>;
+}
+
+export const LAUNCHER_ARTWORK = {
+  drawing: DrawingArtwork,
+  design: DesignArtwork,
+  video: VideoArtwork,
+} satisfies Record<NonNullable<HostedPluginCard["icon"]>, ComponentType>;

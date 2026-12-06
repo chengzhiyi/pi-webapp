@@ -34,6 +34,17 @@ export function sameDocument(value, backendUrl) {
   } catch { return false; }
 }
 
+/** Main-frame redirects stay on the authenticated UI document; subframe redirects
+ * (e.g. hosted OpenFilm Studio's keyed `/open` cookie redirect) may stay on loopback
+ * HTTP, where the hosted frame CSP (`frame-src`) already pins the exact service origin. */
+export function allowMainWindowRedirect(value, backendUrl, isMainFrame = true) {
+  if (isMainFrame !== false) return sameDocument(value, backendUrl);
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) && !url.username && !url.password;
+  } catch { return false; }
+}
+
 export function alive(pid) {
   if (!Number.isInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return true; }

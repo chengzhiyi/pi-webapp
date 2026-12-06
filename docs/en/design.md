@@ -8,7 +8,7 @@ OpenPencil is an official plugin built on the open-source [OpenPencil](https://g
 OpenPencil needs pi-webapp 0.1.55 or later. Opening files from your computer needs a newer version still: see [Desktop build 18](./changelog#build-18) in the changelog.
 :::
 
-![OpenPencil beside a conversation: Pi has added a sign-in screen and a dashboard to the canvas, and a toast offers Undo](/images/openpencil.webp)
+![Fullscreen OpenPencil canvas showing three FinTech screens with the Undo toast and bottom-right Floating Chat window](/images/openpencil.webp)
 
 ## 1. Install and enable the plugin
 
@@ -107,4 +107,4 @@ Saving checks the file's content first. If the `.fig` file changed on disk since
 - If an editor is open and unsaved when you stop the service, `pi-webapp stop` can refuse. See [Troubleshooting](./troubleshooting#stop-is-refused-because-a-plugin-view-has-not-saved).
 - Designs made with the earlier preview of this plugin, called **Pencil**, may still hold proposals from before Pi's changes applied directly. They are listed as **Older proposal**, with **Accept** and **Reject**.
 
-Next: [Models and providers](./models).
+Next: [Video with OpenFilm](./video).

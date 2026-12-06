@@ -4,19 +4,19 @@ This page shows how to use the three built-in tools next to a conversation: prev
 
 ## Open the tool panel
 
-Click the panel icon in the upper right of a conversation to open the right sidebar. Its start page offers three tools:
+Click the panel icon in the upper right of a conversation to open the right sidebar. Its **Start** page groups compact cards by tool type (**Workspace** and **Drawing & design**):
 
 ![The tool panel start page with Workspace files, Open terminal and Git changes](/images/tool-panel-start.png)
 
-Each tool opens in a tab. Use the **+** at the end of the tab bar to open more, **Split** to place two tools side by side, and **Fullscreen** to give the panel the whole window. Every chat keeps its own tabs while the page stays open; reloading the page resets them.
+Each tool opens in a tab. Use the **+** at the end of the tab bar to open more, **Split** to place two tools side by side, and **Fullscreen** to give the panel the whole window (with a floating message box you can drag or toggle with ⌘/Ctrl+J, and a sidebar toggle to jump between conversations without leaving fullscreen). Every chat keeps its own tabs while the page stays open; reloading the page resets them.
 
-If you install the [Excalidraw](./diagrams) or [OpenPencil](./design) plugin, its entry appears on the same start page.
+In the [desktop app](./desktop#web-preview), **Web Preview** also appears under **Workspace**. If you install the [Excalidraw](./diagrams), [OpenPencil](./design), or [Video](./video) plugin, its entry appears under **Drawing & design**.
 
 ## Files {#files}
 
 Choose **Workspace files** to browse the workspace. The folder tree sits on the right; click a file and its preview opens on the left of the same tab. The path above the preview is clickable: choose any folder in it to list that folder's contents and jump to another file. Use the panel button at the end of the toolbar to hide or show the tree. In a narrow panel the tree and the preview take turns. File links the agent writes in chat (paths inside the workspace) open the preview in its own tab, with the same clickable path.
 
-![A file open in a read-only preview tab](/images/files-preview.png)
+![The Files browser in fullscreen showing shipping.ts in the TypeScript editor, folder tree, and floating chat window](/images/files-preview.png)
 
 | File type | Preview |
 | --- | --- |
@@ -32,13 +32,15 @@ Limits: up to 1,000 entries per folder, 5 MB or 200,000 lines of text, and 8 MB 
 
 **Git status.** In a Git repository, changed files and the folders that contain them are coloured and marked with a dot: amber for modified, green for new or untracked, red for conflicts. Ignored files and folders are greyed out.
 
+**Open in system app.** On macOS and Windows, when running the desktop app or a browser opened by the local Pi launcher, use the **Open** menu in the toolbar to open the current file in a compatible system app or reveal it in Finder or File Explorer.
+
 **Editing.** Code and text files open straight in an editor with syntax highlighting, line numbers, undo, and find (⌘/Ctrl+F; Enter and Shift+Enter step through matches, Esc closes). Markdown opens rendered; choose **Edit** to change the source and **Preview** to see your unsaved edits rendered. Choose **Save** or press ⌘/Ctrl+S. Tab indents; press Esc and then Tab to move focus out of the editor. Saving only overwrites an existing file and keeps its line endings. If the file changed on disk while you were editing (for example because the agent edited it), the save stops and you choose whether to discard your edits and reload, or overwrite. You're asked before leaving a file with unsaved changes. Images and binary files stay read-only.
 
 ## Terminal {#terminal}
 
 Choose **Open terminal** for an interactive shell that starts in the workspace folder.
 
-![A terminal tab after running npm test](/images/terminal.png)
+![A fullscreen terminal tab running npm test in pi-checkout alongside the floating chat window](/images/terminal.png)
 
 - The shell is your login shell (`$SHELL`, falling back to `/bin/sh`), started interactively. On Windows it is `%COMSPEC%`, usually `cmd.exe`. If that program is missing or not executable, the terminal reports an error and you fix `SHELL` (or `COMSPEC`) and restart the service.
 - Typing, **Ctrl+C**, resizing and full-screen programs work as in a normal terminal. Each terminal keeps 2,000 lines of scrollback.
@@ -55,7 +57,7 @@ Commands run with your user's permissions. The workspace is only the starting fo
 
 Choose **Git changes**. Git must be installed on the machine running the service.
 
-![The Git tool showing a one-line diff](/images/git-diff.png)
+![The Git tool in fullscreen showing the diff for shipping.ts alongside the floating composer bar](/images/git-diff.png)
 
 **Changes** lists unstaged, staged and untracked files (up to 1,000). Click a file to see its diff beside the list, and step through change blocks with the arrows. Diffs over 512 KB or 10,000 lines, binary files, submodules and conflicted files may show only a notice.
 

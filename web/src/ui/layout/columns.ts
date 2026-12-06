@@ -30,6 +30,10 @@ export const RIGHTBAR_DEFAULT_RATIO = 0.45
 export const RIGHTBAR_SNAP_DISTANCE = 72
 /** Rubber-band travel at a resize boundary, before the action fires. */
 export const RIGHTBAR_ELASTIC_MAX = 24
+/** Extra pointer travel past SIDEBAR_MIN before dragging left collapses the sidebar. */
+export const SIDEBAR_SNAP_DISTANCE = 72
+/** Rubber-band travel past SIDEBAR_MIN before the collapse action fires. */
+export const SIDEBAR_ELASTIC_MAX = 24
 
 /** Determine a release action from the *unclamped* width requested by the pointer. */
 export function rightbarDragAction(requested: number, max: number): 'focus' | 'collapse' | null {
@@ -42,6 +46,18 @@ export function rightbarDragAction(requested: number, max: number): 'focus' | 'c
 export function rightbarElasticWidth(requested: number, max: number): number | null {
   if (requested > max) return max + Math.min(RIGHTBAR_ELASTIC_MAX, (requested - max) / 3)
   if (requested < RIGHTBAR_MIN) return RIGHTBAR_MIN - Math.min(RIGHTBAR_ELASTIC_MAX, (RIGHTBAR_MIN - requested) / 3)
+  return null
+}
+
+/** Determine whether an *unclamped* sidebar width requested by the pointer should collapse it. */
+export function sidebarDragAction(requested: number): 'collapse' | null {
+  if (requested <= SIDEBAR_MIN - SIDEBAR_SNAP_DISTANCE) return 'collapse'
+  return null
+}
+
+/** Ease the visible sidebar divider inward past SIDEBAR_MIN while the pointer keeps moving left. */
+export function sidebarElasticWidth(requested: number): number | null {
+  if (requested < SIDEBAR_MIN) return SIDEBAR_MIN - Math.min(SIDEBAR_ELASTIC_MAX, (SIDEBAR_MIN - requested) / 3)
   return null
 }
 

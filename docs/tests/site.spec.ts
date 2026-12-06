@@ -128,13 +128,19 @@ test('home page: install command, screenshot tabs and the Chinese home', async (
   await expect(image).toHaveAttribute('src', /\/images\/terminal\.png$/);
   await expect(page.locator('.home-way')).toHaveCount(3);
   // The animated stage: one button per plugin, and picking one switches the scene.
-  await expect(page.locator('.film-dock button')).toHaveCount(4);
+  await expect(page.locator('.film-dock button')).toHaveCount(5);
+  await page.locator('.film-dock').getByRole('button', { name: 'Video' }).click();
+  await expect(page.locator('.film')).toHaveClass(/sc-video/);
   await page.locator('.film-dock').getByRole('button', { name: 'Terminal' }).click();
   await expect(page.locator('.film')).toHaveClass(/sc-terminal/);
   await expect(page.locator('.film-composer')).toBeVisible();
-  // The OpenPencil tab uses its own capture.
+  await page.getByRole('tab', { name: /Session tree/ }).click();
+  await expect(image).toHaveAttribute('src', /\/images\/session-tree\.png$/);
+  // The OpenPencil and Video tabs use real plugin captures.
   await page.getByRole('tab', { name: 'Design' }).click();
   await expect(image).toHaveAttribute('src', /\/images\/openpencil\.webp$/);
+  await page.getByRole('tab', { name: /Video/ }).click();
+  await expect(image).toHaveAttribute('src', /\/images\/video-studio\.png$/);
   await expect(page.locator('.home-cta-cmd')).toContainText('npx pi-webapp');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
@@ -142,4 +148,6 @@ test('home page: install command, screenshot tabs and the Chinese home', async (
   await expect(page.locator('.home-install-box button')).toContainText('复制');
   await page.getByRole('tab', { name: '终端' }).click();
   await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/terminal\.png$/);
+  await page.getByRole('tab', { name: /视频/ }).click();
+  await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/video-studio\.png$/);
 });

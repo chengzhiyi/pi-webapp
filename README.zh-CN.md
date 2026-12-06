@@ -40,7 +40,7 @@ npx pi-webapp
 
 **说出想法 → 动手调整 → 保存成果。** 直接让 Pi 绘制架构图、流程图或概念草图，图稿会出现在对话中；点击 **Edit（编辑）** 即可进入原生 Excalidraw 画布，而不是只能查看一张静态图片。
 
-[![Excalidraw 真实工具卡片：三步手绘流程图，右上角 Edit 按钮可打开原生画布](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
+[![全屏打开的 Excalidraw 原生画布，展示三区域系统架构图与右下角悬浮对话窗口](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
 
 *截图来自真实插件界面，使用预设英文示例，并非实时模型生成记录。点击图片可查看原图。*
 
@@ -54,7 +54,7 @@ npx pi-webapp
 
 **提出需求 → 即时看到 → 撤销或继续调整。** 让 Pi 设计一个登录页、一个仪表盘或一个组件，它的修改会在 [OpenPencil](https://github.com/open-pencil/open-pencil) 画布上即时出现：被修改的画框会被选中，最近一次修改可以直接 **撤销**。
 
-[![OpenPencil 插件与对话并排：Pi 在画布上加了登录页和仪表盘，提示条提供撤销按钮](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![全屏打开的 OpenPencil 画布，展示三屏金融应用界面、撤销提示与右下角悬浮对话窗口](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
 *截图来自真实插件界面，Agent 回合为脚本预设，并非实时模型生成记录。点击图片可查看原图。*
 
@@ -65,18 +65,32 @@ npx pi-webapp
 
 **可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-pencil`（**OpenPencil**）。插件不随宿主内置，也不会自动安装，在本地运行，无需账号；不包含 OpenPencil 自带的 AI 对话，这件事由 Pi 来做。尚未进入稳定版。[安装、设计与保存](docs/zh/design.md)。
 
+## Video：基于 OpenFilm 与 Pi 一起创作并精修视频
+
+**描述想法 → 在 Studio 微调 → 继续让 Pi 迭代。** 让 Pi 用 HTML 编排动画与解说视频、抽帧预览，并渲染输出 MP4/MOV/WebM；同时可在内嵌的 **OpenFilm Studio** 中直接手动调整时间轴与画面，Pi 后续修改时会自动合并并保留你的手动改动。
+
+[![全屏打开的 OpenFilm Studio，展示双分镜片头预览、时间轴轨道与右下角悬浮对话窗口](assets/readme/video.png)](assets/readme/video.png)
+
+*使用预置双分镜示例工程截取的真实 OpenFilm Studio 界面，并非现场模型运行过程。点击图片查看大图。*
+
+- **Agent 与 Studio 协同：** Pi 负责生成和修改视频工程，你在 Studio 中直观调整细节，双方改动互不覆盖。
+- **抽帧检查与导出：** 支持抽帧预览（`video_look`）以及最高 4K 的多进程渲染（`video_render`）。
+- **扎根工作区：** 视频工程保存在当前项目目录下，与代码一起管理和迭代。
+
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-video`（**Video**）。需要本机已安装 `ffmpeg`/`ffprobe`；首次使用时会自动下载 OpenFilm 及无头浏览器（约 130 MB）。[安装与创作流程](docs/zh/video.md)。
+
 ## 核心功能
 
 | 能力 | 你可以做什么 |
 | --- | --- |
-| **实时 Agent 对话** | 发送消息与图片/文件附件，暂停与继续任务，切换模型及思考级别；在上下文中阅读 Markdown、代码、推理和工具结果。 |
-| **多项目与多会话** | 发现已有 Pi 会话、添加工作区，在独立运行的聊天之间切换；回来时继续查看输出和待处理的插件交互。 |
-| **对话旁的文件预览** | 浏览工作区，点击聊天中的文件路径，在只读标签页查看高亮代码、Markdown 与图片。 |
-| **真正的交互式终端** | 在工作区启动 shell，交互输入、Ctrl+C；切换聊天或面板时保留进程与输出。 |
-| **Git 审查与操作** | 查看改动和内联差异、逐文件暂存/取消暂存、提交暂存区、创建/切换本地分支，并用分支关系图浏览提交历史。 |
-| **灵活的工作台布局** | 调宽、分栏、展开工具面板，或进入工作区专注模式，同时保留导航入口。各聊天保留自己的工具标签，直到网页刷新。 |
-| **模型、技能与插件** | 配置提供方和模型，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；可选的官方插件提供 Excalidraw 图表和 OpenPencil UI 设计，兼容的 Web 插件还可贡献自己的界面。 |
-| **浏览器与桌面入口** | 用后台启动器打开 Web，从 Pi 终端输入 `/web`，或运行自带 Node/Pi 的 Electron 桌面应用。 |
+| **实时 Agent 对话** | 发送消息与图片/文件附件，暂停、插话引导（Steer）与继续任务；在首条消息前直接切换项目目录，切换模型及思考级别，使用 Pi 扩展 `/` 命令与技能；在上下文中阅读 Markdown、代码、数学公式、推理和工具结果。 |
+| **会话树与多项目工作区** | 发现已有 Pi 会话、嵌套展示子代理任务历史、在独立运行的聊天之间切换，并支持原生的 **`/tree` 会话分支树导航**（带书签标签、过滤、回溯编辑和停靠式 Markdown 预览）。 |
+| **对话旁的文件浏览与编辑** | 浏览工作区目录、按文件名或 `?` 全文搜索、查看 Git 状态着色、点击聊天路径直达文件，**直接编辑并保存代码/文本/Markdown**（含磁盘冲突保护）、预览图片，并在 macOS/Windows 上用系统应用打开文件。 |
+| **真正的交互式终端** | 在工作区启动 shell，支持 Ctrl+C 与 Pi 代输命令确认；切换聊天或面板时保留进程与输出。 |
+| **Git 审查与操作** | 查看改动和内联差异、逐文件暂存/取消暂存、提交暂存区（可选附加共同作者）、创建/切换本地分支，并用分支关系图浏览提交历史。 |
+| **灵活的工作台布局** | 统一的 44px 无边框外壳与 `对话 / 轨迹` 切换控件，支持分栏、全屏与可拖拽悬浮输入框；桌面端内置多标签 **网页预览**，全屏下也可随时拉出当前对话。 |
+| **模型、技能与插件** | 配置提供方和模型，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；可选的官方插件提供 **Excalidraw** 图表、**OpenPencil** UI 设计与 **Video**（OpenFilm）视频创作，兼容的 Web 插件还可贡献自己的界面。 |
+| **浏览器与桌面入口** | 用后台启动器打开 Web，从 Pi 终端输入 `/web`，或运行自带 Node/Pi 与网页预览的 Electron 桌面应用。 |
 
 > 聊天独立运行，但同一工作树中的文件和 Git 改动是共享的。切换聊天不会停止任务；停止服务会结束其后台任务。终端与 Agent 工具使用你的系统权限，不是沙箱环境。
 
@@ -142,7 +156,7 @@ pi
 桌面应用名为 **pi**，自带 Node 和 Pi，无需另装运行时。支持复用兼容的 Web 服务、在浏览器中打开同一服务，以及退出时选择是否保留后台任务。模型凭据、Git/SSH 配置和项目工具链仍需自行准备。
 
 - **安装：** macOS 从 DMG 将 **pi.app** 拖入“应用程序”；Windows 运行 EXE；Linux 为 AppImage 添加执行权限后运行，不支持 FUSE 时可参考该版本发布说明中的替代方式。
-- **核对：** 对照同一 Release 的 `SHA256SUMS` 校验安装包，在「pi → 关于 pi」确认 **build 17**。替换前先退出旧桌面，不要删除 `~/.pi`。
+- **核对：** 对照同一 Release 的 `SHA256SUMS` 校验安装包，在「pi → 关于 pi」确认 **build 18**。替换前先退出旧桌面，不要删除 `~/.pi`。
 - **测试版边界：** 当前为自愿参与的预发布测试包，不是具有发布者签名的稳定发行版。macOS 使用 ad-hoc 临时签名、未经过 Apple 公证，可能被 Gatekeeper 拦截；请按 [macOS 测试安装说明](docs/desktop-testing.md)核验，失败就停止。Windows/Linux 安装包未签名。不要全局关闭系统安全保护。桌面外壳更新仍需手动安装，业务包更新在应用设置中进行；暂不包含 Windows ARM 和 Linux ARM。
 
 ## 技术架构亮点
@@ -162,7 +176,7 @@ pi
 | **宿主边界上的操作保护** | 本地传输校验令牌与请求来源；文件预览限制工作区及符号链接范围；Git 写入拒绝过期状态，并协调同工作树的已知聊天。这些检查不等于操作系统沙箱。 |
 | **多入口复用同一套界面** | React + TypeScript 构建工作台，Vite/esbuild 完成打包，Electron 提供桌面外壳，无需另维护一套桌面对话 UI。 |
 
-**绘图与 UI 设计为可选扩展，而非内置能力：** 在插件管理中显式安装、启用官方 `@chengzhiyi/pi-excalidraw`（绘图）或 `@chengzhiyi/pi-pencil`（OpenPencil UI 设计）。宿主不携带编辑器和专用字体，首次离线启动不会自动安装。Hosted 插件使用独立 Node 子进程管理生命周期，但不是安全沙箱。本分支开发协议和插件产物仅用于验证，并非已发布版本。更新行为、旧图稿及备份保留方式见[绘图迁移与恢复](docs/diagrams.md)。
+**绘图、UI 设计与视频创作为可选扩展，而非内置能力：** 在插件管理中显式安装、启用官方 `@chengzhiyi/pi-excalidraw`（绘图）、`@chengzhiyi/pi-pencil`（OpenPencil UI 设计）或 `@chengzhiyi/pi-video`（OpenFilm 视频）。宿主不携带编辑器和专用字体，首次离线启动不会自动安装。Hosted 插件使用独立 Node 子进程管理生命周期，但不是安全沙箱。本分支开发协议和插件产物仅用于验证，并非已发布版本。更新行为、旧图稿及备份保留方式见[绘图迁移与恢复](docs/diagrams.md)。
 
 ### 源码导航
 
@@ -179,7 +193,7 @@ pi
 
 ## 使用指南与开发
 
-- **新用户：** [快速开始](docs/zh/getting-started.md) · [对话](docs/zh/conversation.md) · [会话与工作区](docs/zh/sessions.md) · [文件、终端与 Git](docs/zh/workspace-tools.md) · [图表](docs/zh/diagrams.md) · [UI 设计](docs/zh/design.md)
+- **新用户：** [快速开始](docs/zh/getting-started.md) · [对话](docs/zh/conversation.md) · [会话与工作区](docs/zh/sessions.md) · [文件、终端与 Git](docs/zh/workspace-tools.md) · [图表](docs/zh/diagrams.md) · [UI 设计](docs/zh/design.md) · [视频](docs/zh/video.md)
 - **配置：** [配置概览](docs/zh/configuration.md) · [模型与提供方](docs/zh/models.md) · [包、技能与插件](docs/zh/extensions.md) · [更新](docs/zh/updates.md) · [安全与隐私](docs/zh/security.md)
 - **帮助与参考：** [排错](docs/zh/troubleshooting.md) · [常见问题](docs/zh/faq.md) · [命令行](docs/zh/reference/cli.md) · [环境变量](docs/zh/reference/environment.md)
 - **参与开发：** [架构说明](docs/architecture.md) · [Web 插件](docs/web-plugins.md) · [桌面构建](docs/desktop.md) · [开发者](docs/zh/developers.md)

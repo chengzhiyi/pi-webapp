@@ -65,15 +65,33 @@
 /* The floating composer's unfolded conversation reuses message styles in a narrower card. */
 .pi-floating-transcript { display: flex; flex-direction: column; gap: 14px; }
 .pi-floating-transcript-empty { margin: 8px 0; color: var(--dsw-alias-label-caption); font-size: 12px; }
+.pi-topbar-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.pi-topbar-icon-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
 .pi-tree-trigger {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 13px;
-  background: transparent;
+  border: none;
+  border-radius: 7px;
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
@@ -82,7 +100,7 @@
 }
 .pi-tree-trigger:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover));
 }
 .pi-tree-trigger:disabled {
   opacity: 0.4;
