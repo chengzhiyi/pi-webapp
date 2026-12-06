@@ -54,7 +54,9 @@
 .menuItem { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; box-sizing: border-box; padding: 6px 8px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-state-error-primary); font: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer; }
 .menuItem:hover, .menuItem:focus-visible { background: var(--dsw-alias-interactive-bg-hover); outline: none; }
 .menuItemNeutral { color: var(--dsw-alias-label-primary); }
-.projectMenu { width: min(320px, calc(100vw - 16px)); max-height: min(320px, calc(100dvh - 16px)); overflow-y: auto; }
+.projectMenu { width: min(320px, calc(100vw - 16px)); max-height: min(320px, calc(100dvh - 16px)); display: flex; flex-direction: column; }
+/* Scroll an inner list so the menu's absolutely positioned material backdrop stays fixed. */
+.projectMenuList { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .projectMenu .menuItem > svg { flex-shrink: 0; }
 .projectMenuLabel { display: grid; flex: 1; min-width: 0; }
 .projectMenuLabel > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
