@@ -20,7 +20,11 @@ A new chat is named after your first message, and shows **New chat** until you s
 
 Chats run independently. Switching to another chat, workspace or page does not stop one that is working: when you return, its output, history and any waiting interaction are there. Inside a single chat, you can also explore and switch conversation branches with [`/tree`](./conversation#session-tree).
 
-## View subagent tasks
+### Choose a project directory {#choose-project-directory}
+
+Before sending the first message in a new chat, click the project name below the message box and select a workspace. If **Browse for a directory…** is available, you can also choose a folder that isn't listed. The chat starts in the selected directory when you send the first message.
+
+## View subagent tasks {#view-subagent-tasks}
 
 Saved subagent histories with a verified dispatch appear under their parent chat, collapsed by default. Use the chevron to the left of the parent chat title or search by task name to see their status, result and trajectory. You can also select the `Agent` call in the parent chat's **Trajectory** and choose **View subtask**.
 
