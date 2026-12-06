@@ -1,5 +1,9 @@
 # Source ownership and builtin plugins
 
+![pi-webapp system architecture](../assets/readme/architecture-en.png)
+
+> 中文架构图：[architecture-zh.png](../assets/readme/architecture-zh.png)
+
 ## Layout
 
 ```text
@@ -19,6 +23,7 @@ src/plugins/builtin/
   git/{server,client,contract}/
   files/{server,client,contract}/
   terminal/{server,client,contract}/
+  web-preview/client/       Desktop-only sandboxed Web Preview panel
 src/contracts/              Host wire DTOs, event validation and workbench contributions
 src/platform/telemetry/      Shared diagnostics implementation
 web/src/                    Browser bootstrap and common UI/design primitives

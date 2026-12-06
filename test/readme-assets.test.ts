@@ -37,7 +37,7 @@ test("screenshots are high-resolution PNGs and diagrams have no external depende
   for (const [name, width, height] of [
     ["workbench", 2160, 1140], ["git-review", 1044, 1140], ["terminal", 1044, 1140],
     ["excalidraw", 2160, 1290], ["openpencil", 2160, 1290], ["video", 2160, 1290],
-    ["architecture-en", 2840, 2280], ["architecture-zh", 2036, 1642],
+    ["architecture-en", 2184, 1981], ["architecture-zh", 2181, 1981],
   ] as const) {
     const png = await readFile(new URL(`../assets/readme/${name}.png`, import.meta.url));
     assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
@@ -47,7 +47,7 @@ test("screenshots are high-resolution PNGs and diagrams have no external depende
   }
   for (const locale of ["en", "zh"]) {
     const svg = await readFile(new URL(`../assets/readme/architecture-${locale}.svg`, import.meta.url), "utf8");
-    assert.match(svg, /viewBox="0 0 1400 1120"/);
+    assert.match(svg, /viewBox="0 0 1460 1300"/);
     assert.match(svg, /<title id="title">/);
     assert.match(svg, /<desc id="desc">/);
     assert.doesNotMatch(svg, /<script|<foreignObject|<image|\bhref=|@import|<link/i);
