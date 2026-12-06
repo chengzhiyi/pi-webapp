@@ -26,6 +26,8 @@ function message(value: unknown): value is ViewMessage {
     && optional(value, "subagentNotice", notice => value.role === "notice" && record(notice)
       && ["completed", "failed", "cancelled", "unknown"].includes(notice.status as string)
       && optional(notice, "description", string))
+    && optional(value, "branchSummary", summary => value.role === "notice" && record(summary)
+      && string(summary.fromId))
     && optional(value, "usage", usage => record(usage)
       && ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"].every(key => number(usage[key]))
       && optional(usage, "reasoning", number));

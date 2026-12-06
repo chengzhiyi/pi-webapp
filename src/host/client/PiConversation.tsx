@@ -9,7 +9,7 @@ import inputCss from "../../../web/src/ui/conversation/InputBar.module.css";
 import chatCss from "../../../web/src/ui/chat/ChatView.module.css";
 import messageCss from "../../../web/src/ui/chat/MessageItem.module.css";
 import { CommandBadge, commandBadgeView } from "../../../web/src/ui/conversation/CommandBadge.tsx";
-import type { AttachmentReceipt, ConnectionState, ModelsStatus, SessionView, ViewMessage, ViewBlock } from "./pi-bridge.ts";
+import type { AttachmentReceipt, ConnectionState, ModelsStatus, SessionTreeNavigateRequest, SessionTreeNavigateResult, SessionTreeView, SessionView, ViewMessage, ViewBlock } from "./pi-bridge.ts";
 import type { CommandOption, ModelOption } from "./pi-bridge.ts";
 import { PiMarkdown } from "./PiMarkdown.tsx";
 import { ReasoningRow } from "../../../web/src/ui/chat/ReasoningRow.tsx";
@@ -27,6 +27,7 @@ import { PiComposerEditor, type ComposerEditorHandle } from "../../../web/src/ui
 import { buildComposerCommands, commandText, filterComposerCommands, resolveComposerCommand, type ComposerCommand } from "./composer-commands.ts";
 import { executeComposerAction, selectComposerAction } from "./composer-action.ts";
 import { PiCommandMenu, builtInCommands } from "../../../web/src/ui/conversation/PiCommandMenu.tsx";
+import { PiSessionTree } from "../../../web/src/ui/conversation/PiSessionTree.tsx";
 import { FileTypeIcon, fileExtension } from "../../../web/src/ui/primitives/FileTypeIcon.tsx";
 import { DropOverlay } from "../../../web/src/ui/conversation/DropOverlay.tsx";
 import { displayUserMessage, withWorkspaceContext, type WorkspaceTabContext } from "../../contracts/user-message.ts";
@@ -92,6 +93,10 @@ interface Props {
   onUpload: (file: File, signal?: AbortSignal) => Promise<AttachmentReceipt>;
   onDiscardAttachment: (id: string) => Promise<void>;
   onCompact: () => Promise<void>;
+  onGetTree?: (signal?: AbortSignal) => Promise<SessionTreeView>;
+  onNavigateTree?: (request: SessionTreeNavigateRequest) => Promise<SessionTreeNavigateResult>;
+  onAbortTreeSummary?: () => Promise<void>;
+  onSetEntryLabel?: (entryId: string, label: string | undefined) => Promise<SessionTreeView>;
   onNewSession: () => Promise<void>;
   commands: CommandOption[];
   onStop: () => Promise<void>;
@@ -111,8 +116,37 @@ const PiToolRow = memo(function PiToolRow({ block, result, running, cwd, onInspe
   return <ToolRow block={block} result={result} running={running} cwd={cwd} onInspect={id && onInspect ? () => onInspect(id) : undefined} />;
 });
 
+function BranchSummaryRow({ message }: { message: ViewMessage }) {
+  const [open, setOpen] = useState(false);
+  const text = message.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n\n").trim();
+  const preview = text.replace(/\s+/gu, " ").trim();
+  return (
+    <div className={messageCss.compactionRow} data-message-role="notice" data-branch-summary="">
+      <button type="button" className={messageCss.compactionButton} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <span className={messageCss.compactionLeading} aria-hidden="true">
+          <span className={messageCss.compactionContextIcon}>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none"><circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.35" /><circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.35" /><circle cx="11.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.35" /><path d="M4.5 5v6M4.5 8.5c0-1.4 1.3-2 5.5-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" /></svg>
+          </span>
+          <span className={messageCss.compactionDisclosureIcon}>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none"><path d={open ? "m4 10 4-4 4 4" : "m6 4 4 4-4 4"} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </span>
+        </span>
+        <span className={messageCss.compactionTitle}>{t("分支摘要", "Branch summary")}</span>
+        {preview && <>
+          <span className={messageCss.compactionSep} aria-hidden="true" />
+          <span className={messageCss.compactionSummary}>{preview}</span>
+        </>}
+      </button>
+      {open && text && <div className={messageCss.compactionBody}><PiMarkdown text={text} streaming={false} /></div>}
+    </div>
+  );
+}
+
 function PiMessage({ message, results, loadImage, running = false, onInspect, cwd }: { message: ViewMessage; results: Map<string, ViewMessage>; loadImage: Props["onLoadImage"]; running?: boolean; onInspect?: (id: string) => void; cwd?: string }) {
   if (message.role === "tool" && message.toolCallId && results.has(message.toolCallId)) return null;
+  if (message.role === "notice" && message.branchSummary) {
+    return <BranchSummaryRow message={message} />;
+  }
   if (message.role === "notice" && message.subagentNotice) {
     return <div className="pi-subagent-notice" data-message-role="notice">{subagentNoticeText(message.subagentNotice)}</div>;
   }
@@ -277,7 +311,7 @@ interface ComposerDraft {
  * (draft, uploads, commands, send rules) into the floating shell instead of the
  * docked card, so nothing is copied between two composers.
  */
-function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction }: Pick<Props, "session" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; onSend: ComposerSend }) {
+function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerNotice, externalDraft, onOpenTree, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction }: Pick<Props, "session" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; composerNotice?: ReactNode; externalDraft?: { id: number; sessionId: string; text: string } | null; onOpenTree?: () => void; onSend: ComposerSend }) {
   const locale = useLocale();
   // Keep unsent text and uploads scoped to their session for this tab's lifetime.
   // Setters capture the originating key, so late async replies cannot edit another chat.
@@ -317,13 +351,23 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     if (previouslySuspended.current && !suspended) textarea.current?.focus();
     previouslySuspended.current = suspended;
   }, [suspended]);
+  const appliedExternalDraft = useRef<number>(0);
+  useEffect(() => {
+    if (!externalDraft || externalDraft.id === appliedExternalDraft.current || externalDraft.sessionId !== draftKey) return;
+    appliedExternalDraft.current = externalDraft.id;
+    setDrafts((current) => {
+      const existing = current[draftKey] ?? { text: "", attachments: [], error: "" };
+      return { ...current, [draftKey]: { ...existing, text: externalDraft.text } };
+    });
+    requestAnimationFrame(() => textarea.current?.focus());
+  }, [externalDraft, draftKey]);
   const ready = connection === "connected" && session !== null;
   const noModels = ready && modelsStatus === "ready" && models.length === 0;
   const modelSelected = ready && models.some((model) => `${model.provider}/${model.id}` === session.model);
   const running = ready && !session.idle;
   const canAttach = ready && !working && !projectPicker.navigationBusy && !suspended;
   const canCommand = canAttach && !running;
-  const localCommand = attachments.length === 0 && ["/compact", "/new", "/model"].includes(draft.trim());
+  const localCommand = attachments.length === 0 && ["/tree", "/compact", "/new", "/model"].includes(draft.trim());
   const availableCommands = useMemo(() => buildComposerCommands(builtInCommands(), commands, plugins, locale), [commands, plugins, locale]);
   const commandMatch = resolveComposerCommand(draft, availableCommands);
   const pluginCommand = commandMatch?.command.pluginId ? commandMatch.command : undefined;
@@ -447,9 +491,10 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
 
   const chooseCommand = async (command: ComposerCommand) => {
     if (!canAttach || !canCommand && (command.pluginId || command.name !== "file")) return;
-    if (commandMenu === "slash" && ["file", "model", "compact", "new"].includes(command.name)) setDraft("");
+    if (commandMenu === "slash" && ["file", "tree", "model", "compact", "new"].includes(command.name)) setDraft("");
     setCommandMenu(null);
     if (!command.pluginId && command.name === "file") { fileInput.current?.click(); return; }
+    if (!command.pluginId && command.name === "tree") { onOpenTree?.(); return; }
     if (command.pluginId && command.action && command.menuOnly) {
       setWorking(true);
       try { await onPluginAction(command.pluginId, command.action, { args: [] }); setAttachmentError(""); }
@@ -585,7 +630,8 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     }
     try {
       if (localCommand) {
-        if (text === "/model") setModelOpenSignal((value) => value + 1);
+        if (text === "/tree") onOpenTree?.();
+        else if (text === "/model") setModelOpenSignal((value) => value + 1);
         else await (text === "/compact" ? onCompact() : onNewSession());
         setDraft("");
       } else if (pluginCommand?.pluginId && pluginCommand.action && commandMatch) {
@@ -793,6 +839,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     </div>}
     <div hidden={suspended} className={`${inputCss.root} ${hero ? inputCss.hero : ""} ${suspended ? inputCss.suspended : ""}`}>
       {dragActive && <DropOverlay disabled={!canAttach} labels={{ title: canAttach ? t("松开以上传文件", "Drop to upload files") : t("当前无法上传文件", "Files cannot be uploaded now"), desc: canAttach ? t("最多 20 个文件，每个不超过 20 MB", "Up to 20 files, 20 MB each") : undefined }} />}
+      {composerNotice}
       <PiPromptQueue key={session?.sessionId} session={session} onUpdate={onUpdateQueuedPrompt} connected={ready} />
       <form ref={form} className={inputCss.card} data-composer-card onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {menuView}
@@ -836,9 +883,19 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
   return { working, label, elapsedSeconds, tail, queued, latestReply };
 }
 
-export function PiConversation({ floating = null, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction }: Props) {
+export function PiConversation({ floating = null, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction }: Props) {
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState("");
+  const [treeData, setTreeData] = useState<SessionTreeView | null>(null);
+  const [treeInitialId, setTreeInitialId] = useState<string | null>(null);
+  const [summarizing, setSummarizing] = useState<{ targetId: string; canAbort: boolean } | null>(null);
+  const [refillNotice, setRefillNotice] = useState(false);
+  const [externalDraft, setExternalDraft] = useState<{ id: number; sessionId: string; text: string } | null>(null);
+  const externalDraftSeq = useRef(0);
+  const treeAbort = useRef<AbortController | null>(null);
   const [optimistic, setOptimistic] = useState<{ id: string; sessionId: string; text: string; wire: string; files: File[]; knownIds: Set<string>; timestamp: string } | null>(null);
   const confirmed = optimistic && session?.sessionId === optimistic.sessionId && session.messages.some((message) => message.role === "user" && !optimistic.knownIds.has(message.id) && displayUserMessage(message.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n")).text === optimistic.text);
   useEffect(() => {
@@ -876,6 +933,7 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
   }, [transcript.error]);
   const sendWithEcho: ComposerSend = async (text, attachments, files, delivery, context) => {
     if (!session) return;
+    setRefillNotice(false);
     // Slash submissions may be consumed by an extension without creating a user
     // message. Wait for the real transcript, and leave command arguments untouched.
     if (text.trimStart().startsWith("/")) { await onSend(text, attachments, delivery); return; }
@@ -923,6 +981,122 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
     "hero.preview": "Pi",
   })[key] ?? key;
 
+  useEffect(() => {
+    treeAbort.current?.abort();
+    setTreeOpen(false);
+    setTreeData(null);
+    setTreeError("");
+    setTreeInitialId(null);
+    setSummarizing(null);
+    setRefillNotice(false);
+  }, [session?.sessionId]);
+
+  const openTree = useCallback((initialId?: string | null) => {
+    if (!onGetTree || !session || connection !== "connected" || summarizing) return;
+    treeAbort.current?.abort();
+    const controller = new AbortController();
+    treeAbort.current = controller;
+    setTreeInitialId(initialId ?? null);
+    setTreeOpen(true);
+    setTreeLoading(true);
+    setTreeError("");
+    void onGetTree(controller.signal).then((view) => {
+      if (controller.signal.aborted) return;
+      setTreeData(view);
+      setTreeLoading(false);
+    }).catch((cause) => {
+      if (controller.signal.aborted) return;
+      setTreeLoading(false);
+      setTreeError(cause instanceof Error ? cause.message : t("无法读取会话树", "Could not load session tree"));
+    });
+  }, [onGetTree, session, connection, summarizing]);
+
+  const handleSetEntryLabel = useCallback(async (entryId: string, label: string | undefined) => {
+    if (!onSetEntryLabel) return;
+    const updated = await onSetEntryLabel(entryId, label);
+    setTreeData(updated);
+  }, [onSetEntryLabel]);
+
+  const handleAbortSummary = useCallback(() => {
+    if (!summarizing?.canAbort || !onAbortTreeSummary) return;
+    void onAbortTreeSummary().catch(() => {});
+  }, [summarizing, onAbortTreeSummary]);
+
+  useEffect(() => {
+    if (!summarizing?.canAbort || treeOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        handleAbortSummary();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [summarizing, treeOpen, handleAbortSummary]);
+
+  const handleNavigateTree = useCallback((request: SessionTreeNavigateRequest) => {
+    if (!onNavigateTree || !session) return;
+    const activeSessionId = session.sessionId;
+    const canAbort = treeData?.canAbortSummary === true;
+    setTreeOpen(false);
+    if (request.summarize) setSummarizing({ targetId: request.targetId, canAbort });
+    void onNavigateTree(request).then((result) => {
+      setSummarizing(null);
+      if (result.aborted) {
+        showToast({ key: "tree-nav", message: t("已取消分支摘要", "Branch summarization cancelled") });
+        openTree(request.targetId);
+        return;
+      }
+      if (result.cancelled) {
+        showToast({ key: "tree-nav", message: t("已取消分支切换", "Navigation cancelled") });
+        return;
+      }
+      setActiveTab("chat");
+      if (result.editorText) {
+        externalDraftSeq.current += 1;
+        setExternalDraft({ id: externalDraftSeq.current, sessionId: activeSessionId, text: result.editorText });
+        setRefillNotice(true);
+      } else {
+        setRefillNotice(false);
+      }
+      showToast({
+        key: "tree-nav",
+        message: result.summaryEntryId
+          ? t("已生成分支摘要并切换到目标节点", "Summarized branch and navigated to target")
+          : t("已切换到所选节点", "Navigated to selected point"),
+      });
+    }).catch((cause) => {
+      setSummarizing(null);
+      showToast({
+        key: "tree-nav",
+        message: cause instanceof Error ? cause.message : t("切换分支失败", "Branch navigation failed"),
+      });
+    });
+  }, [onNavigateTree, session, treeData?.canAbortSummary, openTree]);
+
+  const composerNotice = summarizing ? (
+    <div className={`${inputCss.notice} pi-tree-notice`} role="status" aria-live="polite">
+      <span className="pi-tree-notice-lead">
+        <span className={inputCss.pending} aria-hidden="true" />
+        <span className="pi-tree-notice-text">{t("正在总结被离开的分支…", "Summarizing abandoned branch…")}</span>
+      </span>
+      {summarizing.canAbort && (
+        <button type="button" className="pi-tree-notice-action" onClick={handleAbortSummary}>
+          {t("取消 (Esc)", "Cancel (Esc)")}
+        </button>
+      )}
+    </div>
+  ) : refillNotice ? (
+    <div className={`${inputCss.notice} pi-tree-notice`} role="status">
+      <span className="pi-tree-notice-text">
+        {t("已回溯到该消息之前并回填原文，修改发送将创建新分支（原分支完整保留）。", "Rewound before this message and restored its text. Sending creates a new branch while preserving the original.")}
+      </span>
+      <button type="button" className="pi-tree-notice-action" onClick={() => setRefillNotice(false)}>
+        {t("关闭", "Dismiss")}
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div ref={root} className={conversationCss.root} data-phase={empty ? "hero" : "active"} style={{ "--piw-conversation-column-width": `${columnWidth}px` } as React.CSSProperties}>
       {empty && <div className={conversationCss.heroTools}>{rightbarControl}</div>}
@@ -933,7 +1107,28 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
               <span className={`${conversationCss.crumb} ${conversationCss.crumbCurrent}`}>{session.name || t("新会话", "New chat")}</span>
             </div>
           </div>
-          <div className={conversationCss.headerActions}>{rightbarControl}<StateDot state={connection === "connected" ? session.idle ? "done" : "ongoing" : "error"} /><span className="pi-header-state">{connection === "connected" ? session.idle ? t("已连接", "Connected") : t("运行中", "Running") : t("已断开", "Disconnected")}</span></div>
+          <div className={conversationCss.headerActions}>
+            {onGetTree && (
+              <button
+                type="button"
+                className="pi-tree-trigger"
+                disabled={connection !== "connected" || summarizing !== null}
+                title={t("打开会话树 (/tree)", "Open session tree (/tree)")}
+                onClick={() => openTree()}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                  <circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+                  <circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+                  <circle cx="11.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M4.5 5v6M4.5 8.5c0-1.4 1.3-2 5.5-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                </svg>
+                <span>/tree</span>
+              </button>
+            )}
+            {rightbarControl}
+            <StateDot state={connection === "connected" ? session.idle ? "done" : "ongoing" : "error"} />
+            <span className="pi-header-state">{connection === "connected" ? session.idle ? t("已连接", "Connected") : t("运行中", "Running") : t("已断开", "Disconnected")}</span>
+          </div>
         </div>
         <div className={conversationCss.tabs} role="tablist" aria-label={t("会话视图", "Session views")}>
           <button className={`${conversationCss.tab} ${activeTab === "chat" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "chat"} type="button" onClick={() => setActiveTab("chat")}>{t("对话", "Chat")}</button>
@@ -952,7 +1147,7 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
             <div className={`${conversationCss.composerStack} ${empty ? conversationCss.composerHero : ""}`}>
               {empty && <HeroShell t={heroText} renderSlot={(_key: string, _props: unknown, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null} />}
               {!floating && composerInteraction}
-              <PiInputBar projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} />
+              <PiInputBar projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} />
             </div>
           </div>
           {showLatest && <div className={chatCss.toBottomSlot}>
@@ -962,6 +1157,16 @@ export function PiConversation({ floating = null, rightbarControl, composerInter
           </div>}
         </div>
       </div>
+      <PiSessionTree
+        open={treeOpen}
+        loading={treeLoading}
+        error={treeError}
+        tree={treeData}
+        initialSelectedId={treeInitialId}
+        onClose={() => { treeAbort.current?.abort(); setTreeOpen(false); }}
+        onNavigate={handleNavigateTree}
+        onSetLabel={handleSetEntryLabel}
+      />
     </div>
   );
 }
