@@ -6,7 +6,7 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
 import { projectSessionTree } from "./tree.ts";
-import { WebPluginCatalog } from "../plugins/web-plugins.ts";
+import { WebPluginCatalog, pluginDevRoots } from "../plugins/web-plugins.ts";
 import { listAllSessions } from "./session-index.ts";
 import { sessionsForWorkspace } from "./sessions-for-workspace.ts";
 import { identifySubagentSessions } from "./subagent-sessions.ts";
@@ -80,6 +80,7 @@ export class WorkspaceSessions {
   private readonly runtimes = new Map<string, WorkspaceRuntime>();
   private readonly selectedByWorkspace = new Map<string, WorkspaceRuntime>();
   private readonly modelRuntimes = new Map<string, Promise<ModelRuntime>>();
+  private readonly globalCatalogCache = new Map<string, Promise<{ catalog: WebPluginCatalog; resolvedExtensions: Awaited<ReturnType<typeof WebPluginCatalog.discoverWithResolved>>["resolvedExtensions"] }>>();
   private readonly maxRetainedIdleSessions: number;
   private readonly queue = new LifecycleQueue();
   private generation = 0;
@@ -113,7 +114,8 @@ export class WorkspaceSessions {
 
   private getModelRuntime(cwd: string, trusted: boolean): Promise<ModelRuntime> {
     const agentDir = getAgentDir();
-    const key = `${agentDir}\0${cwd}\0${trusted ? "1" : "0"}`;
+    // Untrusted workspaces cannot load project-local provider extensions, so they share one ModelRuntime per agentDir.
+    const key = trusted ? `${agentDir}\0${cwd}` : agentDir;
     let pending = this.modelRuntimes.get(key);
     if (!pending) {
       pending = ModelRuntime.create({
@@ -124,6 +126,20 @@ export class WorkspaceSessions {
         throw error;
       });
       this.modelRuntimes.set(key, pending);
+    }
+    return pending;
+  }
+
+  private discoverCatalog(cwd: string, trusted: boolean) {
+    if (trusted) return WebPluginCatalog.discoverWithResolved(cwd, true);
+    const key = `${getAgentDir()}\0${pluginDevRoots().join("\0")}`;
+    let pending = this.globalCatalogCache.get(key);
+    if (!pending) {
+      pending = WebPluginCatalog.discoverWithResolved(cwd, false).catch((error) => {
+        if (this.globalCatalogCache.get(key) === pending) this.globalCatalogCache.delete(key);
+        throw error;
+      });
+      this.globalCatalogCache.set(key, pending);
     }
     return pending;
   }
@@ -168,8 +184,12 @@ export class WorkspaceSessions {
   reuseBlank(path: string): Promise<boolean> {
     return this.queue.run(async () => {
       this.ensureAvailable();
-      const untouched = this.selectedByWorkspace.get(await requireWorkspaceDirectory(path));
-      if (!untouched || !this.blank(untouched)) return false;
+      const canonical = await requireWorkspaceDirectory(path);
+      const selected = this.selectedByWorkspace.get(canonical);
+      const untouched = selected && this.blank(selected)
+        ? selected
+        : [...this.runtimes.values()].find((runtime) => runtime.cwd === canonical && this.blank(runtime));
+      if (!untouched) return false;
       await this.activate(untouched);
       return true;
     });
@@ -183,6 +203,7 @@ export class WorkspaceSessions {
       if (!current) throw new Error("没有活动工作区会话");
       if (!current.session.isIdle || current.prompts.sending) throw new Error("Pi 正在运行，请等待当前回复结束");
       this.modelRuntimes.clear();
+      this.globalCatalogCache.clear();
       await this.replace(current.cwd, current.session.sessionManager, "reload");
     });
   }
@@ -297,7 +318,7 @@ export class WorkspaceSessions {
   private async replace(cwd: string, manager: SessionManager, reason: SessionShutdownEvent["reason"], detachedOwner?: string): Promise<void> {
     const old = this.runtimes.get(manager.getSessionId());
     const trusted = this.isProjectTrusted(cwd);
-    const { catalog, resolvedExtensions } = await WebPluginCatalog.discoverWithResolved(cwd, trusted);
+    const { catalog, resolvedExtensions } = await this.discoverCatalog(cwd, trusted);
     const bus = createEventBus();
     const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, trusted, resolvedExtensions);
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), noExtensions: true, additionalExtensionPaths: runtimePaths.paths, eventBus: bus,
@@ -684,6 +705,7 @@ export class WorkspaceSessions {
       this.runtimes.clear();
       this.selectedByWorkspace.clear();
       this.modelRuntimes.clear();
+      this.globalCatalogCache.clear();
       await Promise.all(runtimes.map(runtime => this.close(runtime, "quit")));
     });
   }

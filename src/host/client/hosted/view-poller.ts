@@ -69,7 +69,11 @@ export class HostedViewPoller {
       }
     } catch (error) {
       for (const entry of entries) if (this.entries.delete(entry)) entry.fail(error);
-    } finally { this.running = false; this.schedule(this.interval); }
+    } finally {
+      this.running = false;
+      const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+      this.schedule(hidden ? Math.max(this.interval, 1000) : this.interval);
+    }
   }
 }
 export const hostedViewPoller = new HostedViewPoller();

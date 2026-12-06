@@ -14,9 +14,23 @@ const MAX_CONTENT_RESULTS = 200;
 const MAX_CONTENT_FILES = 5000;
 const MAX_CONTENT_BYTES = 512 * 1024;
 const CONTENT_BUDGET_MS = 4000;
+const CONTENT_BATCH_SIZE = 24;
+const CANDIDATES_TTL_MS = 2000;
+const MAX_CANDIDATES_CACHE = 16;
 const MAX_LINE_TEXT = 240;
 /** Outside Git there is no ignore file to consult; skip the directories that are never worth scanning. */
 const WALK_SKIP = new Set([".git", "node_modules", ".hg", ".svn"]);
+
+interface CandidateCacheEntry {
+  expiresAt: number;
+  rootMtimeMs: number;
+  value: { root: string; paths: string[]; truncated: boolean };
+}
+const candidatesCache = new Map<string, CandidateCacheEntry>();
+
+export function clearWorkspaceSearchCache(): void {
+  candidatesCache.clear();
+}
 
 function scoped(scope: string, path: string): string | undefined {
   return path.startsWith(scope) ? path.slice(scope.length) || undefined : undefined;
@@ -61,13 +75,27 @@ export async function workspaceFileStatus(cwd: string): Promise<WorkspaceFileSta
 /** Candidate files: Git's tracked plus unignored untracked files, or a bounded walk outside a repository. */
 async function candidates(cwd: string): Promise<{ root: string; paths: string[]; truncated: boolean }> {
   const root = await realpath(cwd);
+  const rootStat = await lstat(root).catch(() => null);
+  const now = Date.now();
+  const cached = candidatesCache.get(root);
+  if (cached && cached.expiresAt > now && rootStat && cached.rootMtimeMs === rootStat.mtimeMs) {
+    return cached.value;
+  }
+  const store = (value: { root: string; paths: string[]; truncated: boolean }) => {
+    if (rootStat) {
+      candidatesCache.delete(root);
+      candidatesCache.set(root, { expiresAt: Date.now() + CANDIDATES_TTL_MS, rootMtimeMs: rootStat.mtimeMs, value });
+      if (candidatesCache.size > MAX_CANDIDATES_CACHE) candidatesCache.delete(candidatesCache.keys().next().value!);
+    }
+    return value;
+  };
   let repository: Repository | undefined;
   try { repository = await gitRepository(root); } catch { repository = undefined; }
   if (repository?.kind === "repository") {
     try {
       const output = await git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."], 32 * 1024 * 1024);
       const paths = output.split("\0").filter(Boolean);
-      return { root, paths: paths.slice(0, MAX_CANDIDATES), truncated: paths.length > MAX_CANDIDATES };
+      return store({ root, paths: paths.slice(0, MAX_CANDIDATES), truncated: paths.length > MAX_CANDIDATES });
     } catch (error) { if (!(error instanceof WorkspaceGitError)) throw error; }
   }
   const paths: string[] = [];
@@ -81,12 +109,12 @@ async function candidates(cwd: string): Promise<{ root: string; paths: string[];
       // Symbolic links are never followed, so the walk cannot leave the workspace.
       if (entry.isDirectory()) { if (!WALK_SKIP.has(entry.name)) queue.push(path); }
       else if (entry.isFile()) {
-        if (paths.length === MAX_CANDIDATES) return { root, paths, truncated: true };
+        if (paths.length === MAX_CANDIDATES) return store({ root, paths, truncated: true });
         paths.push(path);
       }
     }
   }
-  return { root, paths, truncated: false };
+  return store({ root, paths, truncated: false });
 }
 
 /** Lower is better; undefined when the query letters do not appear in order. */
@@ -117,17 +145,16 @@ export async function searchWorkspaceFiles(cwd: string, query: unknown, mode: un
   const deadline = Date.now() + CONTENT_BUDGET_MS;
   let scanned = 0;
   let stopped = truncated;
-  for (const path of paths) {
-    if (results.length >= MAX_CONTENT_RESULTS || scanned >= MAX_CONTENT_FILES || Date.now() > deadline) { stopped = true; break; }
+  const scanFile = async (path: string): Promise<{ scanned: boolean; hits: { path: string; line: number; text: string }[] }> => {
     const target = join(root, path);
     try {
       const info = await lstat(target);
-      if (!info.isFile() || info.size === 0 || info.size > MAX_CONTENT_BYTES) continue;
-      scanned++;
+      if (!info.isFile() || info.size === 0 || info.size > MAX_CONTENT_BYTES) return { scanned: false, hits: [] };
       const file = await open(target, "r");
       let bytes: Buffer;
       try { bytes = await file.readFile(); } finally { await file.close(); }
-      if (bytes.includes(0)) continue;
+      if (bytes.includes(0)) return { scanned: true, hits: [] };
+      const hits: { path: string; line: number; text: string }[] = [];
       const lines = bytes.toString("utf8").split("\n");
       for (let index = 0; index < lines.length; index++) {
         const line = lines[index]!;
@@ -135,10 +162,28 @@ export async function searchWorkspaceFiles(cwd: string, query: unknown, mode: un
         if (at < 0) continue;
         // Keep the match visible in long lines.
         const from = Math.max(0, at - 60);
-        results.push({ path, line: index + 1, text: (from ? "…" : "") + line.slice(from, from + MAX_LINE_TEXT).replace(/\r$/u, "") });
-        if (results.length >= MAX_CONTENT_RESULTS) break;
+        hits.push({ path, line: index + 1, text: (from ? "…" : "") + line.slice(from, from + MAX_LINE_TEXT).replace(/\r$/u, "") });
+        if (hits.length >= MAX_CONTENT_RESULTS) break;
       }
-    } catch { /* Files that vanish or cannot be read are skipped. */ }
+      return { scanned: true, hits };
+    } catch {
+      /* Files that vanish or cannot be read are skipped. */
+      return { scanned: false, hits: [] };
+    }
+  };
+  for (let offset = 0; offset < paths.length; offset += CONTENT_BATCH_SIZE) {
+    if (results.length >= MAX_CONTENT_RESULTS || scanned >= MAX_CONTENT_FILES || Date.now() > deadline) { stopped = true; break; }
+    const remainingFiles = Math.min(CONTENT_BATCH_SIZE, MAX_CONTENT_FILES - scanned);
+    const batch = paths.slice(offset, offset + remainingFiles);
+    const outcomes = await Promise.all(batch.map(scanFile));
+    for (const outcome of outcomes) {
+      if (outcome.scanned) scanned++;
+      for (const hit of outcome.hits) {
+        if (results.length >= MAX_CONTENT_RESULTS) { stopped = true; break; }
+        results.push(hit);
+      }
+      if (stopped) break;
+    }
   }
   return { kind: "content", results, truncated: stopped };
 }

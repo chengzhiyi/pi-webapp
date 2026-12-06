@@ -109,10 +109,18 @@ export class WebPluginRuntime {
     const run: RuntimeRun = { sessionId, generation: ++this.generation, controller: new AbortController(), scopes: [] };
     this.run = run;
     this.update(empty(run.generation, sessionId));
+    const loaded: LoadedPlugin[] = [];
+    const errors: string[] = [];
+    const recordError = (pluginId: string, stage: string, error: unknown) => {
+      const message = `plugin=${pluginId} session=${run.sessionId} generation=${run.generation} stage=${stage}: ${error instanceof Error ? error.message : String(error)}`;
+      (this.environment.report ?? console.error)(message);
+      errors.push(message);
+    };
     try {
       const catalog = await waitFor(Promise.resolve().then(getCatalog), run.controller.signal);
       if (this.run !== run) return;
-      for (const message of catalog.errors) this.error(run, "catalog", "discover", message);
+      for (const message of catalog.errors) recordError("catalog", "discover", message);
+      const registeredKinds = new Set<string>();
       for (const item of catalog.plugins) {
         if (this.run !== run) break;
         const scope = new ActivationScope(error => this.error(run, item.id, "dispose", error));
@@ -130,7 +138,6 @@ export class WebPluginRuntime {
           }
           if (this.run !== run) break;
           stage = "activate";
-          const registeredKinds = new Set(this.snapshot.plugins.flatMap(plugin => plugin.definition.workbench?.panels.map(panel => panel.kind) ?? []));
           if (definition.workbench?.panels.some(panel => registeredKinds.has(panel.kind))) throw new Error("Workbench panel kind already registered");
           const result: unknown = definition.activate(context);
           if (result !== undefined) {
@@ -139,14 +146,15 @@ export class WebPluginRuntime {
             throw new Error("activate must be synchronous and return void");
           }
           if (this.run !== run) { scope.dispose(); break; }
-          this.update({ ...this.snapshot, plugins: [...this.snapshot.plugins, { id: item.id, definition, instanceId: `${run.generation}/${item.id}` }] });
+          for (const panel of definition.workbench?.panels ?? []) registeredKinds.add(panel.kind);
+          loaded.push({ id: item.id, definition, instanceId: `${run.generation}/${item.id}` });
         } catch (error) {
-          if (this.run === run) this.error(run, item.id, stage, error);
+          if (this.run === run) recordError(item.id, stage, error);
           scope.dispose();
         }
       }
-    } catch (error) { if (this.run === run) this.error(run, "catalog", "discover", error); }
-    if (this.run === run) this.update({ ...this.snapshot, ready: true });
+    } catch (error) { if (this.run === run) recordError("catalog", "discover", error); }
+    if (this.run === run) this.update({ sessionId, generation: run.generation, plugins: loaded, errors, ready: true });
   }
   dispose() {
     const run = this.run;

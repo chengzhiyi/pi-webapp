@@ -22,9 +22,20 @@ function buildLongMessages(prefix: string, turnCount: number): ViewMessage[] {
         id: `${prefix}-a-${i}`,
         role: "assistant",
         timestamp: new Date(base + i * 2_000 + 1_000).toISOString(),
-        blocks: [{ kind: "text", text: `### ${prefix} reply ${i}\n\nParagraph with **markdown** and \`inline_code_${i}\`.\n\n\`\`\`ts\nexport const turn_${i} = ${i};\n\`\`\`` }],
+        blocks: [
+          { kind: "toolCall", toolCallId: `${prefix}-call-${i}`, toolName: "bash", text: JSON.stringify({ command: `echo ${i}` }) },
+          { kind: "text", text: `### ${prefix} reply ${i}\n\nParagraph with **markdown** and \`inline_code_${i}\`.\n\n\`\`\`ts\nexport const turn_${i} = ${i};\n\`\`\`` },
+        ],
         usage: { input: 500, output: 120, cacheRead: 400, cacheWrite: 0, totalTokens: 1020, cost: 0.001 },
         model: "example/model",
+      },
+      {
+        id: `${prefix}-r-${i}`,
+        role: "tool",
+        toolCallId: `${prefix}-call-${i}`,
+        toolName: "bash",
+        timestamp: new Date(base + i * 2_000 + 1_200).toISOString(),
+        blocks: [{ kind: "text", text: `tool output ${i} ${"x".repeat(4096)}` }],
       },
     );
   }
@@ -127,6 +138,13 @@ test("long conversation switch renders windowed turns quickly, expands earlier t
     await expect(page.getByText("A reply 90", { exact: false })).toBeVisible();
     await expect(turns).toHaveCount(30);
     expect(pluginManagementRequests).toBe(1);
+
+    // Trajectory tab renders cleanly and caps inline tool result previews instead of dumping multi-KB text into table cells.
+    await page.getByRole("tab", { name: "Trajectory", exact: true }).click();
+    const firstResultCell = page.locator("table[aria-label='Trajectory records'] tbody tr[data-kind='tool']").first();
+    await expect(firstResultCell).toBeVisible();
+    const cellTextLength = await firstResultCell.evaluate((el) => el.textContent?.length ?? 0);
+    expect(cellTextLength).toBeLessThan(600);
     expect(errors).toEqual([]);
   } finally {
     await bridge.close();

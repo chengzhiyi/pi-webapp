@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, realpath, rm, unlink, appendFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, unlink, appendFile, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +10,12 @@ import { clearSessionIndexCache, listAllSessions, sessionIndexStats } from "../s
 import { sessionsForWorkspace } from "../src/host/server/sessions/sessions-for-workspace.ts";
 import { WorkspaceSessions } from "../src/host/server/sessions/workspace-sessions.ts";
 import { startBridge, type BridgeEvent, type BridgeHost } from "../src/host/server/transport/bridge.ts";
+import { WebPluginRuntime } from "../src/host/client/plugin-manager.ts";
 import { conversationTurns, sameMessages, sameTurn, sameTurnResults, toolResults } from "../src/host/client/conversation-turns.ts";
 import type { ViewMessage } from "../src/host/client/pi-bridge.ts";
+import { clearWorkspaceSearchCache, searchWorkspaceFiles } from "../src/plugins/builtin/files/server/workspace-search.ts";
+import { workspaceGitDiff } from "../src/plugins/builtin/git/server/workspace-git.ts";
+import { workspaceGitCommitDiff } from "../src/plugins/builtin/git/server/workspace-git-history.ts";
 import { controlledReply } from "./helpers/controlled-reply.ts";
 
 const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
@@ -325,4 +330,145 @@ test("perf: structural sameMessages / sameTurn / toolResults scale cleanly on 10
   mutatedResults.set("call-10", { ...resultsB.get("call-10")!, blocks: [{ kind: "text", text: "changed" }] });
   assert.equal(sameTurnResults(turnsA[10]!, resultsA, mutatedResults), false);
   assert.equal(sameTurnResults(turnsA[11]!, resultsA, mutatedResults), true);
+});
+
+test("perf: cross-project switching shares ModelRuntime and reuses blank chats even after viewing history", { timeout: 15_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-projects-"));
+  const savedAgent = process.env.PI_CODING_AGENT_DIR;
+  const savedDev = process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = "";
+  const host = new WorkspaceSessions(() => {}, () => undefined);
+  try {
+    const projects: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const dir = join(root, `project-${i}`);
+      await mkdir(dir);
+      projects.push(await realpath(dir));
+    }
+
+    await host.open(projects[0]!, "new");
+    const runtime0 = host.session!.modelRuntime;
+    const blank0Id = host.snapshot().sessionId;
+
+    const switchStart = performance.now();
+    for (let i = 1; i < projects.length; i++) {
+      await host.open(projects[i]!, "new");
+      assert.equal(host.session!.modelRuntime, runtime0, "untrusted projects must share one ModelRuntime per agentDir");
+    }
+    const multiProjectMs = performance.now() - switchStart;
+    assert.ok(multiProjectMs < 1_000, `opening 3 additional projects took ${multiProjectMs.toFixed(1)}ms, expected < 1000ms`);
+
+    // Create and open a non-blank history session in project-0 so selectedByWorkspace points to history.
+    const history = SessionManager.create(projects[0]!);
+    appendSyntheticTurn(history, 0, 256, Date.now());
+    await host.open(projects[0]!, { sessionFile: history.getSessionFile()! });
+    assert.notEqual(host.snapshot().sessionId, blank0Id);
+
+    // Hero project picker reuseBlank() must still locate and reuse project-0's retained blank chat in < 50ms.
+    const reuseStart = performance.now();
+    const reused = await host.reuseBlank(projects[0]!);
+    const reuseMs = performance.now() - reuseStart;
+    assert.equal(reused, true, "reuseBlank must find any retained blank chat for the target workspace");
+    assert.equal(host.snapshot().sessionId, blank0Id);
+    assert.ok(reuseMs < 50, `reuseBlank took ${reuseMs.toFixed(1)}ms, expected < 50ms`);
+  } finally {
+    await host.dispose();
+    if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = savedAgent;
+    if (savedDev === undefined) delete process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS; else process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = savedDev;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: WebPluginRuntime batches plugin activations into a single ready update", async () => {
+  const plugins = Array.from({ length: 6 }, (_, i) => ({ id: `plugin-${i}`, client: `/plugin-${i}.js` }));
+  let notifications = 0;
+  const runtime = new WebPluginRuntime({
+    loadModule: async (url) => {
+      const id = url.slice(1, -3);
+      return { default: { id, apiVersion: 1, activate() {} } };
+    },
+    loadStyle: async () => () => {},
+    report: () => {},
+  });
+  const unsub = runtime.subscribe(() => { notifications++; });
+  try {
+    await runtime.start("s-batch", async () => ({ plugins, errors: [] }));
+    assert.equal(runtime.getSnapshot().plugins.length, 6);
+    assert.equal(runtime.getSnapshot().ready, true);
+    assert.equal(notifications, 2, "start() should emit only initial reset + single batched ready snapshot");
+  } finally {
+    unsub();
+    runtime.dispose();
+  }
+});
+
+test("perf: parallel workspace content search and cached name search stay fast on hundreds of files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-search-"));
+  clearWorkspaceSearchCache();
+  try {
+    await mkdir(join(root, "src"), { recursive: true });
+    await Promise.all(Array.from({ length: 240 }, (_, i) =>
+      writeFile(join(root, "src", `module-${String(i).padStart(3, "0")}.ts`),
+        i === 180 ? "export const needleToken = 'PERF_MATCH_TARGET';\n" : `export const value_${i} = ${i};\n${"// filler\n".repeat(40)}`),
+    ));
+
+    const contentStart = performance.now();
+    const content = await searchWorkspaceFiles(root, "PERF_MATCH_TARGET", "content");
+    const contentMs = performance.now() - contentStart;
+    assert.equal(content.kind, "content");
+    assert.deepEqual(content.results, [{ path: "src/module-180.ts", line: 1, text: "export const needleToken = 'PERF_MATCH_TARGET';" }]);
+    assert.ok(contentMs < 1_000, `parallel content search across 240 files took ${contentMs.toFixed(1)}ms, expected < 1000ms`);
+
+    const nameStart = performance.now();
+    for (const q of ["mod", "modu"]) {
+      const res = await searchWorkspaceFiles(root, q, "name");
+      assert.equal(res.results.length, 100);
+      assert.equal(res.truncated, true);
+    }
+    const exact = await searchWorkspaceFiles(root, "module-180", "name");
+    assert.ok(exact.results.some((r) => r.path === "src/module-180.ts"));
+    const nameMs = performance.now() - nameStart;
+    assert.ok(nameMs < 200, `3 cached name searches took ${nameMs.toFixed(1)}ms, expected < 200ms`);
+  } finally {
+    clearWorkspaceSearchCache();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: scoped Git working-tree diff and commit diff stay fast with many untracked and committed files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-git-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "perf@example.com"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Perf Test"], { cwd: root });
+    await mkdir(join(root, "files"), { recursive: true });
+    await Promise.all(Array.from({ length: 40 }, (_, i) => writeFile(join(root, "files", `f-${i}.txt`), `line 1 of ${i}\n`)));
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: root });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+
+    // Create 150 untracked files plus 1 unstaged tracked modification.
+    await mkdir(join(root, "untracked"), { recursive: true });
+    await Promise.all([
+      writeFile(join(root, "files", "f-0.txt"), "line 1 of 0\nmodified line 2\n"),
+      ...Array.from({ length: 150 }, (_, i) => writeFile(join(root, "untracked", `u-${i}.txt`), `untracked ${i}\n`)),
+    ]);
+
+    const diffStart = performance.now();
+    const diff = await workspaceGitDiff(root, "files/f-0.txt", "unstaged");
+    const diffMs = performance.now() - diffStart;
+    assert.equal(diff.kind, "text");
+    assert.match(diff.patch, /\+modified line 2/);
+    assert.ok(diffMs < 1_000, `scoped unstaged git diff took ${diffMs.toFixed(1)}ms, expected < 1000ms`);
+
+    const commitDiffStart = performance.now();
+    const commitDiff = await workspaceGitCommitDiff(root, head, "files/f-10.txt");
+    const commitDiffMs = performance.now() - commitDiffStart;
+    assert.equal(commitDiff.kind, "text");
+    assert.match(commitDiff.patch, /\+line 1 of 10/);
+    assert.ok(commitDiffMs < 1_000, `scoped commit git diff took ${commitDiffMs.toFixed(1)}ms, expected < 1000ms`);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
