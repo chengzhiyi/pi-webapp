@@ -4,7 +4,7 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
-## Desktop build 19 · pi 0.1.60 · 2026-12-06 {#build-19}
+## Desktop build 20 · pi 0.1.60 · 2026-12-07 {#build-20}
 
 - On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It keeps the previous build for rollback and requires an installer with the project's update key.
 

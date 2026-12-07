@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp 使用指南
 
 release:
-  label: 桌面构建 19
+  label: 桌面构建 20
   text: 退出自动更新、悬浮输入框与界面优化
-  link: /zh/changelog#build-19
+  link: /zh/changelog#build-20
 
 hero:
   name: pi-webapp
