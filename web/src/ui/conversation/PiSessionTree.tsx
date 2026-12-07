@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { SessionTreeNavigateRequest, SessionTreeView } from "../../../../src/contracts/bridge-contract.ts";
+import type { SessionTreeNavigateRequest, SessionTreeView } from "#contracts/bridge-contract.ts";
 import { showToast } from "../primitives/index.ts";
 import { localize as t } from "../locale/preference.ts";
 import {

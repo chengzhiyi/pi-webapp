@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { UpdateStatus, UpdateChannel, UpdateRequest } from "../../../../src/host/client/pi-bridge.ts";
+import type { UpdateStatus, UpdateChannel, UpdateRequest } from "#host-client/pi-bridge.ts";
 import { useLocale, textFor } from "../locale/preference.ts";
 import { updateErrorMessage } from "./update-error.ts";
-import { reportError } from "../../../../src/host/client/telemetry.ts";
+import { reportError } from "#host-client/telemetry.ts";
 
 export interface AppUpdateActions {
   getUpdate: () => Promise<UpdateStatus>;

@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MenuSurface } from "../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { Tooltip } from "../../../web/src/ui/primitives/Tooltip.tsx";
-import { IconQuestionOutline14 } from "../../../web/src/ui/primitives/icons/index.tsx";
-import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
-import { helpLinks } from "../../../web/src/ui/settings/help-links.ts";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { Tooltip } from "#ui/primitives/Tooltip.tsx";
+import { IconQuestionOutline14 } from "#ui/primitives/icons/index.tsx";
+import { useLocale, textFor } from "#ui/locale/preference.ts";
+import { helpLinks } from "#ui/settings/help-links.ts";
 import rows from "./pi-workspaces.module.css";
 import css from "./PiHelpMenu.module.css";
 

@@ -1,7 +1,7 @@
 import { defineWebPlugin } from "@chengzhiyi/pi-web-protocol";
-import type { WorkbenchPluginDefinition } from "../../../../contracts/workbench.ts";
-import { FileTypeIcon } from "../../../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { IconFolderCloseRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
+import type { WorkbenchPluginDefinition } from "#contracts/workbench.ts";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
+import { IconFolderCloseRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { metadata } from "../contract/manifest.ts";
 import { WorkspaceFileTab, WorkspaceFiles, createWorkspaceTree } from "./WorkspaceFiles.tsx";
 import type { WorkspaceFileListing } from "../contract/workspace-files.ts";

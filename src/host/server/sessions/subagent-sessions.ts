@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseSessionEntries, type SessionInfo } from "@earendil-works/pi-coding-agent";
-import type { SubagentSessionView, ViewMessage } from "../../../contracts/bridge-contract.ts";
+import type { SubagentSessionView, ViewMessage } from "#contracts/bridge-contract.ts";
 import { projectEntry } from "./view.ts";
 
 interface Dispatch {

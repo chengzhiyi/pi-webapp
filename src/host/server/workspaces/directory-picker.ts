@@ -2,8 +2,8 @@ import { mkdir, opendir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
-import type { DirectoryEntry, DirectoryListing } from "../../../contracts/bridge-contract.ts";
-export type { DirectoryEntry, DirectoryListing } from "../../../contracts/bridge-contract.ts";
+import type { DirectoryEntry, DirectoryListing } from "#contracts/bridge-contract.ts";
+export type { DirectoryEntry, DirectoryListing } from "#contracts/bridge-contract.ts";
 
 function fullyQualified(path: string): boolean {
   return process.platform === "win32"

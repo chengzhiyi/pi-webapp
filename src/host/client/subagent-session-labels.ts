@@ -1,5 +1,5 @@
 import type { SubagentSessionView, WorkspaceSessionView } from "../../contracts/bridge-contract.ts";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 
 export function subagentStatusText(status: SubagentSessionView["status"]) {
   switch (status) {

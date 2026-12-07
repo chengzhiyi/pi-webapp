@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { answerTerminalApproval, TerminalSession } from "./terminal-session.ts";
 import { TerminalApproval, terminalApproval } from "./TerminalApproval.tsx";
-import { localize as t, useLocale } from "../../../../../web/src/ui/locale/preference.ts";
-import { Button } from "../../../../../web/src/ui/shared/primitives/Button.tsx";
+import { localize as t, useLocale } from "#ui/locale/preference.ts";
+import { Button } from "#ui/shared/primitives/Button.tsx";
 import "@xterm/xterm/css/xterm.css";
 import css from "./workspace-terminal.module.css";
 

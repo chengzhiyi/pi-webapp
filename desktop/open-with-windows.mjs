@@ -268,8 +268,8 @@ export function createWindowsOpenWith({ platform = process.platform, systemRoot 
       const output = await new Promise((resolve, reject) => {
         const child = exec(exe, args, { cwd: system32, shell: false, windowsHide: true, timeout: 10_000, maxBuffer: 512 * 1024 },
           (error, stdout) => error ? reject(error) : resolve(stdout));
-        child.stdin.on("error", reject);
-        child.stdin.end(JSON.stringify(input), "utf8");
+        child.stdin?.on("error", reject);
+        child.stdin?.end(JSON.stringify(input), "utf8");
       });
       return JSON.parse(output);
     } catch {

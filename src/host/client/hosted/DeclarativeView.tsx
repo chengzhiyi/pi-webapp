@@ -9,11 +9,11 @@ import {
   type HostedDeclarativeRenderInput,
   type HostedDeclarativeView,
 } from "@chengzhiyi/pi-web-protocol";
-import type { HostedPluginCard } from "../../../contracts/hosted-plugins.ts";
-import type { ToolViewProps } from "../../../contracts/workbench.ts";
-import { Button } from "../../../../web/src/ui/primitives/Button.tsx";
-import { Modal } from "../../../../web/src/ui/primitives/Modal.tsx";
-import { showToast } from "../../../../web/src/ui/primitives/Toast.tsx";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
+import type { ToolViewProps } from "#contracts/workbench.ts";
+import { Button } from "#ui/primitives/Button.tsx";
+import { Modal } from "#ui/primitives/Modal.tsx";
+import { showToast } from "#ui/primitives/Toast.tsx";
 import { hostedApi } from "./api.ts";
 import { HostedToolCard } from "./ToolCard.tsx";
 import css from "./declarative-view.module.css";

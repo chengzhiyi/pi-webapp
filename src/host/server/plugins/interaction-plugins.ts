@@ -1,4 +1,4 @@
-import { BUILTIN_IDS } from "../../../contracts/plugins.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 
 /**
  * Whether a plugin may ask the user through the session's interaction host, and have the answer

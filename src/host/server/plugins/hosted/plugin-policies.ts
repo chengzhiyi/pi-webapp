@@ -1,4 +1,4 @@
-import type { HostedContribution } from "../../../../contracts/hosted-plugins.ts";
+import type { HostedContribution } from "#contracts/hosted-plugins.ts";
 import { HostedPluginError } from "./errors.ts";
 import type { JobsPolicy } from "./capabilities/jobs.ts";
 

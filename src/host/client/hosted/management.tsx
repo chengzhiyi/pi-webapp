@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { OFFICIAL_HOSTED_PLUGIN, type HostedPluginCard, type HostedPluginCatalog, type HostedManageOperation } from "../../../contracts/hosted-plugins.ts";
+import { OFFICIAL_HOSTED_PLUGIN, type HostedPluginCard, type HostedPluginCatalog, type HostedManageOperation } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "./api.ts";
 import { PendingViews } from "./PendingViews.tsx";
 import { HostedPluginIcon } from "./PluginIcon.tsx";
-import { Button } from "../../../../web/src/ui/primitives/Button.tsx";
-import { Modal } from "../../../../web/src/ui/primitives/Modal.tsx";
-import { showToast } from "../../../../web/src/ui/primitives/Toast.tsx";
-import { writeClipboard } from "../../../../web/src/ui/shared/primitives/clipboard.ts";
+import { Button } from "#ui/primitives/Button.tsx";
+import { Modal } from "#ui/primitives/Modal.tsx";
+import { showToast } from "#ui/primitives/Toast.tsx";
+import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
 import rows from "../PluginManagementPage.module.css";
 import css from "./management.module.css";
 import { managementConfirmation, type ConfirmationOperation } from "./confirmation.ts";

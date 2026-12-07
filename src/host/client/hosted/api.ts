@@ -1,6 +1,6 @@
 import { accessToken } from "../access-token.ts";
 import { bridgeFetch } from "../telemetry-fetch.ts";
-import type { HostedActionInput, HostedManageInput, HostedPluginCatalog, HostedPendingView, HostedViewInput, HostedViewReply } from "../../../contracts/hosted-plugins.ts";
+import type { HostedActionInput, HostedManageInput, HostedPluginCatalog, HostedPendingView, HostedViewInput, HostedViewReply } from "#contracts/hosted-plugins.ts";
 export async function hostedRequest<T>(path: string, input?: unknown, signal?: AbortSignal): Promise<T> {
   const token = accessToken();
   const { response } = await bridgeFetch(`/api/hosted-plugins${path}`, { method: input === undefined ? "GET" : "POST", credentials: "same-origin", signal,

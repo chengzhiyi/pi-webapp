@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ManagedPlugin, PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
-import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
-import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
-import { ExcalidrawIcon } from "../../../web/src/ui/primitives/ExcalidrawIcon.tsx";
-import { Tooltip } from "../../../web/src/ui/primitives/Tooltip.tsx";
-import { showToast } from "../../../web/src/ui/primitives/Toast.tsx";
-import { IconBranchOutlineRegular, IconFolderCloseRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
+import { useLocale, textFor } from "#ui/locale/preference.ts";
+import { Modal } from "#ui/primitives/Modal.tsx";
+import { ExcalidrawIcon } from "#ui/primitives/ExcalidrawIcon.tsx";
+import { Tooltip } from "#ui/primitives/Tooltip.tsx";
+import { showToast } from "#ui/primitives/Toast.tsx";
+import { IconBranchOutlineRegular, IconFolderCloseRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 import css from "./PluginManagementPage.module.css";
 import { HostedPluginManagement } from "./hosted/management.tsx";
 

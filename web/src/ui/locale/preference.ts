@@ -24,7 +24,7 @@ function publish(next: Locale) {
   if (locale === next) return;
   locale = next;
   if (typeof document !== "undefined") document.documentElement.lang = next === "zh" ? "zh-CN" : "en";
-  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => { listener(); });
 }
 
 export function installLocalePreference() {

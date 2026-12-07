@@ -1,4 +1,4 @@
-import type { BridgeEvent } from "../../../contracts/bridge-contract.ts";
+import type { BridgeEvent } from "#contracts/bridge-contract.ts";
 
 // Allow one large snapshot regardless of size; disconnect only when subsequent
 // events find too much already queued. Reconnecting starts from a fresh snapshot.

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ViewBlock, ViewMessage, ViewUsage } from "../../../../src/host/client/pi-bridge.ts";
+import type { ViewBlock, ViewMessage, ViewUsage } from "#host-client/pi-bridge.ts";
 import { DisclosureRow } from "../primitives/DisclosureRow.tsx";
 import { TerminalBlock } from "../primitives/TerminalBlock.tsx";
 import { useCopyFeedback } from "../primitives/use-copy-feedback.ts";
@@ -79,12 +79,12 @@ export function UsagePill({ usage, model }: { usage: ViewUsage; model: string | 
     };
     place();
     const close = (event: MouseEvent) => { if (!root.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const onEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
     document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", escape);
+    document.addEventListener("keydown", onEscape);
     document.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
-    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape); document.removeEventListener("scroll", place, true); window.removeEventListener("resize", place); };
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", onEscape); document.removeEventListener("scroll", place, true); window.removeEventListener("resize", place); };
   }, [open]);
   const billedInput = usage.input + usage.cacheRead + usage.cacheWrite;
   const cacheHit = billedInput > 0 ? Math.round(usage.cacheRead / billedInput * 100) : null;

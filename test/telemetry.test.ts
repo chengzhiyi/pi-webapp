@@ -167,12 +167,12 @@ test("login failures retain correlation without capturing provider prompts or cr
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(login.get(started.id)?.errorId, "a".repeat(32));
   assert.equal(errors.length, 1);
-  assert.equal((errors[0]?.context as { requestId?: string }).requestId, "request-login");
+  assert.equal((errors[0]?.context as { requestId?: string } | undefined)?.requestId, "request-login");
   assert.ok(!JSON.stringify(errors).includes("private unquoted API key"));
   const cancelled = login.start("example", "oauth", async (_id, _method, interaction) => { await interaction.prompt({ type: "text", message: "private prompt" }); });
   login.cancel(cancelled.id);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(errors.length, 1);
-  assert.equal((errors[0]?.context as { requestId?: string }).requestId, "request-login");
+  assert.equal((errors[0]?.context as { requestId?: string } | undefined)?.requestId, "request-login");
   login.close();
 });

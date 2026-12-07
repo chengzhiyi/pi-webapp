@@ -42,13 +42,16 @@ export class HostedAgentAdapter {
   private sdkContract?: HostedSdkAssessment;
   private verification?: Promise<HostedSdkAssessment>;
   verifyCompatibility(): Promise<HostedSdkAssessment> {
-    return this.verification ??= verifyHostedSdkContract().then(result => {
-      this.sdkContract = result;
-      for (const binding of this.bindings) if (binding.ready && !binding.disposed) {
-        try { this.publish(binding); } catch { binding.compatible = false; binding.missing = ["sdk-tool-publication"]; }
-      }
-      return result;
-    });
+    if (!this.verification) {
+      this.verification = verifyHostedSdkContract().then(result => {
+        this.sdkContract = result;
+        for (const binding of this.bindings) if (binding.ready && !binding.disposed) {
+          try { this.publish(binding); } catch { binding.compatible = false; binding.missing = ["sdk-tool-publication"]; }
+        }
+        return result;
+      });
+    }
+    return this.verification;
   }
   constructor(service: HostedAgentService) {
     this.service = service;

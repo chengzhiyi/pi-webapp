@@ -1,4 +1,4 @@
-import type { HostedMount, HostedViewIdentity } from "../../../contracts/hosted-plugins.ts";
+import type { HostedMount, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
 
 interface Response { type: "response"; id: string; ok: boolean; value?: unknown; error?: { code: string; message: string; status?: number; reason?: string } }
 export type FrameHostCall = (method: string, input: unknown) => Promise<unknown>;

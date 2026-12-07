@@ -87,7 +87,8 @@ export async function validateHostedPackage(directory: string, expectedId?: stri
     const ext = item.path.split(".").at(-1)!;
     if (!mimeByExtension[ext]?.includes(item.mime)) reject("Unsupported resource MIME");
     const limit = ext === "js" || ext === "mjs" || ext === "cjs" ? RESOURCE_LIMITS.js : ext === "css" ? RESOURCE_LIMITS.css : ["woff", "woff2", "ttf", "otf"].includes(ext) ? RESOURCE_LIMITS.font : ext === "wasm" ? RESOURCE_LIMITS.wasm : RESOURCE_LIMITS.other;
-    if (item.bytes > limit || (total += item.bytes) > RESOURCE_LIMITS.total) reject("Resource budget exceeded");
+    total += item.bytes;
+    if (item.bytes > limit || total > RESOURCE_LIMITS.total) reject("Resource budget exceeded");
     const bytes = await regularFile(root, item.path, limit);
     if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) reject("Resource integrity mismatch");
     resources.set(item.path, Object.freeze({ ...item }));

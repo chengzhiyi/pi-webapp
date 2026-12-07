@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
-import { DirectoryBrowser } from "../../../web/src/ui/workspace/DirectoryBrowser.tsx";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { DirectoryBrowser } from "#ui/workspace/DirectoryBrowser.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
 
 function translate(key: string, params?: Record<string, string>) {
   const copy: Record<string, string> = {

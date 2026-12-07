@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { AuthInteraction } from "@earendil-works/pi-ai";
-import type { DiagnosticFields, ErrorCorrelation } from "../../../contracts/telemetry.ts";
+import type { DiagnosticFields, ErrorCorrelation } from "#contracts/telemetry.ts";
 
-import type { LoginMethod, LoginView } from "../../../contracts/bridge-contract.ts";
-export type { LoginMethod, LoginPrompt, LoginView, ProviderView } from "../../../contracts/bridge-contract.ts";
+import type { LoginMethod, LoginView } from "#contracts/bridge-contract.ts";
+export type { LoginMethod, LoginPrompt, LoginView, ProviderView } from "#contracts/bridge-contract.ts";
 
 /** The web button already chooses browser sign-in, so skip Pi's redundant method picker. */
 export function preferBrowserLogin(providerId: string, method: LoginMethod, interaction: AuthInteraction): AuthInteraction {

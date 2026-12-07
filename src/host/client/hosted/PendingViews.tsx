@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { HostedPendingView } from "../../../contracts/hosted-plugins.ts";
-import { Button } from "../../../../web/src/ui/primitives/Button.tsx";
+import type { HostedPendingView } from "#contracts/hosted-plugins.ts";
+import { Button } from "#ui/primitives/Button.tsx";
 import { hostedApi } from "./api.ts";
 import css from "./management.module.css";
 

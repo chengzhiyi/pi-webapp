@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import type { WorkspaceView } from "../../../contracts/bridge-contract.ts";
-export type { WorkspaceView } from "../../../contracts/bridge-contract.ts";
+import type { WorkspaceView } from "#contracts/bridge-contract.ts";
+export type { WorkspaceView } from "#contracts/bridge-contract.ts";
 
 export class WorkspaceUnavailableError extends Error {
   constructor() { super("工作区目录不可用，请恢复目录或从列表移除后重新添加"); }

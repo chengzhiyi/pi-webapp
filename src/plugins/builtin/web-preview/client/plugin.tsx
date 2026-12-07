@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { defineWebPlugin } from "@chengzhiyi/pi-web-protocol";
-import { IconGlobeOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
-import type { WorkbenchPluginDefinition } from "../../../../contracts/workbench.ts";
+import { IconGlobeOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import type { WorkbenchPluginDefinition } from "#contracts/workbench.ts";
 import { desktopWebPreview } from "./desktop-api.ts";
 import { webPreviewModel } from "./preview-model.ts";
 import { WebPreview } from "./WebPreview.tsx";

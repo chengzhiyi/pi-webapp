@@ -1,7 +1,7 @@
 import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, type AgentSession, type EventBusController, type ExtensionContext, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
 import { acceptsInteraction } from "../plugins/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { BUILTIN_IDS } from "../../../contracts/plugins.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
@@ -15,13 +15,13 @@ import { requireWorkspaceDirectory } from "../workspaces/workspaces.ts";
 import { LifecycleQueue, closeAgentSession } from "./lifecycle.ts";
 import { resumeMessage } from "./execution-control.ts";
 import { assertPromptDelivery } from "./prompt-delivery.ts";
-import type { PromptDelivery, QueuedPromptAction, SessionTreeNavigateRequest, SessionTreeNavigateResult, SessionTreeView } from "../../../contracts/bridge-contract.ts";
+import type { PromptDelivery, QueuedPromptAction, SessionTreeNavigateRequest, SessionTreeNavigateResult, SessionTreeView } from "#contracts/bridge-contract.ts";
 import { EditablePromptQueue, PromptQueueError } from "./editable-prompt-queue.ts";
 import { sessionRuntimePaths } from "../plugins/plugin-runtime-paths.ts";
 import { ExtensionFactoryCache } from "./extension-factory-cache.ts";
 import type { BridgeEvent } from "../transport/bridge.ts";
-import { opaqueError, type DiagnosticFields, type ErrorCorrelation } from "../../../contracts/telemetry.ts";
-import { ToolDiagnostics } from "../../../platform/telemetry/tool-diagnostics.ts";
+import { opaqueError, type DiagnosticFields, type ErrorCorrelation } from "#contracts/telemetry.ts";
+import { ToolDiagnostics } from "#platform/telemetry/tool-diagnostics.ts";
 import { assertModelAdmission, installModelTransport } from "../models/model-transport.ts";
 import type { ModelNetworkDiagnostic } from "../../../../bin/model-network.mjs";
 
@@ -701,7 +701,7 @@ export class WorkspaceSessions {
     const runtime = this.runtimes.get(id);
     return !this.disposed && runtime?.detached && !runtime.closing ? runtime : null;
   }
-  detachedOwner(id: string): string | null { return this.detachedRuntime(id)?.detached!.owner ?? null; }
+  detachedOwner(id: string): string | null { return this.detachedRuntime(id)?.detached?.owner ?? null; }
   detachedCount(owner: string): number { return [...this.runtimes.values()].filter(r => r.detached?.owner === owner && !r.closing).length; }
   /** `execute` restores the tools the session had before it was restricted; it is the caller's job to have authorized that. */
   async sendDetached(id: string, text: string, execute: boolean): Promise<void> {

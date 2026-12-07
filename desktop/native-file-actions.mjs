@@ -56,8 +56,8 @@ function createSystemShell(platform, systemRoot, runFile, spawnProcess) {
     && path.slice(3).split(/[\\/]/).every(part => !/^CON(?:IN|OUT)\$ *(?:\.|$)/i.test(part))
     && win32.normalize(path) === path;
   let root = typeof systemRoot === "string" ? systemRoot.replaceAll("/", "\\") : undefined;
-  if (root?.length > 3 && root.endsWith("\\")) root = root.slice(0, -1);
-  const explorer = explorerPath(root) && win32.join(root, "explorer.exe");
+  if (root && root.length > 3 && root.endsWith("\\")) root = root.slice(0, -1);
+  const explorer = root && explorerPath(root) ? win32.join(root, "explorer.exe") : false;
   const show = (path, select) => {
     if (!explorer || !explorerPath(path) || (path.length > 3 && path.endsWith("\\"))) return false;
     // No parent-folder fallback: /select targets exactly this absolute file.
@@ -147,7 +147,7 @@ export function createNativeFileActions({ platform = process.platform, realpath 
         if (currentRoot !== listed || await realpath(listed) !== root || await realpath(pathApi.join(root, ...target.segments)) !== path) return notFound();
         const current = await inspect(path);
         if (info.dev !== current.dev || info.ino !== current.ino || !trusted()) return failed();
-        if (await system.open(path, selected.nativeId, target.kind) === false) return failed();
+        if (await /** @type {any} */ (system.open)(path, selected.nativeId, target.kind) === false) return failed();
         return { ok: true };
       }
       if (target.kind === "file") {

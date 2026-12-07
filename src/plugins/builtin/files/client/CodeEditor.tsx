@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import type { CodeEditorHandle } from "./code-editor.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 let editorModule: Promise<typeof import("./code-editor.ts")> | undefined;
 const loadEditor = () => editorModule ??= import("./code-editor.ts");

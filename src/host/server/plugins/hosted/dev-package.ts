@@ -23,14 +23,15 @@ export async function snapshotDevPackage(directory: string, staging: string): Pr
       if (entry.isDirectory()) { await walk(child, depth + 1); continue; }
       if (!entry.isFile()) throw new HostedPluginError("invalid_package", `Links and non-regular files are forbidden: ${child}`);
       const bytes = await regularFile(root, child, RESOURCE_LIMITS.js);
-      if ((total += bytes.length) > RESOURCE_LIMITS.total) throw new HostedPluginError("invalid_package", "Resource budget exceeded");
+      total += bytes.length;
+      if (total > RESOURCE_LIMITS.total) throw new HostedPluginError("invalid_package", "Resource budget exceeded");
       const target = join(staging, child);
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
       await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
       files.push([child, sha256(bytes)]);
     }
   }
-  let info;
+  let info: Awaited<ReturnType<typeof lstat>>;
   try { info = await lstat(join(root, "dist")); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HostedPluginError("dist_missing", "dist/ does not exist yet; build the plugin first");
     throw error;

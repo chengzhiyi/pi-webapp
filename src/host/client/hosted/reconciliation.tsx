@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { priorViews, forgetView, settleView, onlyLocalCopy, keepLocalCopyMs, retainViewForRecovery, discardView, recoveryDrafts, recoveryJournalProblem, type UnconfirmedView } from "./view-journal.ts";
 import { downloadFile } from "./download.ts";
 import { hostedApi } from "./api.ts";
-import { Modal } from "../../../../web/src/ui/primitives/Modal.tsx";
-import { Button } from "../../../../web/src/ui/primitives/Button.tsx";
+import { Modal } from "#ui/primitives/Modal.tsx";
+import { Button } from "#ui/primitives/Button.tsx";
 import css from "./reconciliation.module.css";
 
 /** Reconcile in the background even while management is closed. Records whose window is

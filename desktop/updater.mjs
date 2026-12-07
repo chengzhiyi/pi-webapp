@@ -9,13 +9,29 @@ export class DesktopUpdater {
   constructor({ current, platform = process.platform, arch = process.arch, packaged, appPath, cachePath,
     autoUpdater, showMessageBox, openExternal, revealFile, getBackend, beforeInstall,
     check = checkDesktopRelease, download = downloadDesktopAsset, signed = hasPublisherSignature, stage = stageNativeUpdate,
-    setProgress = () => {} }) {
-    Object.assign(this, { current, platform, arch, packaged, appPath, cachePath, autoUpdater, showMessageBox,
-      openExternal, revealFile, getBackend, beforeInstall, check, download, signed, stage, setProgress });
+    setProgress = /** @param {number} _progress */ (_progress) => {} }) {
+    this.current = current;
+    this.platform = platform;
+    this.arch = arch;
+    this.packaged = packaged;
+    this.appPath = appPath;
+    this.cachePath = cachePath;
+    this.autoUpdater = autoUpdater;
+    this.showMessageBox = showMessageBox;
+    this.openExternal = openExternal;
+    this.revealFile = revealFile;
+    this.getBackend = getBackend;
+    this.beforeInstall = beforeInstall;
+    this.check = check;
+    this.download = download;
+    this.signed = signed;
+    this.stage = stage;
+    this.setProgress = setProgress;
     this.busy = false;
     this.ready = null;
     this.nativeAttempted = false;
     this.nativeReady = false;
+    /** @type {string | null} */
     this.temporary = null;
     // Electron can emit late errors after a timed-out native attempt. Do not crash.
     autoUpdater.on("error", () => {});
@@ -46,7 +62,8 @@ export class DesktopUpdater {
       catch (error) { this.ready = null; throw error; }
       finally {
         this.setProgress(-1);
-        await rm(this.temporary, { recursive: true, force: true }); this.temporary = null; this.zipPath = null;
+        if (this.temporary) await rm(this.temporary, { recursive: true, force: true });
+        this.temporary = null; this.zipPath = null;
       }
     }
     await this.assertQuitSafe();

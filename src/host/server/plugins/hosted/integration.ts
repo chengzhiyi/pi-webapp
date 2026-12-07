@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
-import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "../../../../contracts/hosted-plugins.ts";
+import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "./agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "./views.ts";

@@ -1,4 +1,4 @@
-import { localize as t, useLocale } from "../../../web/src/ui/locale/preference.ts";
+import { localize as t, useLocale } from "#ui/locale/preference.ts";
 import { useEffect, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,

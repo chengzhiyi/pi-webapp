@@ -22,10 +22,13 @@ function environmentDispatcher(env) {
   }
   return new EnvHttpProxyAgent(options);
 }
-/** A neutral transport seam shared by registry downloads and model adapters.
+/**
+ * A neutral transport seam shared by registry downloads and model adapters.
  * autoClose gives EACH request its own lease, released on body completion,
  * cancellation or failure. Reusing this fetch never reuses an already closed
- * dispatcher. Explicit custom fetches retain ownership of their transport. */
+ * dispatcher. Explicit custom fetches retain ownership of their transport.
+ * @param {{ env?: NodeJS.ProcessEnv, onFailure?: (error: any, context: any) => void, fetchRequest?: typeof globalThis.fetch, autoClose?: boolean }} [options]
+ */
 export function createEnvironmentFetch({ env = process.env, onFailure = () => {}, fetchRequest = globalThis.fetch, autoClose = false } = {}) {
   let shared; const leases = new Set(), managed = fetchRequest === globalThis.fetch;
   const emit = (error, context) => { try { onFailure(error, context); } catch { /* Diagnostics cannot break transport. */ } };
@@ -78,8 +81,11 @@ export function createEnvironmentFetch({ env = process.env, onFailure = () => {}
  * process-global mutation. The response body owns the transport lease. */
 export const environmentFetch = (input, init) => createEnvironmentFetch({ autoClose: true }).fetch(input, init);
 
-/** Opt-in process scope for an owned launcher child only. Callers decide how to
- * report failures; this transport knows nothing about models or plugins. */
+/**
+ * Opt-in process scope for an owned launcher child only. Callers decide how to
+ * report failures; this transport knows nothing about models or plugins.
+ * @param {{ env?: NodeJS.ProcessEnv, onFailure?: (error: any, context: any) => void }} [options]
+ */
 export function configureEnvironmentProxy({ env = process.env, onFailure = () => {} } = {}) {
   const previous = getGlobalDispatcher(); let dispatcher;
   try { dispatcher = environmentDispatcher(env); }

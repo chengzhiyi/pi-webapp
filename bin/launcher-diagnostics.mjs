@@ -138,11 +138,14 @@ function bindPort(host, port) {
   return new Promise((resolveCheck, reject) => {
     const server = createServer(socket => socket.destroy());
     server.once("error", reject);
-    server.listen({ host, port, exclusive: true }, () => server.close(error => error ? reject(error) : resolveCheck()));
+    server.listen({ host, port, exclusive: true }, () => server.close(error => error ? reject(error) : resolveCheck(undefined)));
   });
 }
 
-/** Print checks and return whether they all passed. Invalid arguments throw. */
+/**
+ * Print checks and return whether they all passed. Invalid arguments throw.
+ * @param {{ args?: string[], readState: () => Promise<any>, agentDir: string, probePi: () => Promise<string | null> }} options
+ */
 export async function showDoctor({ args = [], readState, agentDir, probePi }) {
   const { host, port } = doctorArgs(args);
   let allGood = true;

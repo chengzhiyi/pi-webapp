@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatCapacity, parseCapacity } from "../../contracts/model-capacity.ts";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import type { ProviderModelChange, ProviderModelFields, ProviderModelRow, ProviderModelsView } from "./pi-bridge.ts";
 
 interface Props {

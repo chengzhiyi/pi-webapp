@@ -1,4 +1,4 @@
-import type { SessionTreeNodeView } from "../../../../src/contracts/bridge-contract.ts";
+import type { SessionTreeNodeView } from "#contracts/bridge-contract.ts";
 
 export type TreeFilterMode = "default" | "no-tools" | "user-only" | "labeled-only" | "all";
 

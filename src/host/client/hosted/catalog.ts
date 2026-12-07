@@ -1,4 +1,4 @@
-import type { HostedPluginCard } from "../../../contracts/hosted-plugins.ts";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 /** Pending-version/check/status refreshes must never remount an old editor or reset native undo. */
 export function retainHostedCards(incoming: HostedPluginCard[], previous: HostedPluginCard[]): HostedPluginCard[] {
   const next = incoming.filter(card => card.enabled && card.generation !== undefined && card.contribution && card.documentUrl && card.controllerUrl).map(card => {

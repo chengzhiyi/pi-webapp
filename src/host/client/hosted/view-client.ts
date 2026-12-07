@@ -1,4 +1,4 @@
-import type { HostedMount, HostedViewIdentity, HostedViewInput, HostedViewReply } from "../../../contracts/hosted-plugins.ts";
+import type { HostedMount, HostedViewIdentity, HostedViewInput, HostedViewReply } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "./api.ts";
 import { rememberView, forgetView, markViewConnecting } from "./view-journal.ts";
 import { FrameAdapter } from "./frame-adapter.ts";

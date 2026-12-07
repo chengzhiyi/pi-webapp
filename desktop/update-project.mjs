@@ -101,8 +101,19 @@ export class ProjectDesktopUpdate {
     profile, cachePath, helperPath, getBackend, showMessageBox, onChange = () => {},
     key = bundledProjectKey(), check = checkDesktopRelease, download = downloadDesktopAsset,
     stage = stageProjectInstaller, launch = launchProjectSwap }) {
-    Object.assign(this, { current, appPath, profile, cachePath, helperPath, getBackend, showMessageBox,
-      onChange, key, check, download, stage, launch });
+    this.current = current;
+    this.appPath = appPath;
+    this.profile = profile;
+    this.cachePath = cachePath;
+    this.helperPath = helperPath;
+    this.getBackend = getBackend;
+    this.showMessageBox = showMessageBox;
+    this.onChange = onChange;
+    this.key = key;
+    this.check = check;
+    this.download = download;
+    this.stage = stage;
+    this.launch = launch;
     this.optInPath = join(profile, "desktop-project-updates-enabled");
     this.available = Boolean(key && packaged && platform === "darwin" && arch === "arm64" && process.getuid?.() !== 0
       && ["/Applications/pi.app", join(home, "Applications", bundleName)].includes(appPath));
@@ -152,7 +163,8 @@ export class ProjectDesktopUpdate {
 
   run() {
     if (!this.enabled || this.busy || this.closing || this.pending) return;
-    return (this.inFlight = this.prepare());
+    this.inFlight = this.prepare();
+    return this.inFlight;
   }
 
   async prepare() {
@@ -227,7 +239,7 @@ async function findPreviousProjectInstall(appPath) {
     if (!transactionPattern.test(name)) continue;
     const transaction = join(dir, name);
     const info = await lstat(transaction).catch(() => null);
-    if (!info?.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) continue;
+    if (!info?.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700) continue;
     const result = join(transaction, "result");
     const receipt = await lstat(result).catch(() => null);
     if (!receipt?.isFile() || receipt.size !== 10 || await readFile(result, "utf8").catch(() => null) !== "installed\n") continue;

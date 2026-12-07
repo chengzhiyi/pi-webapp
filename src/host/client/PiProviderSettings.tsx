@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import type { CustomProviderInput, LoginMethod, LoginView, ProviderModelChange, ProviderModelsView, ProviderView } from "./pi-bridge.ts";
 import { PiProviderModelsEditor } from "./PiProviderModelsEditor.tsx";
 

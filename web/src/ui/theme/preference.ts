@@ -26,7 +26,7 @@ export function installThemePreference() {
     if (event.key !== key) return;
     preference = readPreference();
     applyTheme();
-    listeners.forEach((listener) => listener());
+    listeners.forEach((listener) => { listener(); });
   });
 }
 
@@ -34,7 +34,7 @@ export function setThemePreference(next: ThemePreference) {
   preference = next;
   try { localStorage.setItem(key, next); } catch { /* Keep the in-memory choice. */ }
   applyTheme();
-  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => { listener(); });
 }
 
 export function useThemePreference() {

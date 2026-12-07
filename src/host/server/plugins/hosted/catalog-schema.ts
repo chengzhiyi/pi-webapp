@@ -1,5 +1,5 @@
-import type { HostedContribution } from "../../../../contracts/hosted-plugins.ts";
-import { isWorkbenchEntryCategory } from "../../../../contracts/workbench.ts";
+import type { HostedContribution } from "#contracts/hosted-plugins.ts";
+import { isWorkbenchEntryCategory } from "#contracts/workbench.ts";
 import { HostedPluginError } from "./errors.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
 import { FRAME_FEATURES, MAX_WORKSPACE_FILE_BYTES, type FrameFeature, type HostedPluginPolicy, type SecretAuthPolicy, type WorkspaceFileRule } from "./plugin-policies.ts";

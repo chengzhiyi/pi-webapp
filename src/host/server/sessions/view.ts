@@ -1,9 +1,9 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { displayUserMessage } from "../../../contracts/user-message.ts";
+import { displayUserMessage } from "#contracts/user-message.ts";
 import type { PluginEntry } from "@chengzhiyi/pi-web-protocol";
-import type { SessionView, SubagentNotice, ViewBlock, ViewMessage } from "../../../contracts/bridge-contract.ts";
-export type { SessionView, ViewBlock, ViewMessage, ViewUsage } from "../../../contracts/bridge-contract.ts";
+import type { SessionView, SubagentNotice, ViewBlock, ViewMessage } from "#contracts/bridge-contract.ts";
+export type { SessionView, ViewBlock, ViewMessage, ViewUsage } from "#contracts/bridge-contract.ts";
 
 export interface SessionMeta {
   sessionId: string;

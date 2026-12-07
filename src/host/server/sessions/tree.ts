@@ -1,6 +1,6 @@
 import type { SessionEntry, SessionTreeNode } from "@earendil-works/pi-coding-agent";
-import type { SessionTreeEntryKind, SessionTreeNodeView, SessionTreeView } from "../../../contracts/bridge-contract.ts";
-import { displayUserMessage } from "../../../contracts/user-message.ts";
+import type { SessionTreeEntryKind, SessionTreeNodeView, SessionTreeView } from "#contracts/bridge-contract.ts";
+import { displayUserMessage } from "#contracts/user-message.ts";
 
 const PREVIEW_MAX_CHARS = 240;
 const FULL_TEXT_MAX_CHARS = 32_000;

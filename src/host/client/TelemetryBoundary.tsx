@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { reportError } from "./telemetry.ts";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 
 export class TelemetryBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };

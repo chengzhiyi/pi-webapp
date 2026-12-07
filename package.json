@@ -2,6 +2,15 @@
   "name": "pi-webapp",
   "version": "0.1.58",
   "type": "module",
+  "imports": {
+    "#contracts/*": "./src/contracts/*",
+    "#platform/*": "./src/platform/*",
+    "#host-client/*": "./src/host/client/*",
+    "#host-server/*": "./src/host/server/*",
+    "#builtin/*": "./src/plugins/builtin/*",
+    "#ui/*": "./web/src/ui/*",
+    "#web/*": "./web/src/*"
+  },
   "piWebappDesktopProtocol": 1,
   "piWebappDataVersion": 1,
   "piWebappHostedRuntime": {
@@ -74,7 +83,7 @@
     "dev": "node bin/pi-webapp.mjs stop --force && npm run build && node bin/pi-webapp.mjs start",
     "status": "node bin/pi-webapp.mjs status",
     "stop": "node bin/pi-webapp.mjs stop",
-    "check": "tsc --noEmit && tsc -p web/tsconfig.json",
+    "check": "tsc --noEmit && tsc -p web/tsconfig.json && tsc -p tsconfig.shell.json",
     "lint": "biome lint",
     "lint:fix": "biome lint --write",
     "test": "node --import ./test/setup-env.mjs --experimental-strip-types --test --test-concurrency=4 test/*.test.ts && npm run test:desktop",

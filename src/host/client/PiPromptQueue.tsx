@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { QueuedPrompt, QueuedPromptAction, SessionView } from "../../contracts/bridge-contract.ts";
 import { displayUserMessage } from "../../contracts/user-message.ts";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
-import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconQueueOutlineRegular, IconEditOutlineRegular, IconTrashOutlineRegular, IconSendOutlineRegular, IconCheckOutlineRegular, IconCloseOutlineRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
-import { FileTypeIcon } from "../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { useErrorToast } from "../../../web/src/ui/primitives/Toast.tsx";
-import { Tooltip } from "../../../web/src/ui/shared/primitives/Tooltip.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
+import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconQueueOutlineRegular, IconEditOutlineRegular, IconTrashOutlineRegular, IconSendOutlineRegular, IconCheckOutlineRegular, IconCloseOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
+import { useErrorToast } from "#ui/primitives/Toast.tsx";
+import { Tooltip } from "#ui/shared/primitives/Tooltip.tsx";
 import css from "./PiPromptQueue.module.css";
 
 interface Props {

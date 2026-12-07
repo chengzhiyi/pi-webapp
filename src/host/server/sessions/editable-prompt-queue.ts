@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { QueuedPrompt, QueuedPromptAction } from "../../../contracts/bridge-contract.ts";
-import type { ErrorCorrelation } from "../../../contracts/telemetry.ts";
-import { displayUserMessage } from "../../../contracts/user-message.ts";
+import type { QueuedPrompt, QueuedPromptAction } from "#contracts/bridge-contract.ts";
+import type { ErrorCorrelation } from "#contracts/telemetry.ts";
+import { displayUserMessage } from "#contracts/user-message.ts";
 
 export type PromptImages = Array<{ type: "image"; data: string; mimeType: string }>;
 interface Entry { id: string; revision: number; text: string; images: PromptImages; status: "queued" | "sending"; correlation?: ErrorCorrelation; error?: string }

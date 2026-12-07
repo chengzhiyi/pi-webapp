@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
-import type { SessionView, WorkspaceListView } from "../../../contracts/bridge-contract.ts";
-import type { PluginMetadata } from "../../../contracts/plugins.ts";
+import type { SessionView, WorkspaceListView } from "#contracts/bridge-contract.ts";
+import type { PluginMetadata } from "#contracts/plugins.ts";
 import type { SessionMeta } from "../sessions/view.ts";
 
 export interface PluginRequestContext {

@@ -1,9 +1,9 @@
-import type { ServerPlugin } from "../../../../host/server/plugins/server-plugin.ts";
+import type { ServerPlugin } from "#host-server/plugins/server-plugin.ts";
 import { metadata } from "../contract/manifest.ts";
 import { EDITOR_LIMITS, listWorkspaceFiles, previewWorkspaceFile, readWorkspaceImage, writeWorkspaceFile, WorkspaceFileError } from "./workspace-files.ts";
 import { searchWorkspaceFiles, workspaceFileStatus } from "./workspace-search.ts";
-import { opaqueError } from "../../../../contracts/telemetry.ts";
-import { localFileActionRoute } from "../../../../contracts/local-file-actions.ts";
+import { opaqueError } from "#contracts/telemetry.ts";
+import { localFileActionRoute } from "#contracts/local-file-actions.ts";
 import { handleNativeFileRequest } from "./native-file-request.ts";
 
 export const filesPlugin: ServerPlugin = {

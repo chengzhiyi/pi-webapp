@@ -1,9 +1,9 @@
-import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
-import { IconDownloadOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
-import { Tooltip } from "../../../web/src/ui/primitives/Tooltip.tsx";
-import { useErrorToast } from "../../../web/src/ui/primitives/Toast.tsx";
-import { useAppUpdate, type AppUpdateActions } from "../../../web/src/ui/settings/useAppUpdate.ts";
-import { useAppUpdateContext, type AppUpdateController } from "../../../web/src/ui/settings/AppUpdateProvider.tsx";
+import { useLocale, textFor } from "#ui/locale/preference.ts";
+import { IconDownloadOutline16 } from "#ui/primitives/icons/index.tsx";
+import { Tooltip } from "#ui/primitives/Tooltip.tsx";
+import { useErrorToast } from "#ui/primitives/Toast.tsx";
+import { useAppUpdate, type AppUpdateActions } from "#ui/settings/useAppUpdate.ts";
+import { useAppUpdateContext, type AppUpdateController } from "#ui/settings/AppUpdateProvider.tsx";
 import css from "./PiUpdateShortcut.module.css";
 
 type Props = AppUpdateActions & { wide: boolean; hideError?: boolean };

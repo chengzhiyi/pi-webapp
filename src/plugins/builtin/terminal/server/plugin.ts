@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { ServerPlugin } from "../../../../host/server/plugins/server-plugin.ts";
+import type { ServerPlugin } from "#host-server/plugins/server-plugin.ts";
 import { metadata } from "../contract/manifest.ts";
 import { TerminalRegistry } from "./terminals.ts";
 import { terminalRoute } from "./terminal-routes.ts";

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../plugin-manager.ts";
-import type { WorkbenchPanelProps, ToolViewProps } from "../../../contracts/workbench.ts";
-import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedViewIdentity } from "../../../contracts/hosted-plugins.ts";
+import type { WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
+import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "./api.ts";
 import { retainHostedCards } from "./catalog.ts";
 import { FrameAdapter, hostedFrames } from "./frame-adapter.ts";
@@ -13,7 +13,7 @@ import { notification, toolHeight, toolPresentation } from "./tool-ui.ts";
 import { HostedPluginIcon } from "./PluginIcon.tsx";
 import { hostedPluginArtwork } from "./LauncherArtwork.tsx";
 import { HostedDeclarativeViewRenderer } from "./DeclarativeView.tsx";
-import { dismissToast, showToast } from "../../../../web/src/ui/primitives/Toast.tsx";
+import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
 
 // A host outage fails a plugin's controller, panels and tool cards together, so
 // failed frames of one plugin share one app toast; Reconnect retries all of them.

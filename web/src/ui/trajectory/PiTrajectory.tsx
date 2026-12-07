@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ViewMessage, ViewUsage } from "../../../../src/host/client/pi-bridge.ts";
-import { conversationTurns } from "../../../../src/host/client/conversation-turns.ts";
-import { PiMarkdown } from "../../../../src/host/client/PiMarkdown.tsx";
-import { subagentNoticeText } from "../../../../src/host/client/subagent-notice.ts";
+import type { ViewMessage, ViewUsage } from "#host-client/pi-bridge.ts";
+import { conversationTurns } from "#host-client/conversation-turns.ts";
+import { PiMarkdown } from "#host-client/PiMarkdown.tsx";
+import { subagentNoticeText } from "#host-client/subagent-notice.ts";
 import { IconCloseOutline16, IconDatabaseOutline16, IconSearchOutline16 } from "../primitives/icons/index.tsx";
 import viewsCss from "./views.module.css";
 import tableCss from "./TrajectoryTable.module.css";

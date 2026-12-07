@@ -34,7 +34,9 @@ async function hostTree(root: string): Promise<string> {
       if (++files > 10_000) throw new HostedPluginError("host_pair_required", "Candidate package resource budget exceeded");
       if (entry.isDirectory()) { await walk(path); continue; }
       const content = await boundedRead(join(root, path), 64 * 1024 * 1024);
-      if (!content || (bytes += content.length) > 256 * 1024 * 1024) throw new HostedPluginError("host_pair_required", "Candidate package byte budget exceeded");
+      if (!content) throw new HostedPluginError("host_pair_required", "Candidate package byte budget exceeded");
+      bytes += content.length;
+      if (bytes > 256 * 1024 * 1024) throw new HostedPluginError("host_pair_required", "Candidate package byte budget exceeded");
       hash.update(JSON.stringify([path, createHash("sha256").update(content).digest("hex")]));
     }
   }

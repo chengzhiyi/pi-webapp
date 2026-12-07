@@ -19,7 +19,7 @@ export interface NativeFileActionContext {
 export interface NativeFileActionsOptions {
   platform?: NodeJS.Platform;
   shell?: {
-    showItemInFolder(path: string): Awaitable<void | boolean>;
+    showItemInFolder(path: string): Awaitable<undefined | boolean>;
     openPath(path: string): Awaitable<string>;
   };
   realpath?(path: string): Awaitable<string>;
@@ -27,7 +27,7 @@ export interface NativeFileActionsOptions {
   macFolder?(path: string): Awaitable<boolean>;
   getApps?(platform: "darwin" | "win32"): Awaitable<{
     list(path: string, kind: Kind): Awaitable<Iterable<{ id: string; name: string; icon?: string; isDefault?: boolean }>>;
-    open(path: string, nativeId: string, kind: Kind): Awaitable<void | boolean>;
+    open(path: string, nativeId: string, kind: Kind): Awaitable<undefined | boolean>;
   }>;
   systemRoot?: string;
   runFile?(file: string, args: string[], options: ExecFileOptions): Promise<unknown>;

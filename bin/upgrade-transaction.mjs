@@ -30,6 +30,11 @@ const atomicJson = (path, value) => atomicBytes(path, JSON.stringify(value));
 async function quarantine(path, reason) {
   await rename(path, `${path}.${reason}-${Date.now()}`).catch(error => { if (error?.code !== "ENOENT") throw error; });
 }
+/**
+ * @param {string} path
+ * @param {(value: any) => boolean} valid
+ * @param {(value: any) => boolean} [expired]
+ */
 async function readRecord(path, valid, expired = () => false) {
   let value;
   try { value = JSON.parse(await readFile(path, "utf8")); }

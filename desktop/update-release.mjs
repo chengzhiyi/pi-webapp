@@ -122,8 +122,12 @@ export function validateManifest(manifest, release, arch) {
     updateAsset: manifest.updateAsset ? Object.freeze({ ...manifest.updateAsset }) : undefined });
 }
 
-/** Explicit desktop test channel, including prereleases; npm's latest is unrelated. */
-export async function checkDesktopRelease(current, { arch = process.arch, fetchRequest = fetch, projectKey, signal } = {}) {
+/**
+ * Explicit desktop test channel, including prereleases; npm's latest is unrelated.
+ * @param {any} current
+ * @param {{ arch?: NodeJS.Architecture, fetchRequest?: typeof fetch, projectKey?: any, signal?: AbortSignal }} [options]
+ */
+export async function checkDesktopRelease(current, { arch = process.arch, fetchRequest = fetch, projectKey = undefined, signal = undefined } = {}) {
   const deadline = () => signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
   if (arch !== "arm64") throw new Error(t("当前桌面更新渠道仅支持 macOS Apple Silicon；其他平台请前往 Releases", "This desktop update channel only supports macOS Apple Silicon. Visit Releases for other platforms."));
   const response = await fetchRequest(api, { redirect: "error", signal: deadline(),
@@ -155,7 +159,13 @@ export async function checkDesktopRelease(current, { arch = process.arch, fetchR
   return projectKey && (!manifest.unsigned || !manifest.prerelease) ? null : manifest;
 }
 
-/** Stream to a private, fresh file. Failed or cancelled downloads are never staged. */
+/**
+ * Stream to a private, fresh file. Failed or cancelled downloads are never staged.
+ * @param {any} manifest
+ * @param {any} asset
+ * @param {string} destination
+ * @param {{ fetchRequest?: typeof fetch, signal?: AbortSignal, onProgress?: (progress: number) => void }} [options]
+ */
 export async function downloadDesktopAsset(manifest, asset, destination, { fetchRequest = fetch, signal = AbortSignal.timeout(15 * 60 * 1000), onProgress = () => {} } = {}) {
   if (asset !== manifest.asset && asset !== manifest.updateAsset) throw new Error(t("未知更新文件", "Unknown update file"));
   validateAsset(asset, asset.name);

@@ -1,5 +1,5 @@
 import { HostedPluginError, failure } from "./errors.ts";
-import type { HostedActionInput, HostedManageInput } from "../../../../contracts/hosted-plugins.ts";
+import type { HostedActionInput, HostedManageInput } from "#contracts/hosted-plugins.ts";
 
 export interface HostedBridgeHandlers {
   inventory(): Promise<unknown>;

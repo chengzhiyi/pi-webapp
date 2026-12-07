@@ -1,19 +1,19 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { TabContextReport } from "../../../../contracts/workbench.ts";
+import type { TabContextReport } from "#contracts/workbench.ts";
 import { fileContext, type LineRange } from "./file-context.ts";
-import { IconPanelLeftOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
-import { IconFolderClose16 } from "../../../../../web/src/ui/primitives/index.ts";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { IconPanelLeftOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import { IconFolderClose16 } from "#ui/primitives/index.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import { WorkspaceFilePreview } from "./WorkspaceFilePreview.tsx";
 import { FileBreadcrumb } from "./FileBreadcrumb.tsx";
 import { FileTree } from "./FileTree.tsx";
 import { FileOpenWith } from "./FileOpenWith.tsx";
-import { useSystemOpenWith } from "../../../../host/client/desktop-file-manager.ts";
+import { useSystemOpenWith } from "#host-client/desktop-file-manager.ts";
 import { FileSearchResults } from "./FileSearch.tsx";
 import { emptyStatus, statusIndex, type StatusIndex } from "./file-status.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import type { WorkspaceFileListing } from "../contract/workspace-files.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 /** Tab-owned state survives session switches and moving between dock panes. */
 export interface WorkspaceTreeState {

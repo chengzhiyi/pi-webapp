@@ -17,8 +17,8 @@ const execFileAsync = promisify(execFile);
 import { compareVersions, isStableVersion, isAlphaVersion, parseVersion } from "../../../../desktop/release-version.mjs";
 export { compareVersions } from "../../../../desktop/release-version.mjs";
 
-import type { UpdateChannel, UpdateRequest, UpdateStatus } from "../../../contracts/bridge-contract.ts";
-export type { UpdateStatus } from "../../../contracts/bridge-contract.ts";
+import type { UpdateChannel, UpdateRequest, UpdateStatus } from "#contracts/bridge-contract.ts";
+export type { UpdateStatus } from "#contracts/bridge-contract.ts";
 export interface PreparedUpdate { version: string; launcher: string }
 /** Host-side record of download/validation work. "selecting"/"selected" are only ever read from
  * releases before 0.1.51: the launcher now owns pointer selection, admission and rollback. */

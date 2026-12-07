@@ -1,8 +1,8 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { MenuSurface } from "../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { IconEditOutline16, IconEllipsisOutline16, IconFolderOpenOutline16, IconTrashOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { IconEditOutline16, IconEllipsisOutline16, IconFolderOpenOutline16, IconTrashOutline16 } from "#ui/primitives/icons/index.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
 import { fileManagerLabel, useFileManager, showInFileManager } from "./desktop-file-manager.ts";
 import css from "./pi-workspaces.module.css";
 

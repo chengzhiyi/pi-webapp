@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ViewMessage } from "../../../contracts/bridge-contract.ts";
+import type { ViewMessage } from "#contracts/bridge-contract.ts";
 import { hostedFrames } from "./frame-adapter.ts";
 import { sameMessages } from "../conversation-turns.ts";
 

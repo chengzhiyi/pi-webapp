@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import type { ConfigKind, ConfigScope, ConfigView, CustomProviderInput, LoginMethod, LoginView, ProviderModelChange, ProviderModelsView, ProviderView } from "./pi-bridge.ts";
 import { PiProviderSettings } from "./PiProviderSettings.tsx";
-import { AppearanceRow } from "../../../web/src/ui/settings/AppearanceRow.tsx";
-import { LanguageRow } from "../../../web/src/ui/settings/LanguageRow.tsx";
-import { UpdateRow } from "../../../web/src/ui/settings/UpdateRow.tsx";
-import { HelpRow } from "../../../web/src/ui/settings/HelpRow.tsx";
-import type { AppUpdateActions } from "../../../web/src/ui/settings/useAppUpdate.ts";
-import { SettingsPanel } from "../../../web/src/ui/settings/SettingsPanel.tsx";
-import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
+import { AppearanceRow } from "#ui/settings/AppearanceRow.tsx";
+import { LanguageRow } from "#ui/settings/LanguageRow.tsx";
+import { UpdateRow } from "#ui/settings/UpdateRow.tsx";
+import { HelpRow } from "#ui/settings/HelpRow.tsx";
+import type { AppUpdateActions } from "#ui/settings/useAppUpdate.ts";
+import { SettingsPanel } from "#ui/settings/SettingsPanel.tsx";
+import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { isPackageSource } from "../../contracts/config-source.ts";
 import "./pi-settings.css";
 

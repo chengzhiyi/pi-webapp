@@ -6,7 +6,7 @@ import { FileSecretStore } from "./secrets.ts";
 import { workspaceSessionsHost } from "./workspace-sessions-host.ts";
 import { HostedJobRunner } from "./jobs.ts";
 import { DEFAULT_POLICIES } from "../official-catalog.ts";
-import type { WorkspaceSessions } from "../../../sessions/workspace-sessions.ts";
+import type { WorkspaceSessions } from "#host-server/sessions/workspace-sessions.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
 export interface HostedCapabilityWiring {

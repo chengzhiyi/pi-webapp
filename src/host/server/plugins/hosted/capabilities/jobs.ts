@@ -178,7 +178,7 @@ export class HostedJobRunner {
     return policy.services.filter(n => (!names || names.includes(n)) && def.services[n]).map(n => {
       const key = `${def.id}:${n}`;
       let s = this.services.get(key);
-      if (!s) this.services.set(key, s = { origin: null, port: null });
+      if (!s) { s = { origin: null, port: null }; this.services.set(key, s); }
       if (!s.origin && !s.port) {
         s.port = 20_000 + 2 * Math.floor(Math.random() * 15_000);
         void this.keepPort(def, n, s.port).catch(() => {});
@@ -249,7 +249,7 @@ export class HostedJobRunner {
   private digest(def: ToolchainDefinition) { return createHash("sha256").update(JSON.stringify([def.packages, def.prepare, ...(def.adapt ? [def.adapt.revision] : [])])).digest("hex").slice(0, 16); }
   private record(def: ToolchainDefinition): Install {
     let r = this.installs.get(def.id);
-    if (!r) this.installs.set(def.id, r = { state: "missing", progress: null, error: null });
+    if (!r) { r = { state: "missing", progress: null, error: null }; this.installs.set(def.id, r); }
     return r;
   }
   private async status(def: ToolchainDefinition): Promise<ToolchainStatus> {
@@ -376,7 +376,7 @@ export class HostedJobRunner {
     for (const [name, svc] of Object.entries(def.services)) {
       const key = `${def.id}:${name}`;
       let s = this.services.get(key);
-      if (!s) this.services.set(key, s = { origin: null, port: null });
+      if (!s) { s = { origin: null, port: null }; this.services.set(key, s); }
       // Not running and its kept port taken by something else meanwhile: another pair (the next frame CSP names it).
       if (!s.port || !s.origin && !(await svc.running(this.home(def)).catch(() => null)) && !(await listen(s.port) && await listen(s.port + 1))) {
         s.port = await freePortPair(); await this.keepPort(def, name, s.port);
@@ -441,7 +441,10 @@ export class HostedJobRunner {
   private async wait(job: Job, waitMs: unknown): Promise<JobView> {
     const ms = typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS) : 0;
     if (job.state === "running" && ms) await Promise.race([job.done, new Promise(r => setTimeout(r, ms))]);
-    if (job.state !== "running" && job.ended !== null) return job.view ??= await this.finished(job);
+    if (job.state !== "running" && job.ended !== null) {
+      if (!job.view) job.view = await this.finished(job);
+      return job.view;
+    }
     return this.snapshot(job);
   }
   private snapshot(job: Job): JobView {

@@ -3,8 +3,8 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-import type { ProviderModelFields as ModelFields, ProviderModelsView, ProviderModelChange as ModelChange } from "../../../contracts/bridge-contract.ts";
-export type { ProviderModelFields as ModelFields, ProviderModelRow as ModelRow, ProviderModelsView, ProviderModelChange as ModelChange } from "../../../contracts/bridge-contract.ts";
+import type { ProviderModelFields as ModelFields, ProviderModelsView, ProviderModelChange as ModelChange } from "#contracts/bridge-contract.ts";
+export type { ProviderModelFields as ModelFields, ProviderModelRow as ModelRow, ProviderModelsView, ProviderModelChange as ModelChange } from "#contracts/bridge-contract.ts";
 
 function validBaseUrl(value: string): boolean {
   if (!value || value.length > 2048) return false;

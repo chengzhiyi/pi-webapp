@@ -1,5 +1,5 @@
-import type { WebPluginCatalogView } from "../../../contracts/bridge-contract.ts";
-import type { PluginManagementView } from "../../../contracts/plugins.ts";
+import type { WebPluginCatalogView } from "#contracts/bridge-contract.ts";
+import type { PluginManagementView } from "#contracts/plugins.ts";
 import type { PluginRequestContext, ServerPlugin } from "./server-plugin.ts";
 import { PluginManagementError, PluginPreferences } from "./preferences.ts";
 

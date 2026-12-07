@@ -1,10 +1,10 @@
 import type { ComponentType } from "react";
-import type { HostedPluginCard } from "../../../contracts/hosted-plugins.ts";
-import { OFFICIAL_HOSTED_PLUGIN } from "../../../contracts/hosted-plugins.ts";
-import { ExcalidrawIcon } from "../../../../web/src/ui/primitives/ExcalidrawIcon.tsx";
-import { OpenPencilIcon } from "../../../../web/src/ui/primitives/OpenPencilIcon.tsx";
-import { VideoIcon } from "../../../../web/src/ui/primitives/VideoIcon.tsx";
-import { IconPluginPinwheelOutlineRegular } from "../../../../web/src/ui/shared/primitives/icons/index.tsx";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
+import { OFFICIAL_HOSTED_PLUGIN } from "#contracts/hosted-plugins.ts";
+import { ExcalidrawIcon } from "#ui/primitives/ExcalidrawIcon.tsx";
+import { OpenPencilIcon } from "#ui/primitives/OpenPencilIcon.tsx";
+import { VideoIcon } from "#ui/primitives/VideoIcon.tsx";
+import { IconPluginPinwheelOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 
 const HOSTED_ICONS = {
   drawing: ExcalidrawIcon,

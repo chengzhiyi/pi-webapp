@@ -1,5 +1,5 @@
 import type { LoadedPlugin } from "./plugin-manager.ts";
-import { Button } from "../../../web/src/ui/primitives/Button.tsx";
+import { Button } from "#ui/primitives/Button.tsx";
 import css from "./hosted/reconciliation.module.css";
 
 export const OFFICIAL_DRAWINGS = "@chengzhiyi/pi-excalidraw";

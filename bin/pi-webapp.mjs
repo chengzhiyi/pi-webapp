@@ -182,7 +182,9 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   let closed = false;
   let stateWrite = Promise.resolve();
   let stopping = false;
+  /** @type {any} */
   let restartRequest = null;
+  /** @type {any} */
   let handoffRequest = null;
   let runningUrl = null;
   let buffer = "";
@@ -293,7 +295,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
           // The host only names its validated candidate. Selection, admission and rollback are ours.
           const candidate = await readCandidate(agentDir);
           if (stopping || epoch !== stopEpoch) return;
-          if (candidate?.id === request.candidate && existsSync(candidate.launcher)) {
+          if (candidate && candidate.id === request.candidate && existsSync(candidate.launcher)) {
             restartRequest = { ...request, launcher: candidate.launcher, candidate };
             shutdown("restart_request");
           }
@@ -319,7 +321,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     if (!sawStdout) { sawStdout = true; startupStage("first-rpc-output"); }
     buffer += chunk.toString("utf8");
     if (buffer.length > 8 * 1024 * 1024) { fail("Pi RPC 输出超出预期大小"); return; }
-    for (let index; (index = buffer.indexOf("\n")) !== -1;) {
+    for (let index = buffer.indexOf("\n"); index !== -1; index = buffer.indexOf("\n")) {
       const line = buffer.slice(0, index);
       buffer = buffer.slice(index + 1);
       let record;
@@ -413,14 +415,14 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   startupStage("waiting-command-list");
   child.stdin?.write(JSON.stringify({ id: "list-commands", type: "get_commands" }) + "\n");
   await new Promise((resolveExit) => {
-    child.once("error", (error) => { fail(`无法启动 Pi：${error.message}`); resolveExit(); });
+    child.once("error", (error) => { fail(`无法启动 Pi：${error.message}`); resolveExit(undefined); });
     child.once("close", (code, signal) => {
       closed = true;
       lifecycle("pi_process_exit", { ready, exitCode: code, signal,
         reason: stopReason ?? (ready ? "unexpected_exit" : "startup_failure"), forceStopRequested,
         port: runningUrl ? Number(new URL(runningUrl).port || "80") : null });
       if (!ready) fail(`Pi 提前退出（代码 ${code ?? "未知"}）。日志：${logPath}`);
-      resolveExit();
+      resolveExit(undefined);
     });
   });
   await stateWrite;
@@ -466,7 +468,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     try {
       const runLauncher = async (path) => {
         const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
-        const env = selected?.launcher === path ? { ...restartEnv, PI_WEBAPP_PI_CLI: selected.piCli } : restartEnv;
+        const env = selected && selected.launcher === path ? { ...restartEnv, PI_WEBAPP_PI_CLI: selected.piCli } : restartEnv;
         return new Promise((resolveExit) => {
           const next = spawnNode(process.execPath, [path, "start", ...args], { cwd: process.cwd(), env, stdio: ["ignore", fd, fd] });
           next.once("error", () => resolveExit(1));
@@ -563,7 +565,7 @@ async function start(args, { cwd = process.cwd(), requireNew = false } = {}) {
   const managed = await managedLauncher();
   if (managed) {
     const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
-    const env = selected?.launcher === managed ? { ...process.env, PI_WEBAPP_PI_CLI: selected.piCli } : process.env;
+    const env = selected && selected.launcher === managed ? { ...process.env, PI_WEBAPP_PI_CLI: selected.piCli } : process.env;
     const next = spawnNode(process.execPath, [managed, "start", ...args], { cwd, env, stdio: "inherit", detached: foreground, windowsHide: foreground });
     const onTerminate = () => next.kill("SIGTERM");
     const onInterrupt = () => next.kill("SIGINT");

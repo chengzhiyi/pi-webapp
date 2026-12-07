@@ -70,7 +70,7 @@ export class DeviceFlows {
     this.now = now;
   }
   private async post(url: string, params: Record<string, string>): Promise<Record<string, unknown>> {
-    let response;
+    let response: Awaited<ReturnType<Fetch>>;
     try { response = await this.fetcher(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "pi-webapp" }, body: new URLSearchParams(params).toString() }); }
     catch { throw new HostedPluginError("oauth_unreachable", `Cannot reach ${new URL(url).hostname}. Check your network and retry.`, { status: 502 }); }
     const value = await response.json().catch(() => null);

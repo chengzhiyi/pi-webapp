@@ -1,4 +1,4 @@
-import type { DetachedEvent, WorkspaceSessions } from "../../../sessions/workspace-sessions.ts";
+import type { DetachedEvent, WorkspaceSessions } from "#host-server/sessions/workspace-sessions.ts";
 import type { PluginSessionEvent, SessionsHost } from "./sessions.ts";
 
 type Detached = Pick<WorkspaceSessions, "createDetached" | "detachedOwner" | "detachedCount" | "sendDetached" | "abortDetached" | "releaseDetached" | "detachedEvents">;

@@ -75,7 +75,7 @@ Disabling Files or Git controls that capability's host surface, not filesystem o
 
 ## Compatibility and verification
 
-The host session DTO remains schema v1; the new `plugin_state` envelope is validated separately from plugin API/workbench versions and extension-reload protocol metadata. Browser code imports wire types, never Node/Pi runtime objects. Source moves update build hashes, private source-map ownership/probe paths, tests and both TypeScript compiler faces.
+The host session DTO remains schema v1; the new `plugin_state` envelope is validated separately from plugin API/workbench versions and extension-reload protocol metadata. Browser code imports wire types, never Node/Pi runtime objects. Cross-layer imports use Node/TypeScript/Vite standard subpath imports declared in `package.json#imports` (`#contracts/*`, `#platform/*`, `#host-client/*`, `#host-server/*`, `#builtin/*`, `#ui/*`, `#web/*`). Source moves update build hashes, private source-map ownership/probe paths, tests and all three TypeScript compiler faces (`tsconfig.json`, `web/tsconfig.json`, and `tsconfig.shell.json` for `desktop/*.mjs` and `bin/*.mjs`).
 
 NDJSON reconnects start with a fresh session snapshot. The event transport closes an individual connection if it already has at least 4 MiB queued when another frame would be sent. A single frame may be larger (for example, a long initial transcript); other subscribers do not wait for that connection to drain.
 

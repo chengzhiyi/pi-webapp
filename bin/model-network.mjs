@@ -32,8 +32,11 @@ export function modelNetworkDiagnostic(error, context = {}) {
     stage: ['model_headers', 'model_stream', 'model_admission', 'http_transport'].includes(context.stage) ? context.stage : 'model_headers', kind,
     ...(Number.isInteger(context.status) ? { status: context.status } : {}), proxied: context.proxied === true, causes };
 }
-/** Model-specific diagnosis decorates the generic HTTP transport. Registry
- * download code never imports or depends on model telemetry. */
+/**
+ * Model-specific diagnosis decorates the generic HTTP transport. Registry
+ * download code never imports or depends on model telemetry.
+ * @param {{ env?: NodeJS.ProcessEnv, onDiagnostic?: (diagnostic: any) => void, fetchRequest?: typeof globalThis.fetch }} [options]
+ */
 export function createModelFetch({ env = process.env, onDiagnostic = () => {}, fetchRequest = globalThis.fetch } = {}) {
   return createEnvironmentFetch({ env, fetchRequest, onFailure: (error, context) => onDiagnostic(modelNetworkDiagnostic(error, {
     ...context, stage: context.phase === 'body' ? 'model_stream' : 'model_headers',

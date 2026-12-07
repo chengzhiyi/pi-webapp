@@ -26,21 +26,21 @@ import { hostedCapabilities } from "../plugins/hosted/capabilities/bootstrap.ts"
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED } from "@chengzhiyi/pi-web-protocol";
-import { builtinAgentTools } from "../../../plugins/builtin/server.ts";
-import { BUILTIN_IDS } from "../../../contracts/plugins.ts";
+import { builtinAgentTools } from "#builtin/server.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { acceptsInteraction } from "../plugins/interaction-plugins.ts";
 import { WebPluginCatalog } from "../plugins/web-plugins.ts";
 import { LifecycleQueue } from "../sessions/lifecycle.ts";
 import { resumeMessage } from "../sessions/execution-control.ts";
 import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { EditablePromptQueue, PromptQueueError, type PromptImages } from "../sessions/editable-prompt-queue.ts";
-import type { ErrorCorrelation } from "../../../contracts/telemetry.ts";
-import { NodeTelemetry } from "../../../platform/telemetry/telemetry.ts";
-import { buildId } from "../../../contracts/build-info.ts";
-import { ToolDiagnostics } from "../../../platform/telemetry/tool-diagnostics.ts";
+import type { ErrorCorrelation } from "#contracts/telemetry.ts";
+import { NodeTelemetry } from "#platform/telemetry/telemetry.ts";
+import { buildId } from "#contracts/build-info.ts";
+import { ToolDiagnostics } from "#platform/telemetry/tool-diagnostics.ts";
 import { assertModelAdmission } from "../models/model-transport.ts";
 import { localFileKey, localFilePlatform } from "../../../../desktop/local-file-grant.mjs";
-export { verifySentryNodeRelease } from "../../../platform/telemetry/sentry-verification.ts";
+export { verifySentryNodeRelease } from "#platform/telemetry/sentry-verification.ts";
 
 // The installed bundle and source checkout have different directory depths.
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), import.meta.url.endsWith("/pi-host.ts") ? "../../../../web/dist" : "../web/dist");
@@ -80,31 +80,35 @@ interface SharedState {
   offHostedThaw?: () => void;
 }
 
-const shared = ((globalThis as Record<symbol, SharedState>)[stateKey] ??= {
-  bridge: null,
-  current: null,
-  commandContext: null,
-  pi: null,
-  replacementContext: null,
-  replacementSessionId: null,
-  lastStreamAt: 0,
-  tuiStreaming: null,
-  tuiPrompts: new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); }),
-  tuiPromptSessionId: null,
-  tuiAgentError: false,
-  workspaces: null,
-  workspaceSessions: null,
-  selected: "tui",
-  activeWorkspaceId: null,
-  autoOpened: false,
-  tuiCatalog: null,
-  stopPluginWatch: null,
-  interactions: null,
-  lifecycle: new LifecycleQueue(),
-  tuiGeneration: 0,
-  stopChanged: null,
-  tuiWaitController: new AbortController(),
-});
+const sharedSlot = globalThis as Record<symbol, SharedState>;
+if (!sharedSlot[stateKey]) {
+  sharedSlot[stateKey] = {
+    bridge: null,
+    current: null,
+    commandContext: null,
+    pi: null,
+    replacementContext: null,
+    replacementSessionId: null,
+    lastStreamAt: 0,
+    tuiStreaming: null,
+    tuiPrompts: new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); }),
+    tuiPromptSessionId: null,
+    tuiAgentError: false,
+    workspaces: null,
+    workspaceSessions: null,
+    selected: "tui",
+    activeWorkspaceId: null,
+    autoOpened: false,
+    tuiCatalog: null,
+    stopPluginWatch: null,
+    interactions: null,
+    lifecycle: new LifecycleQueue(),
+    tuiGeneration: 0,
+    stopChanged: null,
+    tuiWaitController: new AbortController(),
+  };
+}
+const shared = sharedSlot[stateKey]!;
 // Initialize fields when a development reload retained an older bridge state.
 shared.lifecycle ??= new LifecycleQueue();
 shared.tuiGeneration ??= 0;
@@ -128,7 +132,10 @@ function activeCatalog(): WebPluginCatalog | null {
   return shared.selected === "sdk" ? shared.workspaceSessions?.catalog ?? null : shared.tuiCatalog;
 }
 let authRuntime: Promise<ModelRuntime> | null = null;
-function modelAuthRuntime() { return authRuntime ??= ModelRuntime.create({ refreshOnCreate: false }); }
+function modelAuthRuntime() {
+  if (!authRuntime) authRuntime = ModelRuntime.create({ refreshOnCreate: false });
+  return authRuntime;
+}
 const mirroredProviders = new Map<string, object>();
 async function currentProviderRuntime(): Promise<ModelRuntime> {
   const runtime = await modelAuthRuntime();

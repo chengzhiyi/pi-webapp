@@ -1,4 +1,4 @@
-import { HttpError } from "../../../../src/host/client/http-error.ts";
+import { HttpError } from "#host-client/http-error.ts";
 
 const backendMessages: Record<string, string> = {
   "请等待当前回复结束后再升级": "Wait for the current reply to finish before updating.",

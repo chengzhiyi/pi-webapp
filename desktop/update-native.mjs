@@ -25,13 +25,16 @@ export async function stageNativeUpdate(autoUpdater, manifest, zipPath, { timeou
   const token = randomBytes(32).toString("hex");
   const sockets = new Set();
   const server = createServer((request, response) => {
-    if (request.method !== "GET" || ![`/${token}/feed`, `/${token}/update.zip`].includes(request.url)) {
+    const requestUrl = request.url ?? "";
+    if (request.method !== "GET" || ![`/${token}/feed`, `/${token}/update.zip`].includes(requestUrl)) {
       response.writeHead(404).end(); return;
     }
     response.setHeader("Cache-Control", "no-store");
-    if (request.url.endsWith("/feed")) {
+    if (requestUrl.endsWith("/feed")) {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/${token}/update.zip`,
+      response.end(JSON.stringify({ url: `http://127.0.0.1:${port}/${token}/update.zip`,
         name: `pi ${manifest.version} desktop ${manifest.build}`, notes: "Verified desktop update" }));
     } else {
       response.writeHead(200, { "Content-Type": "application/zip", "Content-Length": size });
@@ -43,14 +46,14 @@ export async function stageNativeUpdate(autoUpdater, manifest, zipPath, { timeou
   });
   server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
   server.requestTimeout = 30000;
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => resolve(undefined)); });
   const close = () => { for (const socket of sockets) socket.destroy(); server.close(); };
   try {
     await new Promise((resolve, reject) => {
       const finish = error => {
         clearTimeout(timer);
         autoUpdater.off("error", failed); autoUpdater.off("update-downloaded", downloaded); autoUpdater.off("update-not-available", unavailable);
-        error ? reject(error) : resolve();
+        error ? reject(error) : resolve(undefined);
       };
       // Do not include raw native error messages: they can contain the private feed URL.
       const failed = () => finish(new Error(t("系统拒绝此桌面更新（签名、权限或暂存失败）。原应用未替换；可重启桌面后重试或手动安装。", "The system rejected this desktop update (signature, permission, or staging failure). The existing app was not replaced. Restart the desktop app and retry, or install manually.")));
@@ -59,7 +62,9 @@ export async function stageNativeUpdate(autoUpdater, manifest, zipPath, { timeou
       const timer = setTimeout(() => finish(new Error(t("系统校验更新超时。原应用未替换；请重启桌面后重试。", "System update verification timed out. The existing app was not replaced. Restart the desktop app and retry."))), timeoutMs);
       autoUpdater.once("error", failed); autoUpdater.once("update-downloaded", downloaded); autoUpdater.once("update-not-available", unavailable);
       try {
-        autoUpdater.setFeedURL({ url: `http://127.0.0.1:${server.address().port}/${token}/feed`, serverType: "json" });
+        const address = server.address();
+        const port = typeof address === "object" && address ? address.port : 0;
+        autoUpdater.setFeedURL({ url: `http://127.0.0.1:${port}/${token}/feed`, serverType: "json" });
         autoUpdater.checkForUpdates();
       } catch { failed(); }
     });

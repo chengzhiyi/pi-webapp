@@ -1,4 +1,4 @@
-import type { PromptDelivery, SessionView } from "../../../contracts/bridge-contract.ts";
+import type { PromptDelivery, SessionView } from "#contracts/bridge-contract.ts";
 
 /** Check again at the runtime boundary: uploads/navigation may have awaited I/O. */
 export function assertPromptDelivery(session: Pick<SessionView, "idle" | "interactions">, text: string, delivery?: PromptDelivery): void {

@@ -37,7 +37,13 @@ test("a late module from the previous session cannot activate or publish", async
   const activated: string[] = [];
   let first = true;
   const runtime = new WebPluginRuntime({
-    loadModule: () => first ? (first = false, new Promise(resolve => { finish = resolve; })) : Promise.resolve({ default: definition(ctx => { activated.push(ctx.sessionId); }) }),
+    loadModule: () => {
+      if (first) {
+        first = false;
+        return new Promise(resolve => { finish = resolve; });
+      }
+      return Promise.resolve({ default: definition(ctx => { activated.push(ctx.sessionId); }) });
+    },
     loadStyle: async () => () => {}, report: () => {},
   });
   const old = runtime.start("old", async () => catalog);

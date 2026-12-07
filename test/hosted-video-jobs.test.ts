@@ -189,8 +189,11 @@ test("job runner with the real pinned OpenFilm: install, look, kept Studio port,
   const timings: Record<string, number> = {};
   let t0 = performance.now();
   await call("toolchain.prepare", {});
-  let s: ToolchainStatus;
-  while ((s = await call<ToolchainStatus>("toolchain.status", {})).state === "installing") await new Promise(r => setTimeout(r, 200));
+  let s = await call<ToolchainStatus>("toolchain.status", {});
+  while (s.state === "installing") {
+    await new Promise(r => setTimeout(r, 200));
+    s = await call<ToolchainStatus>("toolchain.status", {});
+  }
   timings.installMs = Math.round(performance.now() - t0);
   assert.equal(s.state, "ready", JSON.stringify(s));
   assert.deepEqual(s.missing, []);

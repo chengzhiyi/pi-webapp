@@ -1,4 +1,4 @@
-import type { HostedExecuteApproval } from "../../../contracts/hosted-plugins.ts";
+import type { HostedExecuteApproval } from "#contracts/hosted-plugins.ts";
 
 const text = {
   zh: { title: "插件请求执行权限", body: (plugin: string, title: string) => `${plugin} 想让后台会话「${title}」获得写入与命令权限（此前只读）。`, allow: "允许", deny: "拒绝" },

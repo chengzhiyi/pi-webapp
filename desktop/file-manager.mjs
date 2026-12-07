@@ -20,7 +20,7 @@ async function lookupBackendRoot(backendUrl, target, fetcher) {
 }
 
 export function installFileManagerIpc({ ipcMain, shell, getContents, getBackendUrl, platform = process.platform, fetcher = fetch,
-  realpath, inspect, macFolder, getApps }) {
+  realpath = undefined, inspect = undefined, macFolder = undefined, getApps = undefined }) {
   if (platform !== "darwin" && platform !== "win32") return;
   const act = createNativeFileActions({ platform, shell, realpath, inspect, macFolder, getApps });
   const handle = operation => async (event, input, appId) => {

@@ -1,5 +1,5 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import type { DiagnosticFields, ErrorCorrelation } from '../../../contracts/telemetry.ts';
+import type { DiagnosticFields, ErrorCorrelation } from '#contracts/telemetry.ts';
 import { createModelFetch, modelNetworkDiagnostic, type ModelNetworkDiagnostic } from '../../../../bin/model-network.mjs';
 
 /** These SDK adapters publicly accept ProviderRequestOptions.fetch. Google and

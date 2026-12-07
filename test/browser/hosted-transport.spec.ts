@@ -2,7 +2,7 @@ import { test, expect, chromium } from "@playwright/test";
 import { readFile, writeFile, rm } from "node:fs/promises";
 import { hostedParity, boxes } from "../helpers/hosted-parity.ts";
 
-test("diagnostic: HTTP/1.1 socket-pool evidence for the legacy per-view long polls", async ({}, info) => {
+test("diagnostic: HTTP/1.1 socket-pool evidence for the legacy per-view long polls", async (_fixtures, info) => {
   test.skip(!process.env.HOSTED_TRANSPORT_DIAGNOSE_LEGACY || !process.env.HOSTED_EXCALIDRAW_TGZ, "Explicit baseline diagnostic only");
   test.setTimeout(100_000);
   const netlog = info.outputPath("netlog-private.json");

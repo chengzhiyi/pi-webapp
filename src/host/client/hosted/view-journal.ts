@@ -1,4 +1,4 @@
-import type { HostedMount, HostedViewIdentity, HostedViewRecovery } from "../../../contracts/hosted-plugins.ts";
+import type { HostedMount, HostedViewIdentity, HostedViewRecovery } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "./api.ts";
 
 export interface UnconfirmedView extends HostedViewIdentity {

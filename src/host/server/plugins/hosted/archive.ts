@@ -89,7 +89,8 @@ export function archiveMembers(archive: Buffer): Array<{ path: string; data: Buf
     if (!path && !directory) return invalid("Invalid package root member");
     if (seen.has(path)) return invalid("Duplicate archive member");
     seen.add(path);
-    if (++total > RESOURCE_LIMITS.files || (unpacked += size) > RESOURCE_LIMITS.total) return invalid("Unpacked archive exceeds budget");
+    unpacked += size;
+    if (++total > RESOURCE_LIMITS.files || unpacked > RESOURCE_LIMITS.total) return invalid("Unpacked archive exceeds budget");
     members.push({ path, data, directory });
   }
   if (!ended || !seen.has("package.json")) return invalid("Archive is incomplete or has no package.json");

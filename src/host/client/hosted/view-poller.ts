@@ -1,4 +1,4 @@
-import type { HostedViewInput, HostedViewReply } from "../../../contracts/hosted-plugins.ts";
+import type { HostedViewInput, HostedViewReply } from "#contracts/hosted-plugins.ts";
 import { hostedRequest } from "./api.ts";
 
 type Poll = Extract<HostedViewInput, { operation: "poll" }>;

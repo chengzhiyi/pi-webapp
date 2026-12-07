@@ -17,7 +17,7 @@ export function legacyCheckpointLoader(root: string, pluginId = "@chengzhiyi/pi-
     const folder = join(root, sha256(JSON.stringify([cwd, sessionId])));
     await privateDirectory(root); await privateDirectory(folder);
     const path = join(folder, "scope.lock");
-    let lock;
+    let lock: Awaited<ReturnType<typeof open>>;
     try { lock = await open(path, "wx", 0o600); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new HostedPluginError("legacy_busy", "Legacy drawing writer is active or needs explicit lock recovery", { status: 409 }); throw error; }
     try {

@@ -1,18 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceSessionView } from "../../contracts/bridge-contract.ts";
 import { subagentStatusText, subagentTitle } from "./subagent-session-labels.ts";
-import { IconFolderClose16, IconFolderOpen16, IconProjectAddOutline16, StateDot, useErrorToast } from "../../../web/src/ui/primitives/index.ts";
-import { IconChevronDownOutline14, IconCloseFill14, IconSearchOutline16, IconNewChatOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
-import { Button } from "../../../web/src/ui/primitives/Button.tsx";
-import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
+import { IconFolderClose16, IconFolderOpen16, IconProjectAddOutline16, StateDot, useErrorToast } from "#ui/primitives/index.ts";
+import { IconChevronDownOutline14, IconCloseFill14, IconSearchOutline16, IconNewChatOutline16 } from "#ui/primitives/icons/index.tsx";
+import { Button } from "#ui/primitives/Button.tsx";
+import { Modal } from "#ui/primitives/Modal.tsx";
 import { PiSessionActions, PiWorkspaceActions } from "./PiWorkspaceActions.tsx";
-import { sessionTimeLabel } from "../../../web/src/ui/workspace/session-time.ts";
+import { sessionTimeLabel } from "#ui/workspace/session-time.ts";
 import { PiDirectoryBrowser } from "./PiDirectoryBrowser.tsx";
 import type { DirectoryListing, DirectoryPickerKind, SessionView, WorkspaceListView } from "./pi-bridge.ts";
-import browserCss from "../../../web/src/ui/workspace/WorkspaceBrowser.module.css";
-import rowsCss from "../../../web/src/ui/workspace/Rows.module.css";
+import browserCss from "#ui/workspace/WorkspaceBrowser.module.css";
+import rowsCss from "#ui/workspace/Rows.module.css";
 import css from "./pi-workspaces.module.css";
-import { useLocale, localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { useLocale, localize as t } from "#ui/locale/preference.ts";
 
 interface Props {
   wide: boolean;

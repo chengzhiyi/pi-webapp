@@ -44,6 +44,7 @@ let startup = true;
 function showWindow() {
   if (!backendUrl || quitting) return;
   if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
+  /** @type {Partial<import("electron").BrowserWindowConstructorOptions>} */
   const titleBarOptions = process.platform === "darwin"
     ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 } }
     : process.platform === "win32"
@@ -202,13 +203,13 @@ function installMenu() {
       { label: t("检查桌面更新…", "Check for Desktop Updates…"), click: () => {
         if (!startup && !handingOff && !askingQuit && !quitting && !projectUpdate?.busy) void updater?.run();
       } },
-      ...(projectUpdate?.available ? [{ type: "checkbox", checked: projectUpdate.enabled,
+      ...(projectUpdate?.available ? [/** @type {import("electron").MenuItemConstructorOptions} */ ({ type: "checkbox", checked: projectUpdate.enabled,
         label: t("退出时自动更新桌面（测试版）", "Auto-Update Desktop on Quit (Test Builds)"), click: async item => {
           if (startup || askingQuit || quitting || updater?.busy) { installMenu(); return; }
           try { await projectUpdate.setEnabled(item.checked); if (projectUpdate.enabled) void projectUpdate.run(); }
           catch { void showQuitMessage({ type: "warning", message: t("无法保存桌面自动更新设置", "Could Not Save Desktop Auto-Update Preference"), buttons: [t("确定", "OK")] }); }
           if (!quitting) installMenu();
-        } }, ...(projectUpdate.enabled ? [{
+        } }), ...(projectUpdate.enabled ? [{
           label: projectUpdate.pending ? t("桌面测试更新已就绪", "Desktop Test Update Ready")
             : projectUpdate.busy ? t("正在准备桌面测试更新…", "Preparing Desktop Test Update…")
               : projectUpdate.failed ? t("重试准备桌面测试更新…", "Retry Desktop Test Update…")
@@ -225,7 +226,7 @@ function installMenu() {
       { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     { label: t("窗口", "Window"), submenu: [
       { label: t("显示主窗口", "Show Main Window"), click: showWindow },
-      { label: t("重新加载界面", "Reload Interface"), accelerator: "CmdOrCtrl+R", click: () => window?.webContents.reload() },
+      { label: t("重新加载界面", "Reload Interface"), accelerator: "CmdOrCtrl+R", click: () => { window?.webContents.reload(); } },
       { role: "togglefullscreen" },
       { label: t("在浏览器中打开", "Open in Browser"), click: () => { if (backendUrl) void localFileLaunchUrl(backendUrl).then(openInBrowser); } },
       { label: t("打开日志目录", "Open Log Folder"), click: () => { if (backend) void shell.openPath(dirname(backend.logPath)); } },
@@ -254,7 +255,7 @@ else {
   installFileManagerIpc({ ipcMain, shell, getContents: () => window?.webContents,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
   // Packaged macOS uses the bundle's ICNS; development otherwise inherits Electron's Dock icon.
-  if (!app.isPackaged && process.platform === "darwin") app.dock.setIcon(iconPath);
+  if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);
   // Device permissions remain denied; only current trusted local export blobs may download.
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);

@@ -35,7 +35,7 @@ test("poller batches 130 views fairly in 64-member chunks, one request at a time
     return { replies: views.map(v => ({ reply: { viewToken: v.viewToken, commands: [] } })) };
   });
   const removes = Array.from({ length: 130 }, (_, i) => poller.add({ input: () => ({ ...identity, viewToken: String(i), operation: "poll", after: 0 }), accept: async () => {}, fail: assert.fail }));
-  await sleep(90); removes.forEach(remove => remove()); await sleep(10);
+  await sleep(90); removes.forEach(remove => { remove(); }); await sleep(10);
   assert.equal(peak, 1); assert.deepEqual(batches.slice(0, 3), [64, 64, 2]);
   assert.ok(times[3]! - times[2]! >= 25, "idle gap is bounded, not a busy loop");
   const stopped = calls; await sleep(50); assert.equal(calls, stopped);

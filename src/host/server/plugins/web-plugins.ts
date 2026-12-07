@@ -4,8 +4,8 @@ import { dirname, isAbsolute, join, parse, resolve, sep, delimiter } from "node:
 import { DefaultPackageManager, getAgentDir, SettingsManager, type ResolvedResource } from "@earendil-works/pi-coding-agent";
 import { isPiWebManifest, type PiWebManifest } from "@chengzhiyi/pi-web-protocol";
 
-import type { WebPluginCatalogView } from "../../../contracts/bridge-contract.ts";
-export type { WebPluginView, WebPluginCatalogView } from "../../../contracts/bridge-contract.ts";
+import type { WebPluginCatalogView } from "#contracts/bridge-contract.ts";
+export type { WebPluginView, WebPluginCatalogView } from "#contracts/bridge-contract.ts";
 interface PluginRecord { id: string; root: string; manifest: PiWebManifest; clientPath: string; stylePath?: string; revision: string; clientBytes: Buffer; styleBytes?: Buffer; fingerprint: string }
 
 async function assetFingerprint(clientPath: string, stylePath?: string): Promise<string> {

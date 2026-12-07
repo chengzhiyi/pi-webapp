@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fileManagerError, fileManagerLabel, useSystemOpenWith, type SessionFileTarget, type SystemFileApp } from "../../../../host/client/desktop-file-manager.ts";
-import { IconChevronDownOutline14, IconFolderOpenOutline16 } from "../../../../../web/src/ui/primitives/icons/index.tsx";
-import { MenuSurface } from "../../../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import { fileManagerError, fileManagerLabel, useSystemOpenWith, type SessionFileTarget, type SystemFileApp } from "#host-client/desktop-file-manager.ts";
+import { IconChevronDownOutline14, IconFolderOpenOutline16 } from "#ui/primitives/icons/index.tsx";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 const managerId = "file-manager";
 function preferenceKey({ kind, path }: SessionFileTarget) {

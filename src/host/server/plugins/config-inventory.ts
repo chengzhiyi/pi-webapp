@@ -1,8 +1,8 @@
 import { basename, dirname } from "node:path";
 import type { ResolvedPaths } from "@earendil-works/pi-coding-agent";
 
-import type { ResourceItem } from "../../../contracts/bridge-contract.ts";
-export type { ResourceItem } from "../../../contracts/bridge-contract.ts";
+import type { ResourceItem } from "#contracts/bridge-contract.ts";
+export type { ResourceItem } from "#contracts/bridge-contract.ts";
 
 interface ConfiguredPackage {
   source: string;

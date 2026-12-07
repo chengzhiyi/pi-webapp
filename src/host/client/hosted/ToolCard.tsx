@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
-import type { ToolViewProps } from "../../../contracts/workbench.ts";
-import { Modal } from "../../../../web/src/ui/primitives/Modal.tsx";
-import { IconChevronDownOutline14 } from "../../../../web/src/ui/primitives/icons/index.tsx";
+import type { ToolViewProps } from "#contracts/workbench.ts";
+import { Modal } from "#ui/primitives/Modal.tsx";
+import { IconChevronDownOutline14 } from "#ui/primitives/icons/index.tsx";
 import css from "./tool-card.module.css";
 
 /** Host chrome is independent of the plugin renderer and never reads its DOM. */

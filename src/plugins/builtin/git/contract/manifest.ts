@@ -1,4 +1,4 @@
-import { BUILTIN_IDS, type PluginMetadata } from "../../../../contracts/plugins.ts";
+import { BUILTIN_IDS, type PluginMetadata } from "#contracts/plugins.ts";
 export const metadata: PluginMetadata = {
   id: BUILTIN_IDS.git, kind: "builtin", version: "1.0.0", icon: "git",
   name: { zh: "Git", en: "Git" },

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { Button } from "../../../../../web/src/ui/shared/primitives/Button.tsx";
+import { Button } from "#ui/shared/primitives/Button.tsx";
 import { metadata } from "../contract/manifest.ts";
 import { TERMINAL_INPUT_APPROVAL, type TerminalInputApproval, type TerminalInputDecision } from "../contract/terminal.ts";
 import css from "./terminal-approval.module.css";

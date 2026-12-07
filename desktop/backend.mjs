@@ -103,6 +103,8 @@ function healthFailure(error) {
 }
 
 export class DesktopConnectionError extends Error {
+  /** @type {any} */
+  backend;
   constructor(code, message, browserUrl, reason) {
     super(message);
     this.name = "DesktopConnectionError";
@@ -154,8 +156,18 @@ async function readProbe(response, firstLine = false) {
 export class DesktopBackend {
   constructor({ agentDir, version, node, launcher, piCli, npmCli, cwd, env = process.env,
     spawnProcess = spawn, fetchRequest = fetch, isAlive = alive, timeoutMs = 70000 }) {
-    Object.assign(this, { agentDir, version, node, launcher, piCli, npmCli, cwd, env,
-      spawnProcess, fetchRequest, isAlive, timeoutMs });
+    this.agentDir = agentDir;
+    this.version = version;
+    this.node = node;
+    this.launcher = launcher;
+    this.piCli = piCli;
+    this.npmCli = npmCli;
+    this.cwd = cwd;
+    this.env = env;
+    this.spawnProcess = spawnProcess;
+    this.fetchRequest = fetchRequest;
+    this.isAlive = isAlive;
+    this.timeoutMs = timeoutMs;
     this.statePath = join(agentDir, "pi-web", "launcher.json");
     this.stopPath = join(agentDir, "pi-web", "launcher.stop");
     this.logPath = join(agentDir, "pi-web", "launcher.log");
@@ -324,14 +336,17 @@ export class DesktopBackend {
     }
   }
 
+  /** @param {{ previousUrl?: string }} [options] */
   async launch({ previousUrl } = {}) {
     await mkdir(dirname(this.statePath), { recursive: true });
     const fd = openSync(this.logPath, "a", 0o600);
+    let child;
     try {
-      this.child = this.spawnProcess(this.node, [this.launcher, "__serve", this.node], {
+      child = this.spawnProcess(this.node, [this.launcher, "__serve", this.node], {
         cwd: this.cwd, env: { ...runtimeEnvironment(this.env, this), ...(previousUrl ? { PI_WEBAPP_RESTART_PORT: localAddress(previousUrl).port, PI_WEBAPP_RESTART_TOKEN: localAddress(previousUrl).hash.slice(1) } : {}) }, detached: true,
         stdio: ["ignore", fd, fd, "ipc"], windowsHide: true,
       });
+      this.child = child;
     } finally { closeSync(fd); }
     try {
       const message = await new Promise((resolve, reject) => {
@@ -341,14 +356,14 @@ export class DesktopBackend {
         const onExit = () => finish(new Error(t("后端在就绪前退出，请查看启动日志", "The backend exited before becoming ready. Check the startup logs.")));
         const finish = (error, value) => {
           clearTimeout(timer);
-          this.child.off("message", onMessage);
-          this.child.off("error", onError);
-          this.child.off("exit", onExit);
+          child.off("message", onMessage);
+          child.off("error", onError);
+          child.off("exit", onExit);
           error ? reject(error) : resolve(value);
         };
-        this.child.once("message", onMessage);
-        this.child.once("error", onError);
-        this.child.once("exit", onExit);
+        child.once("message", onMessage);
+        child.once("error", onError);
+        child.once("exit", onExit);
       });
       if (message?.type !== "ready") {
         // Another launcher may have claimed the shared lock while we spawned.
@@ -421,12 +436,12 @@ export class DesktopBackend {
         // A lost HTTP response is not a failed drain, nor is it permission to
         // start a second owner. Only this exact durable request can be resumed.
         const receipt = await readHandoff(this.agentDir).catch(() => null);
-        if (receipt?.nonce !== old.nonce || receipt.requestId !== requestId || receipt.pid !== old.pid) throw error;
+        if (!receipt || receipt.nonce !== old.nonce || receipt.requestId !== requestId || receipt.pid !== old.pid) throw error;
       }
       const deadline = Date.now() + this.timeoutMs;
       while (Date.now() < deadline) {
         const receipt = await readHandoff(this.agentDir);
-        if (receipt?.nonce !== old.nonce || receipt.requestId !== requestId || receipt.pid !== old.pid) throw new Error(t("启动器交接收据已变化；未启动或停止其他实例", "The launcher handoff receipt changed; no other instances were started or stopped"));
+        if (!receipt || receipt.nonce !== old.nonce || receipt.requestId !== requestId || receipt.pid !== old.pid) throw new Error(t("启动器交接收据已变化；未启动或停止其他实例", "The launcher handoff receipt changed; no other instances were started or stopped"));
         if (["failed", "refused"].includes(receipt.phase)) throw new Error(t("旧启动器未确认正常退出，交接未完成。原始数据和恢复记录已保留，请检查日志。", "The previous launcher did not confirm a normal exit, so the handoff is incomplete. The original data and recovery records are preserved; check the logs."));
         const current = await this.readState();
         if (current && (current.nonce !== old.nonce || current.pid !== old.pid)) throw new Error(t("另一启动器已接管服务，未覆盖该实例，请重新检查", "Another launcher has taken over the service. Its instance was not overwritten; check again."));

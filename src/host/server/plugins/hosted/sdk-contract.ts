@@ -32,7 +32,8 @@ let verified: Promise<HostedSdkAssessment> | undefined;
  * probe owns an in-memory transcript and a disposable settings directory. It
  * never imports user extensions, credentials, model output, or provider code. */
 export function verifyHostedSdkContract(): Promise<HostedSdkAssessment> {
-  return verified ??= verifyExecutionContract().catch(() => ({ supported: false, missing: ["sdk-execution-contract"] }));
+  if (!verified) verified = verifyExecutionContract().catch(() => ({ supported: false, missing: ["sdk-execution-contract"] }));
+  return verified;
 }
 async function verifyExecutionContract(): Promise<HostedSdkAssessment> {
   const { createAgentSession, DefaultResourceLoader, SessionManager } = await import("@earendil-works/pi-coding-agent");

@@ -3,11 +3,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { builtinServerPlugins } from "../../../plugins/builtin/server.ts";
+import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/preferences.ts";
-import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "../../../contracts/bridge-contract.ts";
-export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "../../../contracts/bridge-contract.ts";
+import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
 import { directoryPickerKind, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
@@ -15,14 +15,14 @@ import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, imageContent, saveAttachment, ty
 import { ProviderLoginController, type LoginMethod, type ProviderView } from "../models/provider-login.ts";
 import { validCustomProviderInput, type CustomProviderInput } from "../models/custom-provider.ts";
 import { validModelChange, type ModelChange, type ProviderModelsView } from "../models/provider-model-config.ts";
-import { isPackageSource } from "../../../contracts/config-source.ts";
+import { isPackageSource } from "#contracts/config-source.ts";
 import type { SelfUpdater } from "../updates/self-update.ts";
 import type { WebPluginCatalogView } from "../plugins/web-plugins.ts";
-import { NodeTelemetry } from "../../../platform/telemetry/telemetry.ts";
-import { isExpectedError, isContentOperation, opaqueError, type DiagnosticFields, type ErrorCorrelation } from "../../../contracts/telemetry.ts";
+import { NodeTelemetry } from "#platform/telemetry/telemetry.ts";
+import { isExpectedError, isContentOperation, opaqueError, type DiagnosticFields, type ErrorCorrelation } from "#contracts/telemetry.ts";
 import { VERSION } from "@earendil-works/pi-coding-agent";
-import { buildId } from "../../../contracts/build-info.ts";
-import type { PromptDelivery, QueuedPromptAction } from "../../../contracts/bridge-contract.ts";
+import { buildId } from "#contracts/build-info.ts";
+import type { PromptDelivery, QueuedPromptAction } from "#contracts/bridge-contract.ts";
 import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers } from "../plugins/hosted/routes.ts";
@@ -31,7 +31,7 @@ import { readAssetManifest } from "./web-assets.ts";
 import { EventSubscribers } from "./event-subscribers.ts";
 import { desktopProtocolVersion } from "../../../../desktop/managed-release.mjs";
 import { matchesLocalFileGrant } from "../../../../desktop/local-file-grant.mjs";
-import { localFileActionHeader, localFileActionRoute, type FileActionPlatform } from "../../../contracts/local-file-actions.ts";
+import { localFileActionHeader, localFileActionRoute, type FileActionPlatform } from "#contracts/local-file-actions.ts";
 import { HOSTED_FRAME_CSP } from "../plugins/hosted/frame-csp.ts";
 
 export interface BridgeHost {
@@ -553,7 +553,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             // Downloads own staged code only. Current chats and plugin management
             // remain available until the short, reversible restart checkpoint.
             preparingUpdate = true;
-            let prepared;
+            let prepared: Awaited<ReturnType<NonNullable<BridgeHost["selfUpdate"]>["prepare"]>>;
             try {
               prepared = await host.selfUpdate.prepare(hasTarget ? { channel: input.channel as "stable" | "alpha", version: input.version as string, allowDowngrade: input.allowDowngrade as boolean | undefined } : undefined);
               const changedBlocker = pluginRegistry.restartBlocker();

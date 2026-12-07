@@ -1,8 +1,8 @@
 import type { MouseEvent, ReactNode } from "react";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
-import { Tooltip } from "../../../web/src/ui/shared/primitives/Tooltip.tsx";
-import { IconSendOutlineMedium, IconStopFillRegular } from "../../../web/src/ui/shared/primitives/icons/index.tsx";
-import inputCss from "../../../web/src/ui/conversation/InputBar.module.css";
+import { localize as t } from "#ui/locale/preference.ts";
+import { Tooltip } from "#ui/shared/primitives/Tooltip.tsx";
+import { IconSendOutlineMedium, IconStopFillRegular } from "#ui/shared/primitives/icons/index.tsx";
+import inputCss from "#ui/conversation/InputBar.module.css";
 import css from "./PiPromptControls.module.css";
 
 interface Props {

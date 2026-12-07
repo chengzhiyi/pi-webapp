@@ -12,7 +12,7 @@ export async function privateDirectory(path: string): Promise<void> {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new HostedPluginError("invalid_storage", "Plugin storage must be a real directory");
 }
 export async function boundedRead(path: string, maxBytes: number): Promise<Buffer | null> {
-  let file;
+  let file: Awaited<ReturnType<typeof open>>;
   try { file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) { if (isMissing(error)) return null; throw error; }
   try {
@@ -51,7 +51,7 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
     try { await file.writeFile(JSON.stringify(value)); await file.sync(); } finally { await file.close(); }
     await rename(temp, path);
     // Sync directory metadata on platforms supporting directory fsync.
-    let directory;
+    let directory: Awaited<ReturnType<typeof open>> | undefined;
     try { directory = await open(dirname(path), "r"); await directory.sync(); }
     catch (error) { if (!["EINVAL", "EPERM", "EACCES", "EISDIR", "ENOTSUP", "EBADF"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
     finally { await directory?.close(); }
@@ -82,7 +82,7 @@ export async function acquireStorageOwnership(root: string, name: "runtime" | "t
   const legacyError = () => new HostedPluginError(code, "Another host owns this plugin storage or a legacy ownership lock remains; stop all owners and verify a backup before offline recovery");
   // Secure initial creation. Do not replace an existing inode: its kernel lock
   // may be held by another connection/process. Refuse links and special files.
-  let seed;
+  let seed: Awaited<ReturnType<typeof open>> | undefined;
   try { seed = await open(path, "wx", 0o600); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   finally { await seed?.close(); }
@@ -107,7 +107,7 @@ export async function acquireStorageOwnership(root: string, name: "runtime" | "t
     }
     let current = await boundedRead(marker, 4096);
     if (current === null) {
-      let file;
+      let file: Awaited<ReturnType<typeof open>> | undefined;
       try {
         file = await open(marker, "wx", 0o600);
         await file.writeFile(OWNERSHIP_MARKER); await file.sync();

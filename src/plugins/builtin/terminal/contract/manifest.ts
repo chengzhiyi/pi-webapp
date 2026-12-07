@@ -1,4 +1,4 @@
-import { BUILTIN_IDS, type PluginMetadata } from "../../../../contracts/plugins.ts";
+import { BUILTIN_IDS, type PluginMetadata } from "#contracts/plugins.ts";
 export const metadata: PluginMetadata = {
   id: BUILTIN_IDS.terminal, kind: "builtin", version: "1.0.0", icon: "terminal",
   name: { zh: "终端", en: "Terminal" },

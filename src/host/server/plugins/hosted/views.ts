@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { HostedViewInput, HostedViewCommand, HostedViewReply, HostedViewIdentity, HostedActionInput, HostedViewRecovery, HostedMount } from "../../../../contracts/hosted-plugins.ts";
+import type { HostedViewInput, HostedViewCommand, HostedViewReply, HostedViewIdentity, HostedActionInput, HostedViewRecovery, HostedMount } from "#contracts/hosted-plugins.ts";
 
 /** Supplied by the route AFTER authenticating session/workspace access, never from JSON cwd. */
 export interface AuthenticatedViewScope { ownerId: string; workspaceId: string; sessionId: string }

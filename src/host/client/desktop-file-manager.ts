@@ -1,5 +1,5 @@
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
-import { showToast } from "../../../web/src/ui/primitives/Toast.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
+import { showToast } from "#ui/primitives/Toast.tsx";
 import { useEffect, useSyncExternalStore } from "react";
 import { accessToken, localFileGrant } from "./access-token.ts";
 import { localFileActionHeader, localFileActionRoute, type FileActionPlatform as Platform, type FileActionTarget as Target, type FileActionResult as FileManagerResult, type SessionFileTarget, type ListFileAppsResult } from "../../contracts/local-file-actions.ts";

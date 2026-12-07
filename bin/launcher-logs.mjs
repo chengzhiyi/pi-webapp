@@ -33,7 +33,7 @@ function redact(text) {
 async function print(bytes) {
   if (!bytes.length) return;
   await new Promise((resolve, reject) => {
-    process.stdout.write(redact(bytes.toString("utf8")), error => error ? reject(error) : resolve());
+    process.stdout.write(redact(bytes.toString("utf8")), error => error ? reject(error) : resolve(undefined));
   });
 }
 

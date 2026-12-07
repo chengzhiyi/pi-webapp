@@ -1,10 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { WorkspaceChip, workspaceLabel } from "../../../web/src/ui/conversation/EmptyHero.tsx";
-import { IconFolderClose16, IconProjectAddOutline16, useErrorToast } from "../../../web/src/ui/primitives/index.ts";
-import { IconCheckOutline16 } from "../../../web/src/ui/primitives/icons/index.tsx";
-import { MenuSurface } from "../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { localize as t } from "../../../web/src/ui/locale/preference.ts";
+import { WorkspaceChip, workspaceLabel } from "#ui/conversation/EmptyHero.tsx";
+import { IconFolderClose16, IconProjectAddOutline16, useErrorToast } from "#ui/primitives/index.ts";
+import { IconCheckOutline16 } from "#ui/primitives/icons/index.tsx";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
 import { PiDirectoryBrowser } from "./PiDirectoryBrowser.tsx";
 import type { DirectoryListing, DirectoryPickerKind, WorkspaceListView } from "./pi-bridge.ts";
 import css from "./pi-workspaces.module.css";

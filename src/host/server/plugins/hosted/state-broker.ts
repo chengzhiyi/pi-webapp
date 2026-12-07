@@ -225,7 +225,7 @@ export class HostedStateBroker {
     const parts = rel.split(sep);
     for (let i = 0; i < parts.length; i++) {
       current = join(current, parts[i]!);
-      let info;
+      let info: Awaited<ReturnType<typeof lstat>> | undefined;
       try { info = await lstat(current); }
       catch (error) {
         if (!isMissing(error)) throw error;
@@ -252,7 +252,7 @@ export class HostedStateBroker {
     const inputHash = sha256(JSON.stringify(input)), nextHash = sha256(content);
     const intent = await readJson<FileIntent>(path);
     if (intent && (intent.requestId !== request.requestId || intent.inputHash !== inputHash || intent.nextHash !== nextHash)) throw new HostedPluginError("duplicate_request", "Request ID was reused with different content");
-    let lock;
+    let lock: Awaited<ReturnType<typeof open>>;
     try { lock = await open(`${target}.lock`, "wx", 0o600); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new HostedPluginError("file_busy", "Workspace file is locked; original file preserved"); throw error; }
     let temp: string | undefined;

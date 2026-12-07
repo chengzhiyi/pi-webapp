@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { lstat, readdir, writeFile, mkdir, rename } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { isHostedPluginManifest, type HostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
-import type { HostedDevInfo, HostedPluginCatalog } from "../../../../contracts/hosted-plugins.ts";
+import type { HostedDevInfo, HostedPluginCatalog } from "#contracts/hosted-plugins.ts";
 import { failure, HostedPluginError } from "./errors.ts";
 import { OFFICIAL_PLUGINS, type OfficialPlugin } from "./official-catalog.ts";
 import { type CatalogEntry } from "./catalog-schema.ts";
@@ -81,7 +81,7 @@ function missingPackageJson(dir: string) {
 /** Identify and sanity-check one developer package directory without running or copying anything. Full validation happens at install. */
 export function inspectDevRoot(spec: RootSpec): { pluginId?: string; entry?: CatalogEntry; notice?: DevNotice } {
   const fail = (message: string, pluginId?: string): { notice: DevNotice } => ({ notice: { level: "error", source: spec.source, ...(pluginId ? { pluginId } : {}), message: `${spec.path}: ${message}` } });
-  let info;
+  let info: ReturnType<typeof statSync>;
   try { info = statSync(spec.path); } catch { return fail("directory does not exist"); }
   if (!info.isDirectory()) return fail("not a directory (expected the package directory containing package.json)");
   let pkg: { name?: unknown; piWebapp?: unknown; [DEV_CATALOG_KEY]?: unknown };

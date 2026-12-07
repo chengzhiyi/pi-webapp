@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { HostedPluginCard } from "../../../contracts/hosted-plugins.ts";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 
 /** A light drafting grid sits directly on the card, rather than inside a thumbnail frame. */
 function DraftGrid() {

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useMemo } from "react";
-import type { MarkdownLabels, MarkdownPathImages } from "../../../web/src/ui/shared/primitives/markdown/MarkdownText.tsx";
-import { localize as t, useLocale } from "../../../web/src/ui/locale/preference.ts";
+import type { MarkdownLabels, MarkdownPathImages } from "#ui/shared/primitives/markdown/MarkdownText.tsx";
+import { localize as t, useLocale } from "#ui/locale/preference.ts";
 
 // KaTeX, Shiki and the shared renderer load after startup instead of in the boot chunk.
 // PiApp preloads them once mounted, so the plain-text fallback is rarely seen.
-export const loadMarkdownText = () => import("../../../web/src/ui/shared/primitives/markdown/MarkdownText.tsx");
+export const loadMarkdownText = () => import("#ui/shared/primitives/markdown/MarkdownText.tsx");
 const MarkdownText = lazy(() => loadMarkdownText().then((module) => ({ default: module.MarkdownText })));
 
 /** Localized code and footnote chrome. Identity changes only with the locale, because a new
