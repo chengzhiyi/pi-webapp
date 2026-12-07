@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: Desktop build 19
+  label: Desktop build 20
   text: Auto-update on quit, floating composer & UI polish
-  link: /changelog#build-19
+  link: /changelog#build-20
 
 hero:
   name: pi-webapp
