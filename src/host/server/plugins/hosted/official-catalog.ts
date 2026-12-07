@@ -13,8 +13,10 @@ export interface OfficialPlugin {
   registry: string;
   recommendedVersion: string;
   requiredCapabilities: readonly string[];
-  /** Only a developer's self-described package sets this; it is then never labelled "Official". */
+  /** Only a developer's or user-registered external package sets this; it is then never labelled "Official". */
   official?: false;
+  /** True when dynamically registered by the user as an external third-party plugin. */
+  external?: boolean;
 }
 /**
  * The reviewed official plugins live in `official-plugins.json`, one entry per plugin (catalog card + trust policy).

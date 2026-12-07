@@ -61,12 +61,21 @@ class Reader {
 
 function contribution(r: Reader, value: unknown, path: string): HostedContribution {
   const c = r.object(value, path, ["entry", "panels", "artifactTools", "toolViews", "panelAlias"]);
-  const entry = r.object(c.entry, `${path}.entry`, ["label", "description", "kind", "category"], ["label", "description", "kind"]);
+  const entry = r.object(c.entry, `${path}.entry`, ["label", "description", "kind", "category", "requiresWorkspace", "multiple"], ["label", "description", "kind"]);
   const category = entry.category;
   if (category !== undefined && !isWorkbenchEntryCategory(category)) r.fail(`${path}.entry.category`, 'must be "workspace" or "design"');
+  if (entry.requiresWorkspace !== undefined && typeof entry.requiresWorkspace !== "boolean") r.fail(`${path}.entry.requiresWorkspace`, "must be a boolean");
+  if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") r.fail(`${path}.entry.multiple`, "must be a boolean");
   const alias = r.object(c.panelAlias, `${path}.panelAlias`, ["prefix", "kind", "title"]);
   return {
-    entry: { label: r.string(entry.label, `${path}.entry.label`, 64), description: r.text(entry.description, `${path}.entry.description`, 120), kind: r.string(entry.kind, `${path}.entry.kind`, 32, ACTION), ...(category !== undefined ? { category } : {}) },
+    entry: {
+      label: r.string(entry.label, `${path}.entry.label`, 64),
+      description: r.text(entry.description, `${path}.entry.description`, 120),
+      kind: r.string(entry.kind, `${path}.entry.kind`, 32, ACTION),
+      ...(category !== undefined ? { category } : {}),
+      ...(entry.requiresWorkspace !== undefined ? { requiresWorkspace: entry.requiresWorkspace } : {}),
+      ...(entry.multiple !== undefined ? { multiple: entry.multiple } : {}),
+    },
     panels: r.strings(c.panels, `${path}.panels`, ACTION, 16), artifactTools: r.strings(c.artifactTools, `${path}.artifactTools`, TOOL, 128), toolViews: r.strings(c.toolViews, `${path}.toolViews`, TOOL, 128),
     panelAlias: { prefix: r.string(alias.prefix, `${path}.panelAlias.prefix`, 32, /^[a-z][a-z0-9-]{0,30}:$/), kind: r.string(alias.kind, `${path}.panelAlias.kind`, 32, ACTION), title: r.string(alias.title, `${path}.panelAlias.title`, 64) },
   };
@@ -102,7 +111,7 @@ function secrets(r: Reader, value: unknown, path: string): Record<string, Secret
 /** Validates one reviewed policy. The package itself can never widen what is accepted here. */
 function parsePolicy(value: unknown, where: string, path: string, reviewed: boolean): HostedPluginPolicy {
   const r: Reader = new Reader(where);
-  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", ...(reviewed ? ["jobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
+  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", "downloads", "recovery", ...(reviewed ? ["jobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
   const tools = r.object(p.tools, `${path}.tools`, Object.keys(p.tools && typeof p.tools === "object" ? p.tools : {}), []);
   if (Object.keys(tools).length > 128) r.fail(`${path}.tools`, "declares more than 128 tools");
   for (const [name, action] of Object.entries(tools)) { r.string(name, `${path}.tools key`, 64, TOOL); r.string(action, `${path}.tools.${name}`, 64, ACTION); }
@@ -144,6 +153,20 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
     policy.runtime = runtime.invokeTimeoutMs === undefined ? {} : { invokeTimeoutMs: r.integer(runtime.invokeTimeoutMs, `${path}.runtime.invokeTimeoutMs`, 1_000, 180_000) };
   }
   if (p.secrets !== undefined) policy.secrets = secrets(r, p.secrets, `${path}.secrets`);
+  if (p.downloads !== undefined) {
+    const dl = r.object(p.downloads, `${path}.downloads`, ["extensions", "maxBytes"], ["extensions"]);
+    policy.downloads = {
+      extensions: r.strings(dl.extensions, `${path}.downloads.extensions`, /^[a-z0-9]{1,16}$/, 32),
+      ...(dl.maxBytes !== undefined ? { maxBytes: r.integer(dl.maxBytes, `${path}.downloads.maxBytes`, 1, MAX_WORKSPACE_FILE_BYTES) } : {}),
+    };
+  }
+  if (p.recovery !== undefined) {
+    const rec = r.object(p.recovery, `${path}.recovery`, ["draftPrefix", "draftExtension"], []);
+    policy.recovery = {
+      ...(rec.draftPrefix !== undefined ? { draftPrefix: r.string(rec.draftPrefix, `${path}.recovery.draftPrefix`, 64, /^[a-z][a-z0-9._:-]{1,63}$/) } : {}),
+      ...(rec.draftExtension !== undefined ? { draftExtension: r.string(rec.draftExtension, `${path}.recovery.draftExtension`, 17, /^\.[a-z0-9]{1,16}$/) } : {}),
+    };
+  }
   return policy;
 }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import type { HostedScope, HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
+import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "../../../../contracts/hosted-plugins.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "./agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
@@ -9,7 +9,7 @@ import { HostedViewCoordinator, type AuthenticatedViewScope } from "./views.ts";
 import type { HostedBridgeHandlers } from "./routes.ts";
 import { HostedStateBroker } from "./state-broker.ts";
 import { frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "./plugin-policies.ts";
-import { hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "./frame-csp.ts";
+import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "./frame-csp.ts";
 import { toToolResult } from "./tool-result.ts";
 import type { ExecuteApprovals } from "./capabilities/execute-approvals.ts";
 import { parseDeclarations } from "./capabilities/declarations.ts";
@@ -17,6 +17,8 @@ import { DeviceFlows, secretAuthFor } from "./capabilities/oauth.ts";
 import { HostedPluginError } from "./errors.ts";
 import { atomicJson, privateDirectory, readJson } from "./storage.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "./official-catalog.ts";
+import { DEFAULT_NPM_REGISTRY, ExternalPluginRegistry, splitCatalogEntry } from "./external-registry.ts";
+import type { CatalogEntry } from "./catalog-schema.ts";
 import { HostedDevWatcher, type HostedDevSources } from "./dev-plugins.ts";
 
 function declaredSecrets(manifest: unknown): string[] { try { return [...parseDeclarations(manifest).secrets]; } catch { return []; } }
@@ -42,7 +44,8 @@ export class HostedPluginIntegration {
   readonly adapter: HostedAgentAdapter;
   readonly handlers: HostedBridgeHandlers;
   private readonly views = new Map<string, HostedViewCoordinator>();
-  private readonly documents = new Map<string, { document: string; controller: string; secrets: string[] }>();
+  private readonly documents = new Map<string, { mode: "iframe" | "declarative"; document?: string; controller?: string; secrets: string[] }>();
+  private readonly externalRegistry: ExternalPluginRegistry;
   private queue: Promise<unknown> = Promise.resolve();
   private switches: Promise<unknown> = Promise.resolve();
   private readonly recovery = new Map<string, unknown>();
@@ -54,11 +57,12 @@ export class HostedPluginIntegration {
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private readonly options: HostedIntegrationOptions;
-  private readonly trusted: ReadonlyMap<string, HostedPluginPolicy>;
+  private readonly trusted: Map<string, HostedPluginPolicy>;
   private readonly devWatcher?: HostedDevWatcher;
   constructor(options: HostedIntegrationOptions) {
     this.options = options;
-    this.trusted = options.policies ?? DEFAULT_POLICIES;
+    this.trusted = new Map(options.policies ?? DEFAULT_POLICIES);
+    this.externalRegistry = new ExternalPluginRegistry(options.root);
     if (options.dev?.enabled) {
       this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(),
         // The same serialized path as the "Update" button; editors reopen because a developer's own save must not wait on a click.
@@ -93,7 +97,8 @@ export class HostedPluginIntegration {
       hooks: id => ({
       canSwitch: () => this.coordinator(id).canSwitch(),
       validateCandidate: (descriptors: readonly HostedToolDescriptor[]) => {
-        if (descriptors.length !== Object.keys(policyFor(this.trusted, id).tools).length) throw new HostedPluginError("unreviewed_tool", "Official tool set changed; review required");
+        const policy = policyFor(this.trusted, id);
+        if (!policy.selfDescribedTools && descriptors.length !== Object.keys(policy.tools).length) throw new HostedPluginError("unreviewed_tool", "Official tool set changed; review required");
         this.verifyTools(id, descriptors);
         this.adapter.validateChange(id, descriptors);
       },
@@ -108,7 +113,12 @@ export class HostedPluginIntegration {
           this.verifyTools(id, descriptors);
           if (active.enabled) {
             const pkg = await this.manager.installer.load(id, active.version);
-            this.documents.set(id, { document: pkg.manifest.frontend.document.replace(/^\.\//, ""), controller: pkg.manifest.frontend.controller.replace(/^\.\//, ""), secrets: declaredSecrets(pkg.manifest) });
+            const declarative = isDeclarativeFrontend(pkg.manifest.frontend);
+            this.documents.set(id, {
+              mode: declarative ? "declarative" : "iframe",
+              ...(!declarative && "document" in pkg.manifest.frontend ? { document: pkg.manifest.frontend.document.replace(/^\.\//, ""), controller: pkg.manifest.frontend.controller.replace(/^\.\//, "") } : {}),
+              secrets: declaredSecrets(pkg.manifest),
+            });
           } else this.documents.delete(id);
           this.adapter.change(id, descriptors);
           await this.coordinator(id).committed(active);
@@ -166,6 +176,7 @@ export class HostedPluginIntegration {
       asset: async path => {
         const asset = await this.manager.assetRequest(path);
         if (!asset) return null;
+        if (asset.mime === "image/svg+xml") return { bytes: asset.bytes, mime: asset.mime, csp: HOSTED_SVG_ASSET_CSP };
         // Both the reviewed host policy and the served package must ask for WebAssembly.
         const wasm = this.trusted.get(asset.pluginId)?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
@@ -177,6 +188,15 @@ export class HostedPluginIntegration {
   }
   private verifyTools(id: string, descriptors: readonly HostedToolDescriptor[]) {
     const policy = policyFor(this.trusted, id);
+    if (policy.selfDescribedTools) {
+      if (descriptors.length > 128) throw new HostedPluginError("unreviewed_tool", "External plugin declares too many tools");
+      for (const tool of descriptors) {
+        if (!/^[a-z][a-z0-9_]{0,63}$/.test(tool.name) || !/^[a-z][a-z0-9_-]{0,63}$/.test(tool.action)) {
+          throw new HostedPluginError("unreviewed_tool", "Invalid external tool descriptor");
+        }
+      }
+      return;
+    }
     for (const tool of descriptors) {
       if (!Object.hasOwn(policy.tools, tool.name) || policy.tools[tool.name] !== tool.action || tool.readonly !== policy.readonlyActions.includes(tool.action)) throw new HostedPluginError("unreviewed_tool", "Official tool ownership/readonly policy changed; review required");
     }
@@ -248,10 +268,30 @@ export class HostedPluginIntegration {
     this.starting ??= this.startOnce().catch(error => { this.starting = undefined; throw error; });
     return this.starting;
   }
+  private async attachCatalogEntry(entry: CatalogEntry): Promise<void> {
+    const { plugin, policy } = splitCatalogEntry(entry);
+    this.trusted.set(plugin.id, policy);
+    this.manager.registerPlugin(plugin);
+    if (!this.views.has(plugin.id)) {
+      try {
+        const active = await new HostedStateBroker(join(this.options.root, "data"), plugin.id).active();
+        this.views.set(plugin.id, new HostedViewCoordinator(plugin.id, active?.generation ?? 0));
+      } catch (error) {
+        this.recovery.set(plugin.id, error);
+        this.views.set(plugin.id, new HostedViewCoordinator(plugin.id, 0));
+      }
+    }
+  }
   private async startOnce(): Promise<void> {
     if (this.started) return;
     await this.adapter.verifyCompatibility();
-    for (const plugin of this.options.catalog ?? OFFICIAL_PLUGINS) {
+    for (const entry of await this.externalRegistry.list().catch(() => [])) {
+      if (!this.manager.installer.catalog.some(item => item.id === entry.id)) {
+        await this.attachCatalogEntry(entry);
+      }
+    }
+    for (const plugin of this.manager.installer.catalog) {
+      if (this.views.has(plugin.id)) continue;
       try {
         const active = await new HostedStateBroker(join(this.options.root, "data"), plugin.id).active();
         this.views.set(plugin.id, new HostedViewCoordinator(plugin.id, active?.generation ?? 0));
@@ -293,23 +333,38 @@ export class HostedPluginIntegration {
       const names = p.enabled ? this.documents.get(p.id)?.secrets ?? [] : [];
       if (store && names.length) secrets.set(p.id, await Promise.all(names.map(async name => { const auth = secretAuthFor(this.trusted.get(p.id), name); return { name, configured: await store.has(p.id, name), ...(auth ? { signIn: auth.clientId ? "browser" as const : "token-page" as const, ...(auth.createUrl ? { createUrl: auth.createUrl } : {}) } : {}) }; })));
     }
-    return { ...(this.devWatcher ? { dev: this.devWatcher.info() } : {}), plugins: inventory.plugins.map(p => ({
-      pluginId: p.id, name: p.name, official: p.official, installed: p.installed, enabled: p.enabled,
-      description: p.description, ...(secrets.has(p.id) ? { secrets: secrets.get(p.id) } : {}),
-      icon: (this.options.catalog ?? OFFICIAL_PLUGINS).find(plugin => plugin.id === p.id)?.icon,
-      hasRetainedData: p.activeVersion !== null,
-      phase: this.recovery.has(p.id) ? "reconnect-required" : p.phase,
-      updatePolicy: p.updatePolicy, pinnedVersion: p.pinnedVersion, updateDiagnostic: p.updateDiagnostic,
-      // A disabled runtime's historical active pointer is not the installed release.
-      ...(p.enabled && p.activeVersion ? { version: p.activeVersion } : p.version ? { version: p.version } : {}),
-      ...(p.availableVersion ? { availableVersion: p.availableVersion } : {}), ...(p.pendingVersion ? { pendingVersion: p.pendingVersion } : {}),
-      ...(p.generation !== null ? { generation: p.generation } : {}),
-      ...(this.recovery.has(p.id) || p.error ? { error: this.recovery.get(p.id) instanceof Error ? (this.recovery.get(p.id) as Error).message : p.error?.message ?? "Recovery required", errorCode: this.recovery.has(p.id) ? "reconnect_required" : p.error?.code } : {}),
-      ...(p.enabled && p.assetBase && this.documents.has(p.id) && this.trusted.has(p.id) ? {
-        documentUrl: p.assetBase + this.documents.get(p.id)!.document, controllerUrl: p.assetBase + this.documents.get(p.id)!.controller, contribution: structuredClone(this.trusted.get(p.id)!.contribution),
-        ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
-      } : {}),
-    })), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
+    return { ...(this.devWatcher ? { dev: this.devWatcher.info() } : {}), plugins: inventory.plugins.map(p => {
+      const doc = this.documents.get(p.id);
+      const policy = this.trusted.get(p.id);
+      const activeReady = !!(p.enabled && p.assetBase && doc && policy);
+      const downloads = p.downloads ?? policy?.downloads;
+      const recoveryMeta = p.recovery ?? policy?.recovery;
+      return {
+        pluginId: p.id, name: p.name, official: p.official, installed: p.installed, enabled: p.enabled,
+        ...(p.external ? { external: true } : {}),
+        description: p.description, ...(secrets.has(p.id) ? { secrets: secrets.get(p.id) } : {}),
+        icon: this.manager.installer.catalog.find(plugin => plugin.id === p.id)?.icon,
+        ...(activeReady && p.iconPath ? { iconUrl: p.assetBase + p.iconPath, ...(p.iconMode ? { iconMode: p.iconMode } : {}) } : {}),
+        ...(activeReady && p.artworkPath ? { artworkUrl: p.assetBase + p.artworkPath } : {}),
+        ...(activeReady && p.frontendMode ? { frontendMode: p.frontendMode, assetBase: p.assetBase } : {}),
+        ...(downloads ? { downloads } : {}),
+        ...(recoveryMeta ? { recovery: recoveryMeta } : {}),
+        hasRetainedData: p.activeVersion !== null,
+        phase: this.recovery.has(p.id) ? "reconnect-required" : p.phase,
+        updatePolicy: p.updatePolicy, pinnedVersion: p.pinnedVersion, updateDiagnostic: p.updateDiagnostic,
+        // A disabled runtime's historical active pointer is not the installed release.
+        ...(p.enabled && p.activeVersion ? { version: p.activeVersion } : p.version ? { version: p.version } : {}),
+        ...(p.availableVersion ? { availableVersion: p.availableVersion } : {}), ...(p.pendingVersion ? { pendingVersion: p.pendingVersion } : {}),
+        ...(p.generation !== null ? { generation: p.generation } : {}),
+        ...(this.recovery.has(p.id) || p.error ? { error: this.recovery.get(p.id) instanceof Error ? (this.recovery.get(p.id) as Error).message : p.error?.message ?? "Recovery required", errorCode: this.recovery.has(p.id) ? "reconnect_required" : p.error?.code } : {}),
+        ...(activeReady ? {
+          ...(doc.document ? { documentUrl: p.assetBase + doc.document } : {}),
+          ...(doc.controller ? { controllerUrl: p.assetBase + doc.controller } : {}),
+          contribution: structuredClone(policy.contribution),
+          ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
+        } : {}),
+      };
+    }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
   }
   private readonly downloads = new Map<string, { id: string; abort: AbortController }>();
   async manage(input: HostedManageInput): Promise<HostedPluginCatalog> {
@@ -319,12 +374,38 @@ export class HostedPluginIntegration {
       pending.abort.abort(new HostedPluginError("download_cancelled", "Download cancellation requested; already committed installations are retained", { status: 409 }));
       return this.inventory();
     }
-    const download = input.downloadId && ["install", "update", "check"].includes(input.operation) ? { id: input.downloadId, abort: new AbortController() } : undefined;
+    const download = input.downloadId && ["install", "update", "check", "register-external"].includes(input.operation) ? { id: input.downloadId, abort: new AbortController() } : undefined;
     if (download) {
       if (this.downloads.has(input.pluginId)) throw new HostedPluginError("download_pending", "Another download is pending", { status: 409 });
       this.downloads.set(input.pluginId, download);
     }
     try { await this.enqueue(async () => {
+      if (input.operation === "register-external") {
+        if ((this.options.catalog ?? OFFICIAL_PLUGINS).some(item => item.id === input.pluginId)) {
+          throw new HostedPluginError("invalid_operation", "Plugin is already in the official catalog");
+        }
+        const { entry } = await this.manager.installer.inspectExternal(input.pluginId, input.registry ?? DEFAULT_NPM_REGISTRY, download?.abort.signal);
+        await this.externalRegistry.upsert(entry);
+        await this.attachCatalogEntry(entry);
+        await this.manager.manage(input.pluginId, "install", input.version, download?.abort.signal);
+        return;
+      }
+      if (input.operation === "remove-external") {
+        const known = this.manager.installer.catalog.find(item => item.id === input.pluginId);
+        if (!known?.external) throw new HostedPluginError("invalid_operation", "Only user-registered external plugins can be removed");
+        const view = this.coordinator(input.pluginId);
+        view.allowImmediateReopen(true);
+        try { await this.manager.manage(input.pluginId, "uninstall"); }
+        finally { view.allowImmediateReopen(false); }
+        await this.externalRegistry.remove(input.pluginId);
+        this.documents.delete(input.pluginId);
+        this.recovery.delete(input.pluginId);
+        this.trusted.delete(input.pluginId);
+        this.views.get(input.pluginId)?.dispose();
+        this.views.delete(input.pluginId);
+        this.manager.unregisterPlugin(input.pluginId);
+        return;
+      }
       const view = this.coordinator(input.pluginId);
       // Explicit disable/uninstall closes editors after flush; it is not an automatic update.
       view.allowImmediateReopen(input.reopenEditors === true || input.operation === "disable" || input.operation === "uninstall");
@@ -334,7 +415,7 @@ export class HostedPluginIntegration {
           await this.manager.setPolicy(input.pluginId, { updatePolicy: input.updatePolicy, ...(input.updatePolicy === "pinned" ? { pinnedVersion: input.version } : {}) });
           return;
         }
-        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download">, input.version, download?.abort.signal);
+        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external">, input.version, download?.abort.signal);
         if (this.recovery.has(input.pluginId) || result && typeof result === "object" && "reconnectRequired" in result && result.reconnectRequired) throw new HostedPluginError("reconnect_required", "Runtime committed but publication failed; explicit recovery required", { status: 503 });
       } finally { view.allowImmediateReopen(false); }
     });
@@ -345,7 +426,11 @@ export class HostedPluginIntegration {
   }
   private async action(input: HostedActionInput, checkpointOnly = false): Promise<unknown> {
     const scope = this.scope(input.sessionId);
-    if (!this.trusted.get(input.pluginId)?.actions.includes(input.action)) throw new HostedPluginError("action_denied", "Action is not reviewed by this host", { status: 403 });
+    const policy = this.trusted.get(input.pluginId);
+    const doc = this.documents.get(input.pluginId);
+    const declarativeRender = doc?.mode === "declarative" && input.action === HOSTED_DECLARATIVE_RENDER_ACTION;
+    const allowedAction = !!policy && (policy.actions.includes(input.action) || declarativeRender || (policy.selfDescribedTools === true && /^[\w.-]{1,80}$/.test(input.action)));
+    if (!allowedAction) throw new HostedPluginError("action_denied", "Action is not reviewed by this host", { status: 403 });
     const release = this.coordinator(input.pluginId).admitAction(input, this.viewScope(scope));
     try {
       const request = { requestId: randomUUID(), scope, action: input.action, input: input.input ?? {} };

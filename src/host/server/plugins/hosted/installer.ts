@@ -3,10 +3,12 @@ import { lstat, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentFetch } from "../../../../../bin/http-transport.mjs";
-import { isHostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
+import { isHostedPluginManifest, type HostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
 import { extractHostedArchive, MAX_ARCHIVE_BYTES } from "./archive.ts";
 import { snapshotDevPackage } from "./dev-package.ts";
 import { HostedPluginError, isMissing } from "./errors.ts";
+import { catalogEntryFromPackage, DEFAULT_NPM_REGISTRY } from "./external-registry.ts";
+import type { CatalogEntry } from "./catalog-schema.ts";
 import { compatibleRelease, officialPlugin, OFFICIAL_PLUGINS, selectRelease, type OfficialPlugin, type RegistryRelease } from "./official-catalog.ts";
 import { sha256, validateHostedPackage, type HostedPackage } from "./resources.ts";
 import { atomicJson, boundedRead, privateDirectory, readJson, readJournal, withStorageLock } from "./storage.ts";
@@ -32,11 +34,39 @@ export function verifyArchiveIntegrity(bytes: Buffer, integrity: string): void {
 export class HostedPluginInstaller {
   readonly root: string;
   readonly hostVersion: string;
-  readonly catalog: readonly OfficialPlugin[];
+  private readonly entries: OfficialPlugin[];
   private readonly fetcher: typeof globalThis.fetch;
   constructor(options: InstallerOptions) {
     if (!supportedHostVersion(options.hostVersion)) throw new HostedPluginError("invalid_version", "Host requires an exact stable or alpha.N version");
-    this.root = options.root; this.hostVersion = options.hostVersion; this.catalog = options.catalog ?? OFFICIAL_PLUGINS; this.fetcher = options.fetch ?? environmentFetch;
+    this.root = options.root; this.hostVersion = options.hostVersion; this.entries = [...(options.catalog ?? OFFICIAL_PLUGINS)]; this.fetcher = options.fetch ?? environmentFetch;
+  }
+  get catalog(): readonly OfficialPlugin[] { return this.entries; }
+  registerCatalogPlugin(plugin: OfficialPlugin): void {
+    const index = this.entries.findIndex(item => item.id === plugin.id);
+    if (index >= 0) this.entries[index] = plugin;
+    else this.entries.push(plugin);
+  }
+  unregisterCatalogPlugin(id: string): void {
+    const index = this.entries.findIndex(item => item.id === id);
+    if (index >= 0) this.entries.splice(index, 1);
+  }
+  /** Inspect a third-party npm package and derive its self-described CatalogEntry solely from `@chengzhiyi/pi-web-protocol`. */
+  async inspectExternal(id: string, registry = DEFAULT_NPM_REGISTRY, signal?: AbortSignal): Promise<{ entry: CatalogEntry; release: RegistryRelease }> {
+    const probe: OfficialPlugin = { id, name: id, description: { zh: id, en: id }, registry, recommendedVersion: "0.0.0", requiredCapabilities: [], official: false, external: true };
+    const url = this.trustedUrl(`${registry}/${encodeURIComponent(id)}`, probe);
+    const bytes = await this.download(url, 8 * 1024 * 1024, signal, "metadata");
+    let metadata: unknown;
+    try { metadata = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+    catch { throw new HostedPluginError("registry_invalid", "Invalid registry metadata JSON"); }
+    const release = selectRelease(metadata, probe, this.hostVersion);
+    const raw = (metadata as { versions?: Record<string, Record<string, unknown>> }).versions?.[release.version];
+    const entry = catalogEntryFromPackage({
+      name: id,
+      version: release.version,
+      piWebapp: release.piWebapp as HostedPluginManifest,
+      piWebappCatalog: raw?.piWebappCatalog,
+    }, `${id}@${release.version}`, registry);
+    return { entry, release };
   }
   private async index(): Promise<InstallationIndex> {
     const index = await readJson<InstallationIndex>(join(this.root, "installed.json"));

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { priorViews, forgetView, settleView, onlyLocalCopy, keepLocalCopyMs, retainViewForRecovery, discardView, recoveryDrafts, recoveryJournalProblem, type UnconfirmedView } from "./view-journal.ts";
-import { downloadDrawing } from "./download.ts";
+import { downloadFile } from "./download.ts";
 import { hostedApi } from "./api.ts";
 import { Modal } from "../../../../web/src/ui/primitives/Modal.tsx";
 import { Button } from "../../../../web/src/ui/primitives/Button.tsx";
@@ -9,7 +9,7 @@ import css from "./reconciliation.module.css";
 /** Reconcile in the background even while management is closed. Records whose window is
  * gone and whose local copy matches the saved drawing clear themselves; authoring drafts
  * that may differ still require explicit retention/discard. */
-export function useHostedReconciliation({ sessionId, locale, openRecovered }: { sessionId?: string; locale: "zh" | "en"; openRecovered?(contentId: string): void }) {
+export function useHostedReconciliation({ sessionId, locale, openRecovered }: { sessionId?: string; locale: "zh" | "en"; openRecovered?(pluginId: string, contentId: string): void }) {
   const [pending, setPending] = useState(priorViews);
   const [open, setOpen] = useState(false), [confirm, setConfirm] = useState<{ items: UnconfirmedView[]; operation: "discard" | "retain" } | null>(null);
   const [error, setError] = useState(""), [working, setWorking] = useState(false), [attempt, setAttempt] = useState(0);
@@ -79,8 +79,8 @@ export function useHostedReconciliation({ sessionId, locale, openRecovered }: { 
             : localOnly.has(item.viewToken) && <p>{t(`此视图已不阻塞任何操作，仅保留与已保存图稿不同的本地副本，约 ${expires(item)} 天后自动清除。`, `This view no longer blocks anything. It only keeps a local copy that differs from the saved drawing, and clears itself in about ${expires(item)} day(s).`)}</p>}
           <details><summary>{t("视图信息", "View details")}</summary><dl><dt>{t("会话", "Session")}</dt><dd>{item.sessionId}</dd><dt>{t("插件", "Plugin")}</dt><dd>{item.pluginId}</dd><dt>{t("版本代次", "Generation")}</dt><dd>{item.generation}</dd><dt>{t("视图标识", "View ID")}</dt><dd>{item.mountId}</dd>{item.contentId && <><dt>{t("内容标识", "Content ID")}</dt><dd>{item.contentId}</dd></>}</dl></details>
           <div className={css.actions}>
-            {recoveryDrafts(item).map(draft => <Button key={draft.name} variant="outline" disabled={working} onClick={() => downloadDrawing({ blob: new Blob([draft.json], { type: "application/json" }), name: draft.name })}>{t("下载本地恢复副本", "Download local recovery copy")} · {draft.name}</Button>)}
-            {item.contentId && item.sessionId === sessionId && openRecovered && <Button variant="outline" disabled={working} onClick={() => { setOpen(false); openRecovered(item.contentId!); }}>{t("打开图稿并核对备份", "Open drawing and compare backup")}</Button>}
+            {recoveryDrafts(item).map(draft => <Button key={draft.name} variant="outline" disabled={working} onClick={() => downloadFile({ blob: new Blob([draft.json], { type: "application/json" }), name: draft.name })}>{t("下载本地恢复副本", "Download local recovery copy")} · {draft.name}</Button>)}
+            {item.contentId && item.sessionId === sessionId && openRecovered && <Button variant="outline" disabled={working} onClick={() => { setOpen(false); openRecovered(item.pluginId, item.contentId!); }}>{t("打开内容并核对备份", "Open content and compare backup")}</Button>}
             {!item.retained && !localOnly.has(item.viewToken) && <Button variant="outline" disabled={working} onClick={() => setConfirm({ items: [item], operation: "retain" })}>{t("保留恢复记录并解除阻塞", "Retain recovery record and unblock")}</Button>}
             <Button variant="outline" disabled={working} onClick={() => setConfirm({ items: [item], operation: "discard" })}>{t("丢弃此视图的未确认修改", "Discard this view's unconfirmed edits")}</Button>
           </div>

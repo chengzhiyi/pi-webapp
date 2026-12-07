@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
-import { hostedAssetPath, isHostedPluginManifest, type HostedPluginManifest, type HostedResource, type HostedResourceManifest } from "@chengzhiyi/pi-web-protocol";
+import { hostedAssetPath, isDeclarativeFrontend, isHostedPluginManifest, type HostedPluginManifest, type HostedResource, type HostedResourceManifest } from "@chengzhiyi/pi-web-protocol";
 import { HostedPluginError } from "./errors.ts";
 
 export const RESOURCE_LIMITS = { files: 4096, total: 128 * 1024 * 1024, js: 16 * 1024 * 1024, css: 4 * 1024 * 1024, font: 8 * 1024 * 1024, wasm: 16 * 1024 * 1024, other: 2 * 1024 * 1024 } as const;
@@ -92,7 +92,13 @@ export async function validateHostedPackage(directory: string, expectedId?: stri
     if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) reject("Resource integrity mismatch");
     resources.set(item.path, Object.freeze({ ...item }));
   }
-  for (const path of [manifest.backend.entry, manifest.frontend.document, manifest.frontend.controller]) if (!resources.has(path.slice(2))) reject("Entrypoint is absent from resource manifest");
+  const requiredEntries = [
+    manifest.backend.entry,
+    ...(isDeclarativeFrontend(manifest.frontend) ? [] : [manifest.frontend.document, manifest.frontend.controller]),
+    ...(manifest.display?.icon ? [manifest.display.icon] : []),
+    ...(manifest.display?.artwork ? [manifest.display.artwork] : []),
+  ];
+  for (const path of requiredEntries) if (!resources.has(path.slice(2))) reject("Entrypoint is absent from resource manifest");
   // No undeclared code/assets under dist. Readme/LICENSE files outside dist are not served.
   let members = 0;
   async function walk(path: string, depth = 0): Promise<void> {

@@ -1,7 +1,7 @@
 /** Build as a standalone Node ESM entry. No host API token or ExtensionContext enters this process. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
-import type { CreateHostedRuntime, HostedInvocation, HostedRuntime } from "@chengzhiyi/pi-web-protocol";
+import type { CreateHostedRuntime, HostedBroker, HostedInvocation, HostedRuntime } from "@chengzhiyi/pi-web-protocol";
 import { failure } from "./errors.ts";
 
 const scope = new AsyncLocalStorage<HostedInvocation>();
@@ -31,7 +31,7 @@ process.on("message", (raw: unknown) => {
         const module = await import(pathToFileURL(input.entry).href) as { createRuntime?: CreateHostedRuntime };
         if (typeof module.createRuntime !== "function") throw new Error("Missing createRuntime export");
         runtime = await module.createRuntime({ pluginId: input.pluginId, version: input.version, generation: input.generation, broker: {
-          call(method, input) {
+          call: ((method: string, input: unknown) => {
             const invocation = scope.getStore();
             if (!invocation) return Promise.reject(new Error("Broker calls require an active invocation"));
             if (pending.size >= 64) return Promise.reject(new Error("Too many broker requests"));
@@ -40,7 +40,7 @@ process.on("message", (raw: unknown) => {
               pending.set(requestId, { resolve, reject });
               send({ type: "broker-request", id: requestId, invocationId: invocation.requestId, method, input });
             });
-          },
+          }) as HostedBroker["call"],
         } });
         return { initialized: true };
       }

@@ -23,16 +23,28 @@ export interface HostedPluginPolicy {
   runtime?: { invokeTimeoutMs?: number };
   /** Reviewed browser sign-in for secrets the package declares. Absent = the user pastes the value. */
   secrets?: Readonly<Record<string, SecretAuthPolicy>>;
+  /** Optional download extension allowlist (supplements or constrains manifest `downloads`). */
+  downloads?: { extensions: readonly string[]; maxBytes?: number };
+  /** Optional local recovery draft metadata. */
+  recovery?: { draftPrefix?: string; draftExtension?: string };
+  /** True for user-opted external/third-party packages whose tools come from the package's own `describe()` within protocol limits. */
+  selfDescribedTools?: boolean;
 }
-/** How the host helps the user obtain one secret. Only GitHub's OAuth device flow is implemented. */
+/** How the host helps the user obtain one secret. Built-in preset: `"github"`; custom RFC 8628 device flow providers are also supported. */
 export interface SecretAuthPolicy {
-  provider: "github";
+  provider: string;
   /** OAuth scope requested by the device flow. */
   scope: string;
   /** Pre-filled "create a token" page, opened when browser sign-in is unavailable. */
   createUrl: string;
-  /** Public OAuth App client id (device flow, no secret). Absent = the host's own pi-webapp OAuth App. */
+  /** Public OAuth App client id (device flow, no secret). Absent = the host's own OAuth App for known presets. */
   clientId?: string;
+  /** Custom RFC 8628 device authorization endpoint (for non-preset providers). */
+  deviceUrl?: string;
+  /** Custom RFC 8628 token endpoint (for non-preset providers). */
+  tokenUrl?: string;
+  /** Expected verification URI origin (e.g. `https://gitlab.com`). */
+  verificationOrigin?: string;
 }
 /** One workspace file kind a plugin may read/commit through the broker. */
 export interface WorkspaceFileRule {

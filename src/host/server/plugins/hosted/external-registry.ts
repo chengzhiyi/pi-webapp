@@ -1,0 +1,166 @@
+import { join } from "node:path";
+import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, isHostedPluginManifest, type HostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
+import { HostedPluginError } from "./errors.ts";
+import { parseCatalogEntry, type CatalogEntry } from "./catalog-schema.ts";
+import type { OfficialPlugin } from "./official-catalog.ts";
+import type { HostedPluginPolicy } from "./plugin-policies.ts";
+import { atomicJson, privateDirectory, readJson, withStorageLock } from "./storage.ts";
+import { stableVersion } from "./versions.ts";
+
+export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+
+export interface ExternalPluginRecord {
+  entry: CatalogEntry;
+  registeredAt: string;
+}
+
+interface ExternalRegistryFile {
+  schema: 1;
+  plugins: ExternalPluginRecord[];
+}
+
+export interface SelfDescribedPackage {
+  name: string;
+  version?: string;
+  piWebapp: HostedPluginManifest;
+  piWebappCatalog?: unknown;
+}
+
+/**
+ * Derive a catalog entry and runtime policy solely from a package's protocol v2 manifest
+ * (with optional `piWebappCatalog` overrides). Third-party developers only need
+ * `@chengzhiyi/pi-web-protocol` and never have to modify pi-webapp source code.
+ */
+export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string, registry = DEFAULT_NPM_REGISTRY): CatalogEntry {
+  if (!PACKAGE_NAME.test(pkg.name) || pkg.name.length > 214) {
+    throw new HostedPluginError("invalid_catalog", `${where}: invalid package name`);
+  }
+  if (!isHostedPluginManifest(pkg.piWebapp)) {
+    throw new HostedPluginError("invalid_catalog", `${where}: piWebapp is not a valid hosted v2 manifest`);
+  }
+  const normalizedRegistry = new URL(registry).origin;
+  if (new URL(registry).protocol !== "https:" || normalizedRegistry !== registry) {
+    throw new HostedPluginError("invalid_catalog", `${where}: registry must be a bare https origin`);
+  }
+  const version = pkg.version && stableVersion(pkg.version) ? pkg.version : "0.0.0";
+
+  // 1. Explicit `piWebappCatalog` block (backwards compatible with existing dev packages).
+  if (pkg.piWebappCatalog !== undefined) {
+    const block = pkg.piWebappCatalog;
+    if (!block || typeof block !== "object" || Array.isArray(block)) {
+      throw new HostedPluginError("invalid_catalog", `${where}: piWebappCatalog must be an object`);
+    }
+    if ("id" in block || "registry" in block) {
+      throw new HostedPluginError("invalid_catalog", `${where}: piWebappCatalog must not set id or registry; the package name is the id`);
+    }
+    const base = parseCatalogEntry({
+      registry: normalizedRegistry,
+      recommendedVersion: version,
+      requiredCapabilities: [...pkg.piWebapp.capabilities],
+      ...(pkg.piWebapp.display ? { name: pkg.piWebapp.display.name, description: pkg.piWebapp.display.description } : {}),
+      ...block,
+      id: pkg.name,
+    }, where, "piWebappCatalog");
+    const actions = isDeclarativeFrontend(pkg.piWebapp.frontend) && !base.policy.actions.includes(HOSTED_DECLARATIVE_RENDER_ACTION)
+      ? [...base.policy.actions, HOSTED_DECLARATIVE_RENDER_ACTION]
+      : base.policy.actions;
+    return {
+      ...base,
+      official: false,
+      external: true,
+      policy: {
+        ...base.policy,
+        actions,
+        ...(pkg.piWebapp.downloads && !base.policy.downloads ? { downloads: pkg.piWebapp.downloads } : {}),
+        ...(pkg.piWebapp.recovery && !base.policy.recovery ? { recovery: pkg.piWebapp.recovery } : {}),
+      },
+    };
+  }
+
+  // 2. Pure protocol-driven declaration: `piWebapp.display` + `piWebapp.contribution`.
+  const display = pkg.piWebapp.display;
+  const contribution = pkg.piWebapp.contribution;
+  if (!display || !contribution) {
+    throw new HostedPluginError("invalid_catalog", `${where}: ${pkg.name} must declare piWebapp.display and piWebapp.contribution (or piWebappCatalog)`);
+  }
+  const declarative = isDeclarativeFrontend(pkg.piWebapp.frontend);
+  const actions = declarative ? [HOSTED_DECLARATIVE_RENDER_ACTION] : [];
+  const policy: HostedPluginPolicy = {
+    tools: {},
+    readonlyActions: [],
+    actions,
+    checkpointActions: [],
+    contribution: {
+      entry: { ...contribution.entry, description: { ...contribution.entry.description } },
+      panels: [...contribution.panels],
+      artifactTools: [...contribution.artifactTools],
+      toolViews: [...contribution.toolViews],
+      panelAlias: { ...contribution.panelAlias },
+    },
+    ...(pkg.piWebapp.browser?.wasm !== undefined ? { browser: { wasm: pkg.piWebapp.browser.wasm } } : {}),
+    ...(pkg.piWebapp.workspace ? { workspace: { files: pkg.piWebapp.workspace.files.map(f => ({ ...f })) } } : {}),
+    ...(pkg.piWebapp.runtime?.invokeTimeoutMs !== undefined ? { runtime: { invokeTimeoutMs: Math.min(Math.max(pkg.piWebapp.runtime.invokeTimeoutMs, 1_000), 180_000) } } : {}),
+    ...(pkg.piWebapp.downloads ? { downloads: { extensions: [...pkg.piWebapp.downloads.extensions], ...(pkg.piWebapp.downloads.maxBytes !== undefined ? { maxBytes: pkg.piWebapp.downloads.maxBytes } : {}) } } : {}),
+    ...(pkg.piWebapp.recovery ? { recovery: { ...pkg.piWebapp.recovery } } : {}),
+    selfDescribedTools: true,
+  };
+  return {
+    id: pkg.name,
+    name: display.name,
+    description: { ...display.description },
+    registry: normalizedRegistry,
+    recommendedVersion: version,
+    requiredCapabilities: [...pkg.piWebapp.capabilities],
+    official: false,
+    external: true,
+    policy,
+  };
+}
+
+/** Persistent user-registered external hosted plugins stored under `<hosted-root>/external-plugins.json`. */
+export class ExternalPluginRegistry {
+  private readonly dir: string;
+  private readonly file: string;
+  constructor(root: string) {
+    this.dir = root;
+    this.file = join(root, "external-plugins.json");
+  }
+  async list(): Promise<CatalogEntry[]> {
+    const data = await readJson<ExternalRegistryFile>(this.file);
+    if (!data || data.schema !== 1 || !Array.isArray(data.plugins)) return [];
+    const entries: CatalogEntry[] = [];
+    for (const record of data.plugins) {
+      if (!record?.entry || typeof record.entry.id !== "string") continue;
+      entries.push({ ...record.entry, official: false, external: true });
+    }
+    return entries;
+  }
+  async upsert(entry: CatalogEntry): Promise<void> {
+    await privateDirectory(this.dir);
+    await withStorageLock(this.dir, async () => {
+      const existing = await this.list();
+      const next: ExternalPluginRecord[] = [
+        ...existing.filter(item => item.id !== entry.id).map(item => ({ entry: item, registeredAt: new Date().toISOString() })),
+        { entry: { ...entry, official: false, external: true }, registeredAt: new Date().toISOString() },
+      ];
+      await atomicJson(this.file, { schema: 1, plugins: next } satisfies ExternalRegistryFile);
+    });
+  }
+  async remove(pluginId: string): Promise<boolean> {
+    await privateDirectory(this.dir);
+    return withStorageLock(this.dir, async () => {
+      const existing = await this.list();
+      const filtered = existing.filter(item => item.id !== pluginId);
+      if (filtered.length === existing.length) return false;
+      const next: ExternalPluginRecord[] = filtered.map(item => ({ entry: item, registeredAt: new Date().toISOString() }));
+      await atomicJson(this.file, { schema: 1, plugins: next } satisfies ExternalRegistryFile);
+      return true;
+    });
+  }
+}
+
+export function splitCatalogEntry(entry: CatalogEntry): { plugin: OfficialPlugin; policy: HostedPluginPolicy } {
+  const { policy, ...plugin } = entry;
+  return { plugin, policy };
+}

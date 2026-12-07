@@ -9,7 +9,13 @@
     "runtimeProtocol": 1,
     "pairJournal": 1,
     "ownershipProtocol": 2,
-    "capabilities": ["state", "workspace", "legacy", "panels", "messages"]
+    "capabilities": [
+      "state",
+      "workspace",
+      "legacy",
+      "panels",
+      "messages"
+    ]
   },
   "description": "One workspace for your Pi coding agent: live chat, files, real terminals, and Git review side by side, plus optional Excalidraw diagrams and OpenPencil UI design, in your browser or on desktop",
   "repository": {
@@ -110,7 +116,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
-    "@chengzhiyi/pi-web-protocol": "0.1.1",
+    "@chengzhiyi/pi-web-protocol": "0.3.0",
     "@codemirror/commands": "6.11.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",

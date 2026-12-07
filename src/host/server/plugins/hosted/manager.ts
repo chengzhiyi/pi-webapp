@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import type { HostedInvocation, HostedScope, HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
+import { isDeclarativeFrontend, type HostedInvocation, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { WorkspaceFileRule } from "./plugin-policies.ts";
 import { CapabilityBroker, type CapabilityBrokerOptions } from "./capabilities/broker.ts";
 import { parseDeclarations } from "./capabilities/declarations.ts";
@@ -50,11 +50,14 @@ export interface HostedManagerOptions {
   scheduleTimers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
 }
 export interface ManagedHostedPlugin {
-  id: string; name: string; description: { zh: string; en: string }; official: boolean;
+  id: string; name: string; description: { zh: string; en: string }; official: boolean; external?: boolean;
   installed: boolean; installedVersions: string[]; version: string | null; activeVersion: string | null;
   enabled: boolean; phase: string; generation: number | null; pendingVersion: string | null;
   updatePolicy: UpdatePolicy; pinnedVersion?: string; updateDiagnostic?: UpdateDiagnostic; availableVersion: string | null; error?: ReturnType<typeof failure>;
-  digest?: string; document?: string; controller?: string; assetBase?: string;
+  digest?: string; frontendMode?: "iframe" | "declarative"; document?: string; controller?: string; assetBase?: string;
+  iconPath?: string; iconMode?: "image" | "mask"; artworkPath?: string;
+  downloads?: { extensions: readonly string[]; maxBytes?: number };
+  recovery?: { draftPrefix?: string; draftExtension?: string };
 }
 /** Application-level service; authentication/scope resolution belongs to the host, never the plugin. */
 export class HostedPluginManager {
@@ -68,11 +71,12 @@ export class HostedPluginManager {
   private readonly available = new Map<string, RegistryRelease>();
   private readonly assetLeases = new Map<string, Map<string, number>>();
   private closing = false;
+  private readonly capabilities?: CapabilityBroker;
   private readonly scheduler: PluginScheduler;
   constructor(options: HostedManagerOptions) {
     this.options = options;
     this.installer = new HostedPluginInstaller({ root: join(options.root, "packages"), hostVersion: options.hostVersion, catalog: options.catalog, fetch: options.fetch });
-    const capabilities = options.capabilities ? new CapabilityBroker(options.capabilities) : undefined;
+    this.capabilities = options.capabilities ? new CapabilityBroker(options.capabilities) : undefined;
     this.scheduler = new PluginScheduler({
       invoke: async (pluginId, schedule) => {
         const scope = this.closing ? null : options.scheduledScope?.(pluginId) ?? null;
@@ -82,26 +86,43 @@ export class HostedPluginManager {
       onError: (pluginId, schedule, error) => options.onScheduleError?.(pluginId, schedule.id, error),
       ...options.scheduleTimers,
     });
-    for (const plugin of this.installer.catalog) {
-      const broker = new HostedStateBroker(join(options.root, "data"), plugin.id, options.legacy?.(plugin.id), undefined, options.workspaceRules?.(plugin.id));
-      const hooks = options.hooks(plugin.id);
-      this.supervisors.set(plugin.id, new HostedPluginSupervisor(broker, options.workerEntry, {
-        validateCandidate: tools => hooks.validateCandidate?.(tools),
-        canSwitch: () => hooks.canSwitch(),
-        freeze: () => hooks.freeze(),
-        resume: () => hooks.resume(),
-        committed: async active => {
-          if (active.enabled) {
-            const pkg = await this.installer.load(plugin.id, active.version);
-            this.packages.set(plugin.id, pkg);
-            this.assetTokens.set(plugin.id, randomBytes(24).toString("base64url"));
-            try { this.scheduler.start(plugin.id, parseDeclarations(pkg.manifest).schedules); }
-            catch (error) { this.scheduler.stop(plugin.id); this.errors.set(plugin.id, failure(error)); }
-          } else { this.scheduler.stop(plugin.id); this.packages.delete(plugin.id); this.assetTokens.delete(plugin.id); }
-          await hooks.committed(active);
-        },
-      }, capabilities));
-    }
+    for (const plugin of this.installer.catalog) this.attachPlugin(plugin);
+  }
+  private attachPlugin(plugin: OfficialPlugin): void {
+    if (this.supervisors.has(plugin.id)) return;
+    const broker = new HostedStateBroker(join(this.options.root, "data"), plugin.id, this.options.legacy?.(plugin.id), undefined, this.options.workspaceRules?.(plugin.id));
+    const hooks = this.options.hooks(plugin.id);
+    this.supervisors.set(plugin.id, new HostedPluginSupervisor(broker, this.options.workerEntry, {
+      validateCandidate: tools => hooks.validateCandidate?.(tools),
+      canSwitch: () => hooks.canSwitch(),
+      freeze: () => hooks.freeze(),
+      resume: () => hooks.resume(),
+      committed: async active => {
+        if (active.enabled) {
+          const pkg = await this.installer.load(plugin.id, active.version);
+          this.packages.set(plugin.id, pkg);
+          this.assetTokens.set(plugin.id, randomBytes(24).toString("base64url"));
+          try { this.scheduler.start(plugin.id, parseDeclarations(pkg.manifest).schedules); }
+          catch (error) { this.scheduler.stop(plugin.id); this.errors.set(plugin.id, failure(error)); }
+        } else { this.scheduler.stop(plugin.id); this.packages.delete(plugin.id); this.assetTokens.delete(plugin.id); }
+        await hooks.committed(active);
+      },
+    }, this.capabilities));
+  }
+  /** Dynamically register an external third-party plugin at runtime (no host restart or code change required). */
+  registerPlugin(plugin: OfficialPlugin): void {
+    this.installer.registerCatalogPlugin(plugin);
+    this.attachPlugin(plugin);
+  }
+  /** Remove an already-uninstalled external plugin from the active runtime registry. */
+  unregisterPlugin(id: string): void {
+    this.scheduler.stop(id);
+    this.supervisors.delete(id);
+    this.packages.delete(id);
+    this.assetTokens.delete(id);
+    this.available.delete(id);
+    this.errors.delete(id);
+    this.installer.unregisterCatalogPlugin(id);
   }
   /** Developer-supplied source (directory or tgz) for this plugin, or null for the registry. */
   private devSource(id: string): ((signal?: AbortSignal) => Promise<HostedPackage>) | null {
@@ -261,15 +282,27 @@ export class HostedPluginManager {
     const plugins = await Promise.all(this.installer.catalog.map(async plugin => {
       const s = this.supervisor(plugin.id), active = await s.broker.active(), pkg = this.packages.get(plugin.id);
       const versions = (installed.versions[plugin.id] ?? []).map(v => v.version).sort((a, b) => compareVersions(b, a));
+      const declarative = pkg ? isDeclarativeFrontend(pkg.manifest.frontend) : false;
+      const assetBase = pkg && s.phase === "active" ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${this.assetTokens.get(plugin.id)}/${pkg.digest}/` : undefined;
       return {
         id: plugin.id, name: plugin.name, description: plugin.description, official: plugin.official !== false,
+        ...(plugin.external ? { external: true } : {}),
         installed: !!versions.length, installedVersions: versions, version: versions[0] ?? null,
         activeVersion: active?.version ?? null, enabled: active?.enabled ?? false,
         phase: s.phase, generation: s.generation, pendingVersion: s.pendingVersion,
         updatePolicy: policies[plugin.id]?.updatePolicy ?? "notify", pinnedVersion: policies[plugin.id]?.pinnedVersion,
         updateDiagnostic: diagnostics[plugin.id], availableVersion: this.available.get(plugin.id)?.version ?? (diagnostics[plugin.id]?.status === "available" ? diagnostics[plugin.id]!.version ?? null : null),
         ...(this.errors.has(plugin.id) ? { error: this.errors.get(plugin.id)! } : {}),
-        ...(pkg && s.phase === "active" ? { digest: pkg.digest, document: pkg.manifest.frontend.document.slice(2), controller: pkg.manifest.frontend.controller.slice(2), assetBase: `/hosted-plugins/${encodeURIComponent(plugin.id)}/${this.assetTokens.get(plugin.id)}/${pkg.digest}/` } : {}),
+        ...(pkg && s.phase === "active" && assetBase ? {
+          digest: pkg.digest,
+          frontendMode: declarative ? "declarative" as const : "iframe" as const,
+          ...(!declarative && "document" in pkg.manifest.frontend ? { document: pkg.manifest.frontend.document.slice(2), controller: pkg.manifest.frontend.controller.slice(2) } : {}),
+          assetBase,
+          ...(pkg.manifest.display?.icon ? { iconPath: pkg.manifest.display.icon.slice(2), ...(pkg.manifest.display.iconMode ? { iconMode: pkg.manifest.display.iconMode } : {}) } : {}),
+          ...(pkg.manifest.display?.artwork ? { artworkPath: pkg.manifest.display.artwork.slice(2) } : {}),
+          ...(pkg.manifest.downloads ? { downloads: pkg.manifest.downloads } : {}),
+          ...(pkg.manifest.recovery ? { recovery: pkg.manifest.recovery } : {}),
+        } : {}),
       };
     }));
     return { plugins, errors: [] };

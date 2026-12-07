@@ -1,5 +1,7 @@
 /** CSP for hosted plugin documents, workers and subresources. The parent page CSP is separate and unchanged. */
 export const HOSTED_FRAME_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+/** Strict inert CSP for plugin-owned static SVG artwork/icons so direct navigation can never run script. */
+export const HOSTED_SVG_ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 /** Capability string a package must declare (with manifest `browser.wasm: true`) to ask for WebAssembly compilation. */
 export const BROWSER_WASM_CAPABILITY = "browser.wasm";
 /**

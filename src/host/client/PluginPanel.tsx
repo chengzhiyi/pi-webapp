@@ -14,8 +14,7 @@ import { randomUUID } from "./random-uuid.ts";
 import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchPanelProps } from "../../contracts/workbench.ts";
 import filesCss from "../../../web/src/ui/workbench/WorkspacePanel.module.css";
 import { hostedFrames } from "./hosted/frame-adapter.ts";
-import { desktopWebPreview, loadDesktopWorkbenchPlugin, WEB_PREVIEW_ID } from "../../plugins/builtin/client.ts";
-import { WEB_PREVIEW_KIND, webPreviewModel } from "../../plugins/builtin/web-preview/client/public.ts";
+import { desktopWebPreview, loadDesktopWorkbenchPlugin } from "../../plugins/builtin/client.ts";
 
 interface SessionDock {
   controller: DockController; resources: Map<string, TabResource>; owners: Map<string, string>;
@@ -137,8 +136,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
   const dictionary: Record<string, string> = props.locale === "zh" ? zh : en;
   const t = (key: string) => dictionary[key] ?? key;
   const text = (value: string | { zh: string; en: string }) => typeof value === "string" ? value : value[props.locale];
-  const workbenchPlugins = plugins.filter(plugin => plugin.id !== WEB_PREVIEW_ID);
-  if (previewAvailable && desktopPlugin) workbenchPlugins.push(desktopPlugin);
+  const workbenchPlugins = desktopPlugin ? [...plugins.filter(plugin => plugin.id !== desktopPlugin.id), desktopPlugin] : [...plugins];
   const launchers = workbenchPlugins.flatMap(plugin => {
     const entry = plugin.definition.workbench?.entry;
     return entry ? [{ plugin, entry }] : [];
@@ -166,7 +164,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
                 <div className={filesCss.guideGrid} data-category={category}>
                   {items.map(({ plugin, entry }) => {
                     const { icon: Icon, artwork: Artwork } = entry;
-                    return <button key={plugin.id} type="button" className={filesCss.guideEntry} disabled={!props.session || (!cwd && plugin.id !== WEB_PREVIEW_ID)} aria-label={text(entry.label)} onClick={() => open(entry.kind, entry.multiple ? randomUUID() : "workspace", text(entry.panelTitle ?? entry.label), paneId, plugin.id)}>
+                    return <button key={plugin.id} type="button" className={filesCss.guideEntry} disabled={!props.session || (!cwd && entry.requiresWorkspace !== false)} aria-label={text(entry.label)} onClick={() => open(entry.kind, entry.multiple ? randomUUID() : "workspace", text(entry.panelTitle ?? entry.label), paneId, plugin.id)}>
                       <span className={filesCss.guideIcon} aria-hidden="true"><Icon size={16} /></span>
                       <span className={filesCss.guideCopy}>
                         <span className={filesCss.guideLabel}>{text(entry.label)}</span>
@@ -193,27 +191,13 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
       }}
       renderTabTitle={tab => {
         if (tab.kind === "guide") return t("tab.guide.title");
-        if (tab.kind === WEB_PREVIEW_KIND) {
-          const api = desktopWebPreview();
-          if (api) return <WebPreviewTabTitle model={webPreviewModel(api, panel.resourceFor(tab.id))} fallback={tab.title} />;
-        }
         const registered = panels.find(item => item.contribution.kind === tab.kind);
-        if (registered) return <span className={filesCss.title}>{registered.contribution.title?.(tab.contentId, tab.title) ?? tab.title}</span>;
+        if (registered) return <span className={filesCss.title}>{registered.contribution.title?.(tab.contentId, tab.title, panel.resourceFor(tab.id)) ?? tab.title}</span>;
         return <PluginSlot plugins={plugins} slot="rightbar.title" props={{ ...props, panelId: tab.contentId }} />;
       }}
       chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} />} />
     </div>
   </div>;
-}
-
-function WebPreviewTabTitle({ model, fallback }: { model: ReturnType<typeof webPreviewModel>; fallback: string }) {
-  const { state } = useSyncExternalStore(model.subscribe, model.getSnapshot);
-  let title = fallback;
-  if (state.url) {
-    const url = URL.parse(state.url);
-    if (url?.hostname) title = `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
-  }
-  return <span className={filesCss.title} title={title}><span>{title}</span></span>;
 }
 
 export function PluginPanelExpand({ panel, locale }: { panel: ReturnType<typeof usePluginPanel>; locale: "zh" | "en" }) {

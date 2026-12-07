@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ManagedPlugin, PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
-import { BUILTIN_IDS } from "../../contracts/plugins.ts";
 import { useLocale, textFor } from "../../../web/src/ui/locale/preference.ts";
 import { Modal } from "../../../web/src/ui/primitives/Modal.tsx";
 import { ExcalidrawIcon } from "../../../web/src/ui/primitives/ExcalidrawIcon.tsx";
@@ -69,12 +68,20 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
     }
   };
   const requestChange = (plugin: ManagedPlugin) => {
-    if (plugin.id === BUILTIN_IDS.terminal && plugin.enabled) setConfirm(plugin);
+    if (plugin.disableConfirm && plugin.enabled) setConfirm(plugin);
     else void change(plugin);
   };
   const switchFor = (plugin: ManagedPlugin) => <button type="button" role="switch" className={css.switch} aria-label={t(`启用 ${localized(plugin.name)}`, `Enable ${localized(plugin.name)}`)} aria-checked={plugin.enabled} disabled={loading || busy !== null || hostedBusy || !plugin.managed} title={plugin.managed ? undefined : t("请在包与扩展中管理 Pi 运行时", "Manage the Pi runtime under Packages & extensions")} onClick={() => requestChange(plugin)}><span className={css.thumb} /></button>;
-  const iconFor = (plugin: ManagedPlugin, size = 26) => plugin.id === BUILTIN_IDS.git ? <IconBranchOutlineRegular size={size} /> : plugin.id === BUILTIN_IDS.terminal ? <TerminalGlyph size={size} /> : plugin.id === BUILTIN_IDS.files ? <IconFolderCloseRegular size={size} /> : plugin.id === BUILTIN_IDS.diagrams ? <ExcalidrawIcon size={size} /> : <IconPluginPinwheelOutlineRegular size={size} />;
-  const iconKey = (plugin: ManagedPlugin) => plugin.id === BUILTIN_IDS.git ? "git" : plugin.id === BUILTIN_IDS.terminal ? "terminal" : undefined;
+  const iconFor = (plugin: ManagedPlugin, size = 26) => {
+    switch (plugin.icon) {
+      case "git": return <IconBranchOutlineRegular size={size} />;
+      case "terminal": return <TerminalGlyph size={size} />;
+      case "files": return <IconFolderCloseRegular size={size} />;
+      case "drawing": return <ExcalidrawIcon size={size} />;
+      default: return <IconPluginPinwheelOutlineRegular size={size} />;
+    }
+  };
+  const iconKey = (plugin: ManagedPlugin) => plugin.icon === "git" || plugin.icon === "terminal" ? plugin.icon : undefined;
   const scope = t("全局设置 · 影响此服务的所有工作区和聊天；所有聊天空闲后才可修改。", "Global settings · Applies to every workspace and chat on this service. Changes require all chats to be idle.");
   const selectedPlugin = view?.items.find(plugin => plugin.id === selected);
   const detail = !!(selectedPlugin || hostedSelected);
@@ -109,7 +116,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
       </section>
       <section className={css.detailSection}><h2>{t("说明", "Notes")}</h2>
         <p className={css.scope}>{selectedPlugin.managed ? t("停用会移除入口、关闭相关标签并阻止该插件的后端请求。不会删除工作区文件或聊天记录。", "Disabling removes entries, closes related tabs and blocks backend requests. Workspace files and chat history are not deleted.") : t("此插件的 Pi 运行时由软件包管理。当前协议未提供独立、安全卸载该运行时的能力，因此这里仅展示状态，不提供假开关。", "The Pi package owns this runtime. Its protocol does not expose independent safe teardown, so this page shows its status without a misleading toggle.")}</p>
-        {selectedPlugin.id === BUILTIN_IDS.git && <p className={css.scope}>{t("关闭 Git 面板不禁止 Agent 或其他终端执行系统 git。", "Disabling the Git panel does not prevent an agent or another terminal from running system git.")}</p>}
+        {selectedPlugin.scopeNote && <p className={css.scope}>{localized(selectedPlugin.scopeNote)}</p>}
         <p className={css.scope}>{scope}</p>
       </section>
     </div> : view && !hostedSelected && <>
@@ -125,6 +132,6 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
       {!shown.length && !hostedMatches && <p className={css.scope}>{t("没有匹配的插件", "No matching plugins")}</p>}
     </>}
     <HostedPluginManagement locale={locale} generation={generation} reload={hostedReload} query={query} selectedId={hostedSelected?.id ?? null} visible={!selectedPlugin} disabled={loading || busy !== null} onSelect={setHostedSelected} onBusyChange={setHostedBusy} onMatchCountChange={setHostedMatches} />
-    <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={t("停用终端？", "Disable Terminal?")} closeLabel={t("关闭", "Close")} description={t("这会结束此服务所有聊天中的终端进程。未保存的 shell 工作可能丢失。", "This ends terminal processes in every chat on this service. Unsaved shell work may be lost.")} footer={<><button className={css.back} type="button" onClick={() => setConfirm(null)}>{t("取消", "Cancel")}</button><button className={css.danger} type="button" onClick={() => { if (confirm) void change(confirm); }}>{t("停用并结束终端", "Disable and stop terminals")}</button></>} />
+    <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={confirm?.disableConfirm ? localized(confirm.disableConfirm.title) : t("停用插件？", "Disable plugin?")} closeLabel={t("关闭", "Close")} description={confirm?.disableConfirm ? localized(confirm.disableConfirm.message) : undefined} footer={<><button className={css.back} type="button" onClick={() => setConfirm(null)}>{t("取消", "Cancel")}</button><button className={css.danger} type="button" onClick={() => { if (confirm) void change(confirm); }}>{confirm?.disableConfirm ? localized(confirm.disableConfirm.confirmLabel) : t("停用", "Disable")}</button></>} />
   </section>;
 }

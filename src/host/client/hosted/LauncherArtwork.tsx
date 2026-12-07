@@ -61,3 +61,27 @@ export const LAUNCHER_ARTWORK = {
   design: DesignArtwork,
   video: VideoArtwork,
 } satisfies Record<NonNullable<HostedPluginCard["icon"]>, ComponentType>;
+
+/** Prefers plugin-owned verified SVG artwork; falls back to legacy host artwork keys for older packages. */
+export function hostedPluginArtwork(card: Pick<HostedPluginCard, "icon" | "artworkUrl">): ComponentType | undefined {
+  if (card.artworkUrl) {
+    const url = card.artworkUrl;
+    return function PluginArtwork() {
+      return <span aria-hidden="true" style={{
+        display: "block",
+        width: 174,
+        height: 88,
+        backgroundColor: "currentColor",
+        maskImage: `url("${url}")`,
+        WebkitMaskImage: `url("${url}")`,
+        maskRepeat: "no-repeat",
+        WebkitMaskRepeat: "no-repeat",
+        maskPosition: "center",
+        WebkitMaskPosition: "center",
+        maskSize: "contain",
+        WebkitMaskSize: "contain",
+      }} />;
+    };
+  }
+  return card.icon ? LAUNCHER_ARTWORK[card.icon] : undefined;
+}

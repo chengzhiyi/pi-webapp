@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { lstat, readdir, writeFile, mkdir, rename } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { isHostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
+import { isHostedPluginManifest, type HostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
 import type { HostedDevInfo, HostedPluginCatalog } from "../../../../contracts/hosted-plugins.ts";
 import { failure, HostedPluginError } from "./errors.ts";
 import { OFFICIAL_PLUGINS, type OfficialPlugin } from "./official-catalog.ts";
-import { parseCatalogEntry, type CatalogEntry } from "./catalog-schema.ts";
+import { type CatalogEntry } from "./catalog-schema.ts";
+import { catalogEntryFromPackage } from "./external-registry.ts";
 import type { HostedPluginPolicy } from "./plugin-policies.ts";
 
 export interface DevNotice { level: "error" | "warning" | "info"; pluginId?: string; source: string; message: string }
@@ -17,13 +18,13 @@ export const DEV_CATALOG_KEY = "piWebappCatalog";
 const NPM_REGISTRY = "https://registry.npmjs.org";
 
 /** A developer's own package description. Trusted only because dev mode is an explicit local opt-in; it never makes the plugin "Official". */
-export function devCatalogEntry(pkg: { name: string; piWebapp: { capabilities: readonly string[] }; [DEV_CATALOG_KEY]?: unknown }, where: string): CatalogEntry {
+export function devCatalogEntry(pkg: { name: string; version?: string; piWebapp: HostedPluginManifest; [DEV_CATALOG_KEY]?: unknown }, where: string): CatalogEntry {
   const block = pkg[DEV_CATALOG_KEY];
-  if (block === undefined) throw new HostedPluginError("invalid_catalog", `${where}: ${pkg.name} is not an official plugin (official: ${officialIds()}). Describe it in package.json "${DEV_CATALOG_KEY}" with name, description and policy`);
-  if (!block || typeof block !== "object" || Array.isArray(block)) throw new HostedPluginError("invalid_catalog", `${where}: ${DEV_CATALOG_KEY} must be an object`);
-  if ("id" in block || "registry" in block) throw new HostedPluginError("invalid_catalog", `${where}: ${DEV_CATALOG_KEY} must not set id or registry; the package name is the id`);
-  const entry = parseCatalogEntry({ registry: NPM_REGISTRY, recommendedVersion: "0.0.0", requiredCapabilities: [...pkg.piWebapp.capabilities], ...block, id: pkg.name }, where, DEV_CATALOG_KEY);
-  return { ...entry, official: false };
+  if (block === undefined && (!pkg.piWebapp.display || !pkg.piWebapp.contribution)) {
+    throw new HostedPluginError("invalid_catalog", `${where}: ${pkg.name} is not an official plugin (official: ${officialIds()}). Describe it in package.json "${DEV_CATALOG_KEY}" or piWebapp.display + piWebapp.contribution`);
+  }
+  const entry = catalogEntryFromPackage({ name: pkg.name, version: pkg.version, piWebapp: pkg.piWebapp, piWebappCatalog: block }, where, NPM_REGISTRY);
+  return { ...entry, official: false, external: undefined };
 }
 
 /** `PI_WEBAPP_HOSTED_DEV_ARCHIVES="<id>=<path.tgz>;<id>=<path.tgz>"`, for official plugins only; other packages use a dev directory. */
@@ -90,7 +91,7 @@ export function inspectDevRoot(spec: RootSpec): { pluginId?: string; entry?: Cat
   if (!isHostedPluginManifest(pkg.piWebapp)) return fail('package.json "piWebapp" is not a valid hosted v2 manifest (apiVersion, hostRange, backend, frontend, resourcesManifest, capabilities)', pkg.name);
   // An official plugin always runs under its reviewed policy, even from a dev directory, so dev behaves like production.
   if (official(pkg.name)) return { pluginId: pkg.name };
-  try { return { pluginId: pkg.name, entry: devCatalogEntry({ name: pkg.name, piWebapp: pkg.piWebapp, [DEV_CATALOG_KEY]: pkg[DEV_CATALOG_KEY] }, "package.json") }; }
+  try { return { pluginId: pkg.name, entry: devCatalogEntry({ name: pkg.name, version: typeof (pkg as { version?: unknown }).version === "string" ? (pkg as { version: string }).version : undefined, piWebapp: pkg.piWebapp, [DEV_CATALOG_KEY]: pkg[DEV_CATALOG_KEY] }, "package.json") }; }
   catch (error) { return fail(failure(error).message, pkg.name); }
 }
 

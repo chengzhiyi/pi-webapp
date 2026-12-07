@@ -275,12 +275,25 @@ export async function discardView(item: UnconfirmedView): Promise<void> {
   if (status.recovery?.state !== "absent") await hostedApi.view({ ...item, operation: "discard", confirmation: "discard-unconfirmed-edits" });
   forgetView(item.viewToken);
 }
-/** The existing official editor stores every scene change before attempting its network sync.
- * Exports are local recovery copies; reading one never applies it to a winning drawing.
+export interface RecoveryDraftSpec {
+  draftPrefix?: string;
+  draftExtension?: string;
+}
+/** Collect local recovery copies for a disconnected authoring view.
+ * Supports both generic `pi-hosted-draft:<pluginId>:<sessionId>:` keys, plugin-declared
+ * `recovery.draftPrefix`, and legacy Excalidraw `pi-diagram:` backups.
  */
-export function recoveryDrafts(item: UnconfirmedView): Array<{ name: string; json: string }> {
-  if (item.pluginId !== "@chengzhiyi/pi-excalidraw") return [];
-  const prefix = `pi-diagram:${item.sessionId}:`, drafts: Array<{ name: string; json: string }> = [];
+export function recoveryDrafts(item: UnconfirmedView, spec?: RecoveryDraftSpec): Array<{ name: string; json: string }> {
+  const drafts: Array<{ name: string; json: string }> = [];
+  const legacyExcalidraw = item.pluginId === "@chengzhiyi/pi-excalidraw";
+  const prefixes: Array<{ prefix: string; ext: string; requireElements: boolean }> = [
+    { prefix: `pi-hosted-draft:${item.pluginId}:${item.sessionId}:`, ext: spec?.draftExtension ?? ".json", requireElements: false },
+  ];
+  if (spec?.draftPrefix) {
+    prefixes.push({ prefix: `${spec.draftPrefix}${item.sessionId}:`, ext: spec.draftExtension ?? ".json", requireElements: false });
+  } else if (legacyExcalidraw) {
+    prefixes.push({ prefix: `pi-diagram:${item.sessionId}:`, ext: ".excalidraw", requireElements: true });
+  }
   try {
     if (typeof localStorage === "undefined") return [];
     for (const backup of item.backups ?? []) {
@@ -289,18 +302,23 @@ export function recoveryDrafts(item: UnconfirmedView): Array<{ name: string; jso
       if (json) drafts.push({ name: backup.name, json });
     }
     if (drafts.length) return drafts;
+    const seen = new Set<string>();
     for (let index = 0; index < localStorage.length; index++) {
-    const storageKey = localStorage.key(index);
-    if (!storageKey?.startsWith(prefix) || item.contentId && storageKey !== prefix + item.contentId) continue;
-    const json = localStorage.getItem(storageKey);
-    if (!json || json.length > 16 * 1024 * 1024) continue;
-    try {
-      const scene = JSON.parse(json);
-      if (!scene || !Array.isArray(scene.elements)) continue;
-      const id = storageKey.slice(prefix.length).replace(/[^\w.-]/g, "_").slice(0, 100);
-      drafts.push({ name: `recovery-${id}.excalidraw`, json });
-    } catch { /* Preserve malformed backup bytes; never invent a replacement scene. */ }
-  } } catch { /* Storage may be unavailable; other plugin and chat flows remain usable. */ }
+      const storageKey = localStorage.key(index);
+      if (!storageKey) continue;
+      const match = prefixes.find(p => storageKey.startsWith(p.prefix));
+      if (!match || (item.contentId && storageKey !== match.prefix + item.contentId)) continue;
+      const json = localStorage.getItem(storageKey);
+      if (!json || json.length > 16 * 1024 * 1024) continue;
+      try {
+        const parsed = JSON.parse(json);
+        if (!parsed || typeof parsed !== "object" || (match.requireElements && !Array.isArray((parsed as { elements?: unknown }).elements))) continue;
+        const id = storageKey.slice(match.prefix.length).replace(/[^\w.-]/g, "_").slice(0, 100);
+        const name = `recovery-${id}${match.ext}`;
+        if (!seen.has(name)) { seen.add(name); drafts.push({ name, json }); }
+      } catch { /* Preserve malformed backup bytes; never invent a replacement document. */ }
+    }
+  } catch { /* Storage may be unavailable; other plugin and chat flows remain usable. */ }
   return drafts;
 }
 

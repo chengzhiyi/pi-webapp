@@ -144,6 +144,7 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   const [operationError, setOperationError] = useState<{ id: string; problem: Problem } | null>(null);
   const [notice, setNotice] = useState("");
   const [retryRead, setRetryRead] = useState(0);
+  const [externalPkg, setExternalPkg] = useState("");
   const [confirm, setConfirm] = useState<{ card: HostedPluginCard; operation: ConfirmationOperation; reopen?: boolean } | null>(null);
   const confirmation = confirm ? managementConfirmation(confirm.operation, locale, confirm.card.name) : null;
   const problem = (cause: unknown): Problem => ({ message: cause instanceof Error ? cause.message : String(cause), code: (cause as Problem)?.code });
@@ -175,6 +176,35 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
       // Read authoritative state after failure, including post-commit failures. Never retry mutations.
       try { setCatalog(await hostedApi.catalog()); setKnown(true); window.dispatchEvent(new Event("pi:hosted-catalog-changed")); } catch { /* keep the operation failure visible */ }
     } finally { locked.current = false; setBusy(false); onBusyChange(false); setDownload(null); }
+  };
+  const registerExternal = async () => {
+    const pkg = externalPkg.trim();
+    if (!pkg || locked.current || disabled || reading) return;
+    locked.current = true; ++readEpoch.current;
+    const downloadId = crypto.randomUUID();
+    setDownload({ pluginId: pkg, id: downloadId });
+    setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
+    try {
+      const next = await hostedApi.manage({ pluginId: pkg, operation: "register-external", downloadId });
+      setCatalog(next); setKnown(true); setError(null); setExternalPkg("");
+      setNotice(t(`已安装外部插件 ${pkg}，请在下方启用。`, `Installed external plugin ${pkg}. Enable it below.`));
+      window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
+    } catch (cause) {
+      setOperationError({ id: pkg, problem: problem(cause) });
+    } finally { locked.current = false; setBusy(false); onBusyChange(false); setDownload(null); }
+  };
+  const removeExternal = async (card: HostedPluginCard) => {
+    if (locked.current || disabled || reading) return;
+    locked.current = true; ++readEpoch.current;
+    setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
+    try {
+      const next = await hostedApi.manage({ pluginId: card.pluginId, operation: "remove-external" });
+      setCatalog(next); setKnown(true); setError(null);
+      setNotice(t(`已移除外部插件 ${card.name}。`, `Removed external plugin ${card.name}.`));
+      window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
+    } catch (cause) {
+      setOperationError({ id: card.pluginId, problem: problem(cause) });
+    } finally { locked.current = false; setBusy(false); onBusyChange(false); }
   };
   const request = (card: HostedPluginCard, operation: HostedManageOperation) => {
     if (operation === "disable" || operation === "uninstall") setConfirm({ card, operation });
@@ -244,13 +274,13 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
     {selected ? <div className={rows.detail} data-hosted-detail={selected.pluginId}>
       <div className={rows.detailHead}><span className={rows.artwork} aria-hidden="true"><HostedPluginIcon card={selected} size={30} /></span>{switchFor(selected)}</div>
       <div className={rows.detailMain}>
-        <div className={rows.titleRow}><h1>{selected.name}</h1>{selected.official && <span className={rows.tag} data-tone="info">{t("官方", "Official")}</span>}{selected.version && <span className={rows.tag}>v{selected.version}</span>}{devTag(selected)}{failureFor(selected) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}</div>
+        <div className={rows.titleRow}><h1>{selected.name}</h1>{selected.official && <span className={rows.tag} data-tone="info">{t("官方", "Official")}</span>}{selected.external && <span className={rows.tag}>{t("外部插件", "External")}</span>}{selected.frontendMode === "declarative" && <span className={rows.tag}>{t("声明式 UI", "Declarative UI")}</span>}{selected.version && <span className={rows.tag}>v{selected.version}</span>}{devTag(selected)}{failureFor(selected) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}</div>
         <p className={rows.detailDesc}>{description(selected)}</p>
         <p className={rows.detailName}><code>{selected.pluginId}</code></p>
       </div>
       {failureView(selected, true)}
       <section className={rows.detailSection}><h2>{t("详细信息", "Details")}</h2>
-        <dl><dt>{t("来源", "Source")}</dt><dd>{devSources.has(selected.pluginId) ? <>{t("开发目录", "Dev directory")} · {devState(devSources.get(selected.pluginId)!)}<br /><code>{devSources.get(selected.pluginId)!.root}</code>{devSources.get(selected.pluginId)!.message && <><br />{devSources.get(selected.pluginId)!.message}</>}</> : t("按需下载的官方插件", "Official on-demand package")}</dd><dt>{t("状态", "Status")}</dt><dd>{status(selected)}</dd>{selected.availableVersion && <><dt>{t("可用版本", "Available release")}</dt><dd>{selected.availableVersion}</dd></>}{selected.pendingVersion && <><dt>{t("待更新版本", "Pending release")}</dt><dd>{selected.pendingVersion}</dd></>}</dl>
+        <dl><dt>{t("来源", "Source")}</dt><dd>{devSources.has(selected.pluginId) ? <>{t("开发目录", "Dev directory")} · {devState(devSources.get(selected.pluginId)!)}<br /><code>{devSources.get(selected.pluginId)!.root}</code>{devSources.get(selected.pluginId)!.message && <><br />{devSources.get(selected.pluginId)!.message}</>}</> : selected.external ? t("第三方协议插件（npm）", "Third-party protocol plugin (npm)") : t("按需下载的官方插件", "Official on-demand package")}</dd><dt>{t("状态", "Status")}</dt><dd>{status(selected)}</dd>{selected.availableVersion && <><dt>{t("可用版本", "Available release")}</dt><dd>{selected.availableVersion}</dd></>}{selected.pendingVersion && <><dt>{t("待更新版本", "Pending release")}</dt><dd>{selected.pendingVersion}</dd></>}</dl>
       </section>
       <SecretsSection card={selected} t={t} disabled={unavailableControls} onCatalog={next => { setCatalog(next); window.dispatchEvent(new Event("pi:hosted-catalog-changed")); }} />
       <section className={`${css.configuration} ${rows.detailSection}`}><h2>{t("配置与更新", "Configuration & updates")}</h2>
@@ -261,20 +291,34 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
         {!failureFor(selected) && selected.updateDiagnostic?.status === "up-to-date" && !selected.pendingVersion && <p className={rows.scope}>{t("兼容版本检查已完成。", "Compatible release check complete.")}</p>}
         <div className={css.actions}>{downloadFor(selected)}<Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => request(selected, "check")}>{t("检查更新", "Check updates")}</Button>
           {selected.installed && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => request(selected, "uninstall")}>{t("卸载", "Uninstall")}</Button>}
+          {selected.external && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void removeExternal(selected)}>{t("移除外部插件", "Remove external plugin")}</Button>}
           {selected.pendingVersion && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "update", reopen: true })}>{t("立即更新并重新打开", "Update and reopen now")}</Button>}
         </div>
       </section>
-    </div> : <ul className={rows.cards}>{shown.map(card => <li className={rows.card} key={card.pluginId} data-hosted-card={card.pluginId}>
+    </div> : <><ul className={rows.cards}>{shown.map(card => <li className={rows.card} key={card.pluginId} data-hosted-card={card.pluginId}>
       <span className={rows.artwork} aria-hidden="true"><HostedPluginIcon card={card} size={30} /></span>
       <div className={rows.cardMain}><div className={rows.titleRow}><button className={rows.cardOpen} type="button" onClick={() => onSelect({ id: card.pluginId, name: card.name })}>{name(card)}</button>
           <span className={rows.tag} data-tone={busy ? "info" : undefined}>{busy ? t("正在应用…", "Applying…") : status(card)}</span>
+          {card.external && <span className={rows.tag}>{t("外部", "External")}</span>}
           {devTag(card)}
           {!busy && failureFor(card) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}
           {card.pendingVersion ? <span className={rows.tag} data-tone="info">{t("关闭编辑器后更新至：", "Close editors to update to: ")}{card.pendingVersion}</span> : card.availableVersion && card.availableVersion !== card.version && <span className={rows.tag} data-tone="info">{t("可用版本：", "Available release: ")}{card.availableVersion}</span>}
         </div><p>{description(card)}</p>
       </div>
       <div className={`${rows.cardEnd} ${css.rowActions}`}>{downloadFor(card)}{switchFor(card)}</div>
-    </li>)}</ul>}
+    </li>)}</ul>
+    <form className={css.externalInstall} onSubmit={event => { event.preventDefault(); void registerExternal(); }}>
+      <input
+        type="text"
+        className={css.externalInput}
+        value={externalPkg}
+        disabled={unavailableControls}
+        placeholder={t("输入遵循协议的 npm 插件包名（如 @scope/pi-my-plugin）", "Install external protocol plugin by npm package (e.g. @scope/pi-my-plugin)")}
+        aria-label={t("安装外部插件", "Install external plugin")}
+        onChange={event => setExternalPkg(event.target.value)}
+      />
+      <Button type="submit" variant="outline" size="sm" disabled={unavailableControls || !externalPkg.trim()}>{t("安装外部插件", "Install external")}</Button>
+    </form></>}
     <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={confirmation?.title ?? ""} closeLabel={t("关闭", "Close")} description={confirmation?.description} footer={<><Button variant="outline" onClick={() => setConfirm(null)}>{t("取消", "Cancel")}</Button><Button variant="primary" disabled={unavailableControls} onClick={() => { if (confirm) void operate(confirm.card, confirm.operation, confirm.reopen); }}>{confirmation?.confirm}</Button></>} />
   </section>;
 }
