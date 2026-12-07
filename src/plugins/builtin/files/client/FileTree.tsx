@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { fileManagerLabel, useFileManager, showInFileManager } from "#host-client/desktop-file-manager.ts";
+import { fileManagerLabel, useFileManager, showInFileManager } from "#client/workspace/desktop-file-manager.ts";
 import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
 import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { IconFolderClose16, IconFolderOpen16 } from "#ui/primitives/index.ts";

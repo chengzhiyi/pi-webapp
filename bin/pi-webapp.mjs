@@ -7,15 +7,15 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import spawn from "cross-spawn";
-import { openWebPage } from "./open-web-page.mjs";
-import { npmCommand } from "./npm-command.mjs";
-import { packagePiCli } from "./package-pi-cli.mjs";
-import { observeStopOutcome } from "./launcher-state.mjs";
-import { compareVersions, parseVersion } from "../desktop/release-version.mjs";
-import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease } from "../desktop/managed-release.mjs";
+import { openWebPage } from "../shared/network/open-web-page.mjs";
+import { npmCommand } from "../shared/network/npm-command.mjs";
+import { packagePiCli } from "./lib/package-pi-cli.mjs";
+import { observeStopOutcome } from "./lib/launcher-state.mjs";
+import { compareVersions, parseVersion } from "../shared/release/release-version.mjs";
+import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease } from "../shared/release/managed-release.mjs";
 
-import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../desktop/launcher-handoff.mjs";
-import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "./upgrade-transaction.mjs";
+import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../shared/release/launcher-handoff.mjs";
+import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
 
 const minimum = [0, 87, 1];
 const packageVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -173,7 +173,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   const pluginRoots = (process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS ?? "").split(delimiter).filter(Boolean).map((root) => resolve(root));
   const piPrefix = piCli ? [resolve(piCli)] : [];
   const child = spawn(pi, [...piPrefix, "--mode", "rpc", "-e", extension, ...pluginRoots.flatMap((root) => ["-e", root]), ...piArgs], {
-    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr?.pipe(process.stderr, { end: false });
   let ready = false;
@@ -748,14 +748,14 @@ async function main() {
   }
   if (argument === "logs") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log("用法：pi-webapp logs [--tail <N>] [--follow]"); return; }
-    const { showLogs } = await import("./launcher-logs.mjs");
+    const { showLogs } = await import("./lib/launcher-logs.mjs");
     try { await showLogs(logPath, rest); }
     catch (error) { if (error?.code !== "ENOENT") throw error; throw new Error("还没有后台日志。请先启动后台服务；前台模式的日志直接输出到终端。"); }
     return;
   }
   if (argument === "doctor") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log("用法：pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>]"); return; }
-    const { showDoctor } = await import("./launcher-diagnostics.mjs");
+    const { showDoctor } = await import("./lib/launcher-diagnostics.mjs");
     const passed = await showDoctor({ args: rest, readState: readLauncherState, agentDir, async probePi() {
       const cli = await locatePiCli();
       return cli ? probeVersion(process.execPath, [cli]) : probeVersion("pi");
@@ -770,7 +770,7 @@ async function main() {
     return;
   }
   if (argument === "status" && rest.length === 1 && rest[0] === "--json") {
-    const { showStatus } = await import("./launcher-diagnostics.mjs");
+    const { showStatus } = await import("./lib/launcher-diagnostics.mjs");
     await showStatus({ state: await activeState({ cleanup: false }), cliVersion: packageVersion });
     return;
   }

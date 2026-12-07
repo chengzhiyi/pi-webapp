@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { listMacApps } from "../open-with-macos.mjs";
+import { listMacApps } from "../../shared/native/open-with-macos.mjs";
 
 const skip = process.platform !== "darwin";
 const exec = promisify(childProcess.execFile);
@@ -110,7 +110,7 @@ test("launch rechecks native membership and opens a document only via fixed posi
   try {
     // A separate module instance captures the intercepted execFile, with no
     // production test hooks. Restore the builtin before running the assertions.
-    ({ openMacApp: open } = await import("../open-with-macos.mjs?record-exec"));
+    ({ openMacApp: open } = await import("../../shared/native/open-with-macos.mjs?record-exec"));
   } finally {
     childProcess.execFile = original;
     syncBuiltinESMExports();

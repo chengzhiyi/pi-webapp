@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, runtimeEnvironment, sameDocument } from "../backend.mjs";
-import { setDesktopLocale } from "../locale.mjs";
+import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, runtimeEnvironment, sameDocument } from "../src/app/backend.mjs";
+import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const token = "a".repeat(32);
 const address = `http://127.0.0.1:12345/#${token}`;

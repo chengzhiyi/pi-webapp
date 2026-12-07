@@ -1,4 +1,4 @@
-import type { ServerPlugin } from "#host-server/plugins/server-plugin.ts";
+import type { ServerPlugin } from "#server/plugins/registry/server-plugin.ts";
 import { metadata } from "../contract/manifest.ts";
 import { EDITOR_LIMITS, listWorkspaceFiles, previewWorkspaceFile, readWorkspaceImage, writeWorkspaceFile, WorkspaceFileError } from "./workspace-files.ts";
 import { searchWorkspaceFiles, workspaceFileStatus } from "./workspace-search.ts";

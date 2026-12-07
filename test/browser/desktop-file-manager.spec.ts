@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import { localFileKey, localFileLaunchUrl } from "../../desktop/local-file-grant.mjs";
+import { localFileKey, localFileLaunchUrl } from "../../shared/security/local-file-grant.mjs";
 import { localFileActionRoute } from "../../src/contracts/local-file-actions.ts";
 
 for (const mode of ["darwin", "win32", "native-browser", "plain-browser"] as const) test(`system file manager menu (${mode})`, async ({ page }) => {

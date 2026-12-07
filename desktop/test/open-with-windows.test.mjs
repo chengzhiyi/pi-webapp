@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Writable } from "node:stream";
 import test from "node:test";
-import { createWindowsOpenWith } from "../open-with-windows.mjs";
+import { createWindowsOpenWith } from "../../shared/native/open-with-windows.mjs";
 
 const id = index => `win:${index.toString(16).padStart(64, "0")}`;
 const example = "C:\\Work\\file.txt";

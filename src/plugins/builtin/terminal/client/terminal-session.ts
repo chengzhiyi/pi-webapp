@@ -1,8 +1,8 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { accessToken } from "#host-client/access-token.ts";
-import { bridgeFetch, bridgeJson } from "#host-client/telemetry-fetch.ts";
-import { HttpError } from "#host-client/http-error.ts";
+import { accessToken } from "#client/bridge/access-token.ts";
+import { bridgeFetch, bridgeJson } from "#client/app/telemetry/telemetry-fetch.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
 import type { TerminalFrame, TerminalInputDecision } from "../contract/terminal.ts";
 import { metadata } from "../contract/manifest.ts";
 import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";

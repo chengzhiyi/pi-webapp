@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { SessionView, ViewMessage } from "../../src/host/server/sessions/view.ts";
+import type { SessionView, ViewMessage } from "../../src/server/sessions/view.ts";
 
 function buildLongMessages(prefix: string, turnCount: number): ViewMessage[] {
   const messages: ViewMessage[] = [];

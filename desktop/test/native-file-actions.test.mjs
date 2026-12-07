@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { createNativeFileActions } from "../native-file-actions.mjs";
+import { createNativeFileActions } from "../../shared/native/native-file-actions.mjs";
 
 const file = { sessionId: "current", path: "src/report draft.txt", kind: "file" };
 const folder = { workspaceId: "registered", path: "", kind: "directory" };

@@ -8,7 +8,7 @@ import { WorkspaceFilePreview } from "./WorkspaceFilePreview.tsx";
 import { FileBreadcrumb } from "./FileBreadcrumb.tsx";
 import { FileTree } from "./FileTree.tsx";
 import { FileOpenWith } from "./FileOpenWith.tsx";
-import { useSystemOpenWith } from "#host-client/desktop-file-manager.ts";
+import { useSystemOpenWith } from "#client/workspace/desktop-file-manager.ts";
 import { FileSearchResults } from "./FileSearch.tsx";
 import { emptyStatus, statusIndex, type StatusIndex } from "./file-status.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";

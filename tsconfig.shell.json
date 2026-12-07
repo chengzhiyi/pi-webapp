@@ -13,5 +13,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["desktop/*.mjs", "bin/*.mjs"]
+  "include": ["shared/**/*.mjs", "desktop/src/**/*.mjs", "bin/**/*.mjs"]
 }

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { DesktopConnectionError } from "../backend.mjs";
-import { connectBackend } from "../connect.mjs";
-import { setDesktopLocale } from "../locale.mjs";
+import { DesktopConnectionError } from "../src/app/backend.mjs";
+import { connectBackend } from "../src/app/connect.mjs";
+import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const address = `http://127.0.0.1:12345/#${"c".repeat(32)}`;
 const incompatible = () => new DesktopConnectionError("version-incompatible", "已有服务版本不兼容", address);
@@ -11,7 +11,7 @@ const noStop = () => { throw new Error("recovery must never stop a service"); };
 
 test("successful connection skips recovery and its module ships in ASAR", async () => {
   const require = createRequire(import.meta.url);
-  assert.ok(require("../builder.cjs").files.includes("connect.mjs"));
+  assert.ok(require("../builder.cjs").files.includes("dist/main.mjs"));
   const state = { pid: 42 };
   assert.equal(await connectBackend({ connect: async () => state, stop: noStop }, { showMessageBox: noStop, openExternal: noStop }), state);
 });

@@ -1,5 +1,5 @@
-import { createNativeFileActions } from "../../../../../desktop/native-file-actions.mjs";
-import type { PluginRequestContext } from "#host-server/plugins/server-plugin.ts";
+import { createNativeFileActions } from "#shared/native/native-file-actions.mjs";
+import type { PluginRequestContext } from "#server/plugins/registry/server-plugin.ts";
 
 const run = createNativeFileActions();
 

@@ -5,7 +5,7 @@ import { TERMINAL_INPUT_APPROVAL } from "../contract/terminal.ts";
 import { TerminalSession } from "./terminal-session.ts";
 import { WorkspaceTerminal } from "./WorkspaceTerminal.tsx";
 import { TerminalApproval, terminalApproval } from "./TerminalApproval.tsx";
-import { randomUUID } from "#host-client/random-uuid.ts";
+import { randomUUID } from "#client/bridge/random-uuid.ts";
 
 export default defineWebPlugin<WorkbenchPluginDefinition>({
   id: metadata.id, apiVersion: 1, activate() {},

@@ -1,8 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { fileURLToPath } from "node:url";
-import { startBridge, type Bridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import { startBridge, type Bridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 async function fixture(page: Page, showcase = false) {
   let bridge: Bridge;

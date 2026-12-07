@@ -1,4 +1,4 @@
-import { randomUUID } from "#host-client/random-uuid.ts";
+import { randomUUID } from "#client/bridge/random-uuid.ts";
 import type { WorkbenchPanelProps } from "#contracts/workbench.ts";
 import type { Action, Bounds, State, WebPreviewDesktop } from "./desktop-api.ts";
 

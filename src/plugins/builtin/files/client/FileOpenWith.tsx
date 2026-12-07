@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fileManagerError, fileManagerLabel, useSystemOpenWith, type SessionFileTarget, type SystemFileApp } from "#host-client/desktop-file-manager.ts";
+import { fileManagerError, fileManagerLabel, useSystemOpenWith, type SessionFileTarget, type SystemFileApp } from "#client/workspace/desktop-file-manager.ts";
 import { IconChevronDownOutline14, IconFolderOpenOutline16 } from "#ui/primitives/icons/index.tsx";
 import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
 import { localize as t } from "#ui/locale/preference.ts";

@@ -1,5 +1,5 @@
-import { accessToken } from "#host-client/access-token.ts";
-import { bridgeFetch, bridgeJson } from "#host-client/telemetry-fetch.ts";
+import { accessToken } from "#client/bridge/access-token.ts";
+import { bridgeFetch, bridgeJson } from "#client/app/telemetry/telemetry-fetch.ts";
 import type { WorkspaceFileListing, WorkspaceFilePreview, WorkspaceFileSearch, WorkspaceFileStatus, WorkspaceFileWrite } from "../contract/workspace-files.ts";
 
 async function read<T>(operation: "list" | "preview" | "write" | "status" | "search", sessionId: string, body: object, signal?: AbortSignal): Promise<T> {

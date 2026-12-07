@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { nativeBuildEnvironment, prepareNativePty } from "../../scripts/desktop-native.mjs";
-const { checkPty } = createRequire(import.meta.url)("../check-pty.cjs");
+import { nativeBuildEnvironment, prepareNativePty } from "../../scripts/desktop/desktop-native.mjs";
+const { checkPty } = createRequire(import.meta.url)("../../shared/native/check-pty.cjs");
 
 test("Linux PTY rebuild is explicitly targeted to bundled Node and headers, never inherited Electron settings", async () => {
   const env = nativeBuildEnvironment({ PATH: "safe", npm_config_runtime: "electron", NPM_CONFIG_TARGET: "44.9.0",

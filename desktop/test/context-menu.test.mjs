@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { showContextMenu } from "../context-menu.mjs";
-import { setDesktopLocale } from "../locale.mjs";
+import { showContextMenu } from "../src/app/context-menu.mjs";
+import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const builder = createRequire(import.meta.url)("../builder.cjs");
 
@@ -22,7 +22,7 @@ function fixture() {
 const roles = template => template.filter(item => item.role).map(item => item.role);
 
 test("the context menu ships inside the desktop application", () => {
-  assert.ok(builder.files.includes("context-menu.mjs"));
+  assert.ok(builder.files.includes("dist/main.mjs"));
 });
 
 test("links offer a native copy-link action without opening or navigating", () => {

@@ -1,8 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconRefreshOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
-import { ImageLightbox } from "#ui/conversation/ImageLightbox.tsx";
+import { ImageLightbox } from "#client/conversation/view/ImageLightbox.tsx";
 import { localize as t } from "#ui/locale/preference.ts";
-import { HttpError } from "#host-client/http-error.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { CodeEditor } from "./CodeEditor.tsx";
 import type { WorkspaceFilePreview as Preview } from "../contract/workspace-files.ts";

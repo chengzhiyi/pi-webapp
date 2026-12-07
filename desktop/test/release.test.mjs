@@ -21,12 +21,12 @@ test("desktop rebuilds have a visible unique installer name and valid platform b
   assert.match(config.buildVersion, /^\d+\.\d+\.\d+$/);
   assert.equal(config.artifactName, `pi-\${version}-desktop.${release.buildNumber}-\${os}-\${arch}.\${ext}`);
   assert.ok(config.files.includes("release.json"), "the About dialog must use the same identity as the installer");
-  for (const file of ["updater.mjs", "update-release.mjs", "update-native.mjs", "quit.mjs", "stop-outcome.mjs", "launcher-handoff.mjs"]) assert.ok(config.files.includes(file));
+  for (const file of ["dist/main.mjs", "src/preview/web-preview-preload.cjs"]) assert.ok(config.files.includes(file));
   assert.deepEqual(config.mac.target, ["dmg", "zip"]);
 });
 
 test("desktop rename preserves the pre-existing Electron profile while allowing isolated profiles", async () => {
-  const main = await readFile(new URL("../main.mjs", import.meta.url), "utf8");
+  const main = await readFile(new URL("../src/main.mjs", import.meta.url), "utf8");
   assert.match(main, /hasSwitch\("user-data-dir"\)/);
   assert.match(main, /join\(app.getPath\("appData"\), "Pi Webapp"\)/);
   assert.match(main, /app.setPath\("userData", profile\)/);

@@ -9,8 +9,8 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { ProjectDesktopUpdate } from "../update-project.mjs";
-import { checkDesktopRelease, downloadDesktopAsset, projectSignatureName, releasesUrl, repository } from "../update-release.mjs";
+import { ProjectDesktopUpdate } from "../src/updater/update-project.mjs";
+import { checkDesktopRelease, downloadDesktopAsset, projectSignatureName, releasesUrl, repository } from "../src/updater/update-release.mjs";
 
 const execute = promisify(execFile);
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -122,7 +122,7 @@ test("real macOS arm64 DMG: project signature → ad-hoc staging → quarantine 
   const dmg = join(root, "payload.dmg");
   await execute("/usr/bin/hdiutil", ["create", "-format", "UDZO", "-srcfolder", image, dmg]);
   const helper = join(root, "helper");
-  await execute("/usr/bin/clang", ["-arch", "arm64", "-Wall", "-Wextra", "-Werror", "-o", helper, fileURLToPath(new URL("../update-swap.c", import.meta.url))]);
+  await execute("/usr/bin/clang", ["-arch", "arm64", "-Wall", "-Wextra", "-Werror", "-o", helper, fileURLToPath(new URL("../src/updater/update-swap.c", import.meta.url))]);
   const { fetchRequest } = feed(await readFile(dmg));
   const profile = join(root, "profile");
   await mkdir(profile);
@@ -150,7 +150,7 @@ test("real macOS arm64 DMG: project signature → ad-hoc staging → quarantine 
   await controller.prepareQuit();
   assert.ok(controller.armed);
   const parentScript = `
-    import {launchProjectSwap} from ${JSON.stringify(new URL("../update-project.mjs", import.meta.url).href)};
+    import {launchProjectSwap} from ${JSON.stringify(new URL("../src/updater/update-project.mjs", import.meta.url).href)};
     launchProjectSwap(process.argv[1], process.argv[2], JSON.parse(process.argv[3]));
     process.stdin.resume();`;
   const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript, controller.armed.helper, installed, JSON.stringify(controller.armed.pending)],

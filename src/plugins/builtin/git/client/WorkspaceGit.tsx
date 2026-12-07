@@ -4,7 +4,7 @@ import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { IconRefreshOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { localize as t, useLocale } from "#ui/locale/preference.ts";
 import { observeComposition } from "#ui/shared/primitives/keyboard-composition.ts";
-import { HttpError } from "#host-client/http-error.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
 import { gitWriteFeedback } from "./git-write-feedback.ts";
 import { workspaceGitApi } from "./workspace-git-api.ts";
 import { useWorkspaceGit } from "./use-workspace-git.ts";

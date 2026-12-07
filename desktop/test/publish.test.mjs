@@ -4,8 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { prepareRelease, verifyRelease, assembleRelease, verifyBundle, releaseTargets, releaseIdentity, validateRef } from "../../scripts/desktop-release.mjs";
-import { ensureTag, publishRelease } from "../../scripts/publish-desktop-release.mjs";
+import { prepareRelease, verifyRelease, assembleRelease, verifyBundle, releaseTargets, releaseIdentity, validateRef } from "../../scripts/desktop/desktop-release.mjs";
+import { ensureTag, publishRelease } from "../../scripts/desktop/publish-desktop-release.mjs";
 
 const sourceCommit = "a".repeat(40), repository = "owner/project";
 const changelog = "# Changelog\n\n## Unreleased {#unreleased}\n\n- Not shipped yet.\n\n" +
