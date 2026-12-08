@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
-          node scripts/desktop-release.mjs --check-source
+          node scripts/desktop/desktop-release.mjs --check-source
       - run: npm ci
       - run: npm run check
       - run: npm run desktop:prepare
@@ -70,7 +70,7 @@ jobs:
         run: npm test
       - name: Windows portable SDK, launcher and runtime boundaries
         if: runner.os == 'Windows'
-        run: node --import ./test/setup-env.mjs --experimental-strip-types --test test/npm-command.test.ts test/self-update.test.ts test/open-web-page.test.ts test/bridge-contract.test.ts test/desktop-download-entry.test.ts test/desktop-package-update.test.ts test/windows-pty.test.ts
+        run: node --import ./test/setup-env.mjs --experimental-strip-types --test test/shell/npm-command.test.ts test/server/self-update.test.ts test/shell/open-web-page.test.ts test/server/bridge-contract.test.ts test/shell/desktop-download-entry.test.ts test/shell/desktop-package-update.test.ts test/plugins/windows-pty.test.ts
       - name: Windows desktop and release invariants
         if: runner.os == 'Windows'
         run: npm run test:desktop
@@ -133,7 +133,7 @@ jobs:
         shell: bash
         run: |
           export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
-          node scripts/desktop-release.mjs
+          node scripts/desktop/desktop-release.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: verified-desktop-${{ matrix.target }}
@@ -174,7 +174,7 @@ jobs:
         shell: bash
         run: |
           export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
-          node scripts/desktop-release.mjs --assemble
+          node scripts/desktop/desktop-release.mjs --assemble
       - uses: actions/upload-artifact@v7
         with:
           name: verified-desktop-bundle
@@ -211,4 +211,4 @@ jobs:
           PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: ${{ secrets.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY }}
         run: |
           export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
-          node scripts/publish-desktop-release.mjs
+          node scripts/desktop/publish-desktop-release.mjs

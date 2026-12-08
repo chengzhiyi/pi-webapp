@@ -1,4 +1,4 @@
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 
 export function gitWriteFeedback(reason: string) {
   const messages: Record<string, [string, string]> = {

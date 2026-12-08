@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { applyRuntimePackageIdentity } from "../../scripts/desktop-runtime-package.mjs";
+import { applyRuntimePackageIdentity } from "../../scripts/desktop/desktop-runtime-package.mjs";
 
 test("packaged backend preserves the actual host paired-runtime contract and pinned dependency tree", async () => {
   const source = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));

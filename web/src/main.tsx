@@ -1,4 +1,4 @@
-import { installBrowserTelemetry, reportError } from "../../src/host/client/telemetry.ts";
+import { installBrowserTelemetry, reportError } from "#client/app/telemetry/telemetry.ts";
 
 installBrowserTelemetry();
-void import("../../src/host/client/app.tsx").catch((cause) => reportError(cause, { stage: "startup" }));
+void import("#client/app/bootstrap.tsx").catch((cause) => reportError(cause, { stage: "startup" }));

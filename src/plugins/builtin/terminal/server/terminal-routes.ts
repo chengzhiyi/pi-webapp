@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { SessionMeta } from "../../../../host/server/sessions/view.ts";
+import type { SessionMeta } from "#server/sessions/view.ts";
 import { TerminalLaunchError, TerminalRegistry } from "./terminals.ts";
 import { validTerminalSize } from "../contract/terminal.ts";
 

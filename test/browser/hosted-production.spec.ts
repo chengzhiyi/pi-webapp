@@ -6,13 +6,13 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { integrationFixture } from "../helpers/hosted-integration-fixture.ts";
-import { OFFICIAL_PLUGINS } from "../../src/host/server/plugins/hosted/official-catalog.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 // Excalidraw fixtures: the mocked registry answers every lookup with an Excalidraw release.
 const EXCALIDRAW_ONLY = OFFICIAL_PLUGINS.filter(plugin => plugin.id === "@chengzhiyi/pi-excalidraw");
 
@@ -44,7 +44,7 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
   const bytes = await readFile(process.env.HOSTED_EXCALIDRAW_TGZ!);
   let selected = localRelease(bytes, "0.1.0"), version = "0.1.0", downloads = 0, bridge: Bridge | undefined, sessions!: WorkspaceSessions;
   const workerEntry = join(root, "worker.mjs");
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   const scope = (cwd: string, sessionId: string) => ({ cwd, sessionId, workspaceId: "workspace" });
   const integration = new HostedPluginIntegration({ catalog: EXCALIDRAW_ONLY, root: join(root, "hosted"), workerEntry, hostVersion: "0.1.29", ownerId: "local-test-principal",
     resolveSession: sessionId => { const retained = sessions?.hostedScope(sessionId); return retained ? scope(retained.cwd, sessionId) : null; },

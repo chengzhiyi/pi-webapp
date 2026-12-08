@@ -143,7 +143,10 @@ export class SessionTerminal {
       this.screen.resize(cols, rows); this.broadcast({ type: "resize", cols, rows });
     });
   }
-  close(): Promise<void> { return this.closing ??= this.dispose(); }
+  close(): Promise<void> {
+    if (!this.closing) this.closing = this.dispose();
+    return this.closing;
+  }
   private async dispose() {
     this.disposed = true;
     clearTimeout(this.expire);

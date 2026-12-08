@@ -103,7 +103,7 @@ describe("Darwin update-swap", { skip }, () => {
     helper = join(build, "update-swap");
     execFileSync("/usr/bin/xcrun", ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
       `-DUPDATE_SWAP_PARENT_TIMEOUT_MS=${parentTimeout}`, `-DUPDATE_SWAP_HELPER_TIMEOUT_MS=${helperTimeout}`,
-      fileURLToPath(new URL("../update-swap.c", import.meta.url)), "-o", helper]);
+      fileURLToPath(new URL("../src/updater/update-swap.c", import.meta.url)), "-o", helper]);
   });
 
   after(async () => {

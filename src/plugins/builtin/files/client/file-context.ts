@@ -1,4 +1,4 @@
-import type { TabContextReport } from "../../../../contracts/workbench.ts";
+import type { TabContextReport } from "#contracts/workbench.ts";
 
 export interface LineRange { from: number; to: number }
 

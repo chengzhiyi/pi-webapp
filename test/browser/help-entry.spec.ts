@@ -1,8 +1,8 @@
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "help-test", cwd: "/tmp", name: "Help test", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };
 const host: BridgeHost = {

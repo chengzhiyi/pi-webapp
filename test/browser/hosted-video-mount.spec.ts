@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { HostedDevSources } from "../../src/host/server/plugins/hosted/dev-plugins.ts";
-import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../../src/host/server/plugins/hosted/official-catalog.ts";
-import type { HostedPluginPolicy } from "../../src/host/server/plugins/hosted/plugin-policies.ts";
-import { HostedJobRunner } from "../../src/host/server/plugins/hosted/capabilities/jobs.ts";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { HostedDevSources } from "../../src/server/plugins/hosted/lifecycle/dev-plugins.ts";
+import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
+import type { HostedPluginPolicy } from "../../src/server/plugins/hosted/catalog/plugin-policies.ts";
+import { HostedJobRunner } from "../../src/server/plugins/hosted/capabilities/jobs.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
@@ -42,7 +42,7 @@ async function videoHost(page: Page, policies?: ReadonlyMap<string, HostedPlugin
   if (prewrite) await writeDraft();
   const prior = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   const workerEntry = join(root, "worker.mjs");
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   const dev = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: plugin }, configPath: join(root, "none.json") });
   const trusted = policies ?? DEFAULT_POLICIES;
   const jobs = new HostedJobRunner({ root: join(root, "hosted", "toolchains"), policy: id => trusted.get(id)?.jobs,

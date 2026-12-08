@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { DesktopBackend, alive } from "../backend.mjs";
-import { desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease, writeDesktopRelease } from "../managed-release.mjs";
+import { DesktopBackend, alive } from "../src/app/backend.mjs";
+import { desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease, writeDesktopRelease } from "../../shared/release/managed-release.mjs";
 import { fakePi, stageRuntime } from "./fixtures/runtime.mjs";
 
 const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));

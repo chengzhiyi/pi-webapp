@@ -1,11 +1,11 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { accessToken } from "../../../../host/client/access-token.ts";
-import { bridgeFetch, bridgeJson } from "../../../../host/client/telemetry-fetch.ts";
-import { HttpError } from "../../../../host/client/http-error.ts";
+import { accessToken } from "#client/bridge/access-token.ts";
+import { bridgeFetch, bridgeJson } from "#client/app/telemetry/telemetry-fetch.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
 import type { TerminalFrame, TerminalInputDecision } from "../contract/terminal.ts";
 import { metadata } from "../contract/manifest.ts";
-import { writeClipboard } from "../../../../../web/src/ui/shared/primitives/clipboard.ts";
+import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
 
 export interface TerminalState { phase: "starting" | "connected" | "disconnected" | "failed" | "exited"; exitCode?: number; reason?: string }
 
@@ -121,8 +121,7 @@ export class TerminalSession {
           if (done) break;
           pending += decoder.decode(value, { stream: true });
           if (pending.length > 2 * 1024 * 1024) throw new Error("Terminal stream overflow");
-          let index: number;
-          while ((index = pending.indexOf("\n")) >= 0) {
+          for (let index = pending.indexOf("\n"); index >= 0; index = pending.indexOf("\n")) {
             const frame = JSON.parse(pending.slice(0, index)) as TerminalFrame; pending = pending.slice(index + 1);
             if (frame.type === "snapshot") {
               this.terminal.reset(); this.terminal.resize(frame.cols, frame.rows);

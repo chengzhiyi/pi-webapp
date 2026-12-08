@@ -10,7 +10,7 @@ updates:
       prefix: chore
       include: scope
     ignore:
-      # Kept in step with Pi and the protocol release by hand and by scripts/sync-protocol-dependency.mjs.
+      # Kept in step with Pi and the protocol release by hand and by scripts/release/sync-protocol-dependency.mjs.
       - dependency-name: "@chengzhiyi/pi-web-protocol"
       - dependency-name: "@earendil-works/*"
       # Electron majors change the desktop runtime and need a manual upgrade.

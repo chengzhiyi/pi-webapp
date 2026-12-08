@@ -1,7 +1,7 @@
 import { cp, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { desktopProtocolVersion } from "../../managed-release.mjs";
+import { desktopProtocolVersion } from "../../../shared/release/managed-release.mjs";
 
 const source = fileURLToPath(new URL("../../../", import.meta.url));
 export const fakePi = `import { createServer } from 'node:http';
@@ -29,12 +29,9 @@ process.stdin.on('end', () => server.close(() => process.exit(0)));
 export async function stageRuntime(agentDir, version, { broken = false } = {}) {
   const prefix = join(agentDir, "pi-web", "releases", `${version}-fixture`);
   const root = join(prefix, "node_modules", "pi-webapp");
-  await mkdir(join(root, "desktop"), { recursive: true });
+  await mkdir(root, { recursive: true });
   await cp(join(source, "bin"), join(root, "bin"), { recursive: true });
-  await cp(join(source, "desktop", "managed-release.mjs"), join(root, "desktop", "managed-release.mjs"));
-  await cp(join(source, "desktop", "release-version.mjs"), join(root, "desktop", "release-version.mjs"));
-  await cp(join(source, "desktop", "stop-outcome.mjs"), join(root, "desktop", "stop-outcome.mjs"));
-  await cp(join(source, "desktop", "launcher-handoff.mjs"), join(root, "desktop", "launcher-handoff.mjs"));
+  await cp(join(source, "shared"), join(root, "shared"), { recursive: true });
   for (const path of ["dist", "web/dist", "node_modules"]) await mkdir(join(root, path), { recursive: true });
   await symlink(join(source, "node_modules", "cross-spawn"), join(root, "node_modules", "cross-spawn"), process.platform === "win32" ? "junction" : "dir");
   await symlink(join(source, "node_modules", "undici"), join(root, "node_modules", "undici"), process.platform === "win32" ? "junction" : "dir");

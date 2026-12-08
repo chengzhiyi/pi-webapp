@@ -97,7 +97,7 @@ export default defineConfig({
   // else under docs/ is engineering material (design notes, release and CI
   // records) that stays on GitHub; the Developers page links to it.
   rewrites: { 'en/:rest*': ':rest*' },
-  srcExclude: ['*.md', 'agent-knowledge/**', 'ci/**', 'decisions/**', 'evidence/**', 'prototypes/**', 'test-results/**', 'tests/**', 'node_modules/**'],
+  srcExclude: ['*.md', 'agent-knowledge/**', 'ci/**', 'decisions/**', 'evidence/**', 'hosted/**', 'prototypes/**', 'test-results/**', 'tests/**', 'node_modules/**'],
 
   markdown: { image: { lazyLoading: true } },
 

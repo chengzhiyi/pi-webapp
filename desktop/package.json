@@ -3,7 +3,7 @@
   "version": "0.1.19",
   "private": true,
   "type": "module",
-  "main": "main.mjs",
+  "main": "dist/main.mjs",
   "description": "Desktop host for pi-webapp",
   "author": "chengzhiyi",
   "license": "MIT"

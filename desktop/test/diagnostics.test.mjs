@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { redactDiagnostic, saveSmokeDiagnostics, seedSmokeLocale } from "../../scripts/desktop-smoke-diagnostics.mjs";
-import * as smokeDiagnostics from "../../scripts/desktop-smoke-diagnostics.mjs";
+import { redactDiagnostic, saveSmokeDiagnostics, seedSmokeLocale } from "../../scripts/desktop/desktop-smoke-diagnostics.mjs";
+import * as smokeDiagnostics from "../../scripts/desktop/desktop-smoke-diagnostics.mjs";
 
 function processFixture() {
   const child = new EventEmitter();
@@ -119,7 +119,7 @@ test("early startup failures without state/log remain diagnosable without readin
   await saveSmokeDiagnostics({ artifacts, agentDir: join(artifacts, "missing-fixture"), phase: "launch-electron", error: new Error("launch failed") });
   const result = JSON.parse(await readFile(join(artifacts, "smoke-diagnostics.json"), "utf8"));
   assert.equal(result.launcher, null); assert.equal(result.backendLog, null); assert.equal(result.message, "launch failed");
-  const source = await readFile(new URL("../../scripts/smoke-desktop.mjs", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../scripts/smoke/smoke-desktop.mjs", import.meta.url), "utf8");
   assert.ok(source.indexOf('stage("initial-ui-ready")') < source.indexOf("await page.reload("));
   assert.ok(source.includes('waitUntil: "domcontentloaded"')); assert.ok(!source.includes("--no-sandbox"));
   assert.ok(source.includes("sandbox: true"));

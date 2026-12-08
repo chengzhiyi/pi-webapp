@@ -3,7 +3,7 @@ import { createEventBus, SessionManager, type ExtensionAPI, type ExtensionComman
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import piWeb from "../../src/host/server/bootstrap/pi-host.ts";
+import piWeb from "../../src/server/bootstrap/pi-host.ts";
 import { ExtensionHandlers } from "../helpers/extension-handlers.ts";
 import type { SessionView, WorkspaceListView } from "../../src/contracts/bridge-contract.ts";
 

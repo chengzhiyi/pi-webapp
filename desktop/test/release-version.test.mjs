@@ -12,18 +12,18 @@ const builder = require("../builder.cjs");
 test("the shared version helper is independently importable from the packaged desktop shell and npm allowlist", async t => {
   const root = await mkdtemp(join(tmpdir(), "pi-shell-version-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  assert.ok(builder.files.includes("dist/main.mjs"), "bundled desktop main must enter app.asar");
   for (const name of ["managed-release.mjs", "release-version.mjs"]) {
-    assert.ok(builder.files.includes(name), `${name} must enter app.asar`);
-    await cp(new URL(`../${name}`, import.meta.url), join(root, name));
+    await cp(new URL(`../../shared/release/${name}`, import.meta.url), join(root, name));
   }
   const managed = await import(pathToFileURL(join(root, "managed-release.mjs")).href);
   assert.equal(managed.desktopProtocolVersion, 1);
   const version = await import(pathToFileURL(join(root, "release-version.mjs")).href);
   assert.ok(version.compareVersions("0.2.0-alpha.10", "0.2.0-alpha.2") > 0);
   const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.ok(pkg.files.includes("desktop/release-version.mjs"));
-  const prepare = await readFile(new URL("../../scripts/prepare-desktop.mjs", import.meta.url), "utf8");
-  assert.match(prepare, /"desktop\/release-version.mjs"/);
+  assert.ok(pkg.files.includes("shared"));
+  const prepare = await readFile(new URL("../../scripts/desktop/prepare-desktop.mjs", import.meta.url), "utf8");
+  assert.match(prepare, /"shared"/);
   assert.match(prepare, /import \{ applyRuntimePackageIdentity \} from "\.\/desktop-runtime-package\.mjs"/);
   assert.match(prepare, /applyRuntimePackageIdentity\(manifest, pkg\)/); // Values are exercised by runtime-package.test.mjs.
 });

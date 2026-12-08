@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import type { ViewMessage, WorkspaceListView } from "../../src/contracts/bridge-contract.ts";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
 test("subtasks stay grouped, reopen from links and parent trajectory, and preserve the parent draft", async ({ page }) => {

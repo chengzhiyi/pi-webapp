@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { MenuSurface, focusWithoutRing } from "../../../../../web/src/ui/shared/primitives.ts";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { MenuSurface, focusWithoutRing } from "#ui/shared/primitives.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import { FileTree } from "./FileTree.tsx";
 import type { WorkspaceFileListing } from "../contract/workspace-files.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 /** Gap below the segment, the viewport margin kept clear, and the menu's height cap. */
 const GAP = 4;

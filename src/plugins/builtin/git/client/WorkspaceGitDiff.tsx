@@ -1,6 +1,6 @@
 import { memo, useCallback } from "react";
 import type { GitDiffArea } from "../contract/workspace-git.ts";
-import { useLocale } from "../../../../../web/src/ui/locale/preference.ts";
+import { useLocale } from "#ui/locale/preference.ts";
 import { gitAreaLabel } from "./git-labels.ts";
 import { workspaceGitApi } from "./workspace-git-api.ts";
 import { useWorkspaceGit } from "./use-workspace-git.ts";

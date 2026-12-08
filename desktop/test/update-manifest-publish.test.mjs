@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
-import { hash, releaseIdentity, releaseNotes, releaseTargets } from "../../scripts/desktop-release.mjs";
-import { publishRelease } from "../../scripts/publish-desktop-release.mjs";
+import { hash, releaseIdentity, releaseNotes, releaseTargets } from "../../scripts/desktop/desktop-release.mjs";
+import { publishRelease } from "../../scripts/desktop/publish-desktop-release.mjs";
 
 const sig = "desktop-release.json.sig";
 const repository = "owner/project", sourceCommit = "a".repeat(40);
@@ -147,5 +147,5 @@ test("only protected publication references the manifest signing secret", async 
   assert.ok(publish > 0);
   assert.doesNotMatch(workflow.slice(0, publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY/);
   assert.match(workflow.slice(publish), /\n    environment: desktop-release\n/);
-  assert.match(workflow.slice(publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: \$\{\{ secrets\.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY \}\}\n        run: \|\n          export DESKTOP_SOURCE_COMMIT=.*\n          node scripts\/publish-desktop-release\.mjs/);
+  assert.match(workflow.slice(publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: \$\{\{ secrets\.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY \}\}\n        run: \|\n          export DESKTOP_SOURCE_COMMIT=.*\n          node scripts\/desktop\/publish-desktop-release\.mjs/);
 });

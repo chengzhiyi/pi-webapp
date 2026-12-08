@@ -3,13 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import type { WebPreviewDesktop } from "../../src/plugins/builtin/web-preview/client/desktop-api.ts";
 import type { HostedPluginCard } from "../../src/contracts/hosted-plugins.ts";
 import { emptyHosted } from "../helpers/empty-hosted.ts";
-import { OFFICIAL_ENTRIES } from "../../src/host/server/plugins/hosted/official-catalog.ts";
+import { OFFICIAL_ENTRIES } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 // Only enabled workspace capabilities have launchers; the optional drawing
 // package is absent in this fixture. Historical drawing recovery has no launcher.
 const launcherLabels = { en: ["Git changes", "Workspace files", "Open terminal"], zh: ["Git 改动", "工作区文件", "打开终端"] };

@@ -1,6 +1,6 @@
 import type { GitControlState, GitWriteAction, GitWriteOptions, GitWriteResult, GitCommitDetail, GitCommitDiff, GitDiffArea, GitHistory, WorkspaceGitDiff, WorkspaceGitStatus } from "../contract/workspace-git.ts";
-import { accessToken } from "../../../../host/client/access-token.ts";
-import { bridgeFetch, bridgeJson } from "../../../../host/client/telemetry-fetch.ts";
+import { accessToken } from "#client/bridge/access-token.ts";
+import { bridgeFetch, bridgeJson } from "#client/app/telemetry/telemetry-fetch.ts";
 
 async function read<T>(operation: string, sessionId: string, input: object, signal?: AbortSignal): Promise<T> {
   return bridgeJson(await bridgeFetch(`/api/workspace/git/${operation}`, {

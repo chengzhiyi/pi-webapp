@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allowPreviewRequest, normalizePreviewInput, previewAddress, previewBounds, resolvePreviewInput } from "../web-preview-policy.mjs";
+import { allowPreviewRequest, normalizePreviewInput, previewAddress, previewBounds, resolvePreviewInput } from "../src/preview/web-preview-policy.mjs";
 
 const backend = "http://127.0.0.1:19327/#private-token";
 

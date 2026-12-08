@@ -1,12 +1,12 @@
 import { isAbsolute, relative } from "node:path";
-import type { ServerPlugin } from "../../../../host/server/plugins/server-plugin.ts";
+import type { ServerPlugin } from "#server/plugins/registry/server-plugin.ts";
 import { metadata } from "../contract/manifest.ts";
 import { WorkspaceGitError } from "./git-command.ts";
 import { workspaceGitWrite, withGitWorktreeLease } from "./workspace-git-write.ts";
 import { workspaceGitRequest, workspaceGitRoutes } from "./workspace-git-request.ts";
 import { WorkspaceFileError } from "../../files/server/public.ts";
 import type { GitControlState } from "../contract/workspace-git.ts";
-import { opaqueError } from "../../../../contracts/telemetry.ts";
+import { opaqueError } from "#contracts/telemetry.ts";
 
 export const gitPlugin: ServerPlugin = {
   metadata, routes: workspaceGitRoutes,

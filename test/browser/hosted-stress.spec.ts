@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { build } from "esbuild";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { HostedStateBroker } from "../../src/host/server/plugins/hosted/state-broker.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { HostedStateBroker } from "../../src/server/plugins/hosted/state/state-broker.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createServer } from "node:http";
@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { localRelease } from "../helpers/hosted-local-release.ts";
 import { installLifecycleProbe } from "../helpers/hosted-lifecycle-probe.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
-import { OFFICIAL_PLUGINS } from "../../src/host/server/plugins/hosted/official-catalog.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
 const id = "@chengzhiyi/pi-excalidraw";
 // Measures the Excalidraw archive alone: other official entries would add their own view coordinators.
@@ -37,7 +37,7 @@ test("100-element local switch: 20 warmups + 50 different-version controller/edi
   process.env.PI_CODING_AGENT_DIR = join(root, "agent"); process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = "";
   let bridge: Bridge | undefined, sessions!: WorkspaceSessions;
   const workerEntry = join(root, "worker.mjs"), hostedRoot = join(root, "hosted");
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   const scope = (cwd: string, sessionId: string) => ({ cwd, sessionId, workspaceId: "reference" });
   const integration = new HostedPluginIntegration({ catalog: EXCALIDRAW_ONLY, root: hostedRoot, workerEntry, hostVersion: "0.1.29", ownerId: "local-stress-principal",
     resolveSession: sessionId => { const value = sessions?.hostedScope(sessionId); return value ? scope(value.cwd, sessionId) : null; },

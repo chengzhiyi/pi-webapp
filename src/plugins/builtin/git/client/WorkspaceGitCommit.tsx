@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { FileTypeIcon } from "../../../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { IconRefreshOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
-import { localize as t, useLocale } from "../../../../../web/src/ui/locale/preference.ts";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
+import { IconRefreshOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import { localize as t, useLocale } from "#ui/locale/preference.ts";
 import { workspaceGitApi } from "./workspace-git-api.ts";
 import { useWorkspaceGit } from "./use-workspace-git.ts";
 import { GitFileReview } from "./GitFileReview.tsx";
 import { GitDiffView } from "./GitDiffView.tsx";
-import filesCss from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import gitCss from "./workspace-git.module.css";
 import css from "./workspace-git-history.module.css";
 

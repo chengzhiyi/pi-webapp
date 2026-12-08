@@ -1,6 +1,6 @@
 # pi-webapp Agent Guide
 
-`pi-webapp` 是一个同时面向浏览器与 Electron 桌面端的统一前端应用（`web/` 负责 UI，`desktop/` 负责桌面端壳体与原生能力，`src/` 负责服务端）。
+`pi-webapp` 是一个同时面向浏览器与 Electron 桌面端的统一前端应用（`src/ui/` 与 `src/client/` 负责 UI 与前端业务，`src/server/` 负责服务端，`src/plugins/builtin/` 负责内置垂直切片插件，`shared/` 负责跨壳体共享内核，`desktop/` 与 `bin/` 负责桌面壳与 CLI 启动器，`web/` 负责 Vite 入口与产物）。
 
 ## 渐进式知识加载规则（Progressive Disclosure）
 

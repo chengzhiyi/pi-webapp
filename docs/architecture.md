@@ -7,43 +7,53 @@
 ## Layout
 
 ```text
-src/adapters/pi/             Pi-loadable entry; delegates application startup
-src/host/server/
+shared/                     Cross-runtime pure ESM kernel (zero internal dependencies)
+  browser/                  Browser-safe helpers shared with the native shell (docs-links)
+  release/                  Version comparison, managed release selection, handoff & upgrade tx
+  security/                 Local file action grants
+  network/                  HTTP/model transport, npm lookup, open-web-page
+  native/                   System file actions (macOS/Windows Open With) & PTY probe
+src/adapters/pi/            Pi-loadable entry; delegates application startup
+src/server/
   bootstrap/                Application composition and Pi event integration
   transport/                Loopback HTTP, bearer/origin checks and NDJSON
   sessions/                 Foreground/background sessions and lifecycle
   workspaces/               Workspace registration and directory selection
-  plugins/                  Catalog, preferences, request registration and teardown
-    hosted/                 Verified plugin packages, workers, state and view recovery
+  plugins/
+    registry/               Catalog, preferences, request registration and teardown
+    hosted/                 Verified plugin packages split by catalog/lifecycle/runtime/state/views/capabilities
   models/                   Provider authentication and model configuration
   attachments/              Conversation attachment storage
   updates/                  Launcher update integration
-src/host/client/            Conversation shell, navigation, settings and plugin management
+src/ui/                     Pure presentation UI kit (theme, shared primitives, dockkit, layout, locale, workbench)
+src/client/                 Browser host workbench app (app, bridge, conversation, workspace, settings, plugins)
 src/plugins/builtin/
   git/{server,client,contract}/
   files/{server,client,contract}/
   terminal/{server,client,contract}/
   web-preview/client/       Desktop-only sandboxed Web Preview panel
 src/contracts/              Host wire DTOs, event validation and workbench contributions
-src/platform/telemetry/      Shared diagnostics implementation
-web/src/                    Browser bootstrap and common UI/design primitives
-bin/                        CLI launcher
-desktop/                    Electron shell
+src/platform/telemetry/     Shared diagnostics implementation
+web/src/                    Thin Vite HTML/asset entry (index.html, main.tsx, assets/)
+bin/                        CLI launcher (pi-webapp.mjs + lib/)
+desktop/                    Electron shell (src/{main,app,preview,native,updater}, bundled to dist/main.mjs)
+scripts/                    Build, desktop, release, sentry, smoke, verify and docs scripts
+test/                       Domain-grouped tests (architecture, server, client, plugins, hosted, shell, browser)
 ```
 
 Source ownership is separate from execution: `server` runs in Node and `client` in the browser. It does not imply separate deployed services or an npm workspace per capability. `dist/extension.js`, `web/dist`, the Pi package declaration and launcher entry points remain unchanged.
 
 ## Contribution ownership
 
-`src/plugins/builtin/server.ts` and `client.ts` are the builtin composition roots. Excalidraw is an optional independently installed hosted plugin; see [diagrams.md](diagrams.md) for data and persistence and [plugin lifecycle and update recovery](plugin-update-recovery.md) for ownership. `builtinAgentTools` supplies builtin tools to both the foreground extension and retained SDK sessions. The hosted SDK adapter separately publishes capability-qualified tools; execution uses the owning plugin's permission policy. Workbench artifact resolvers map plugin links to typed, owned tabs. The transport dispatches through `ServerPluginRegistry`; it does not import Git, file or terminal request implementations. Each server registration owns its request routes, domain validation and teardown. Existing `/api/workspace/*` and `/api/terminal/*` routes remain compatible aliases; bounded non-streaming operations also accept the common `/api/plugin-action` envelope with a builtin plugin ID and action name.
+`src/plugins/builtin/server.ts` and `client.ts` are the builtin composition roots. Excalidraw is an optional independently installed hosted plugin; see [diagrams.md](diagrams.md) for data and persistence and [plugin lifecycle and update recovery](hosted/plugin-update-recovery.md) for ownership. `builtinAgentTools` supplies builtin tools to both the foreground extension and retained SDK sessions. The hosted SDK adapter separately publishes capability-qualified tools; execution uses the owning plugin's permission policy. Workbench artifact resolvers map plugin links to typed, owned tabs. The transport dispatches through `ServerPluginRegistry`; it does not import Git, file or terminal request implementations. Each server registration owns its request routes, domain validation and teardown. Existing `/api/workspace/*` and `/api/terminal/*` routes remain compatible aliases; bounded non-streaming operations also accept the common `/api/plugin-action` envelope with a builtin plugin ID and action name.
 
 Builtin browser modules use `defineWebPlugin`, API v1 validation, synchronous activation and scoped cleanup just like external browser modules. The additive, host-owned `workbench.apiVersion: 1` contribution declares a guide entry, panel kinds, renderers and optional titles. `src/contracts/workbench.ts` owns the TypeScript definitions. Unsupported contribution versions and duplicate panel kinds fail that plugin's load. Existing protocol-v1 slots, actions and interactions remain supported; this does not modify the published `@chengzhiyi/pi-web-protocol` package.
 
-The workbench owns tab/session identity, docking, focus and generic tab resources. A plugin supplies its own model, disposal and active-chat hooks. Closing a tab disposes its resource; switching chats retains resources and changes activation. Disabling a builtin closes its owned tabs across retained chats. Shared panel styles live in `web/src/ui/workbench`, not another capability's private directory. Git's untracked previews use the Files module's explicit bounded-reader export, not its UI enablement gate.
+The workbench owns tab/session identity, docking, focus and generic tab resources. A plugin supplies its own model, disposal and active-chat hooks. Closing a tab disposes its resource; switching chats retains resources and changes activation. Disabling a builtin closes its owned tabs across retained chats. Shared panel styles live in `src/ui/workbench`, not another capability's private directory. Git's untracked previews use the Files module's explicit bounded-reader export, not its UI enablement gate.
 
 ## Local system file actions
 
-Open With and reveal use the same Files UI in a local browser and the desktop shell. The shared Node module (`desktop/native-file-actions.mjs`, bundled into the Pi runtime as well as packaged in the shell) resolves and rechecks workspace-relative targets, then dispatches to macOS or Windows. It accepts only approved app associations; the browser cannot supply native commands or absolute paths. The Electron IPC adapter is retained for compatibility with older runtimes and launchers.
+Open With and reveal use the same Files UI in a local browser and the desktop shell. The shared Node module (`shared/native/native-file-actions.mjs`, bundled into both the Pi runtime and the Electron desktop main bundle) resolves and rechecks workspace-relative targets, then dispatches to macOS or Windows. It accepts only approved app associations; the browser cannot supply native commands or absolute paths. The Electron IPC adapter is retained for compatibility with older runtimes and launchers.
 
 The loopback URL and ordinary access token are not proof of a local desktop: SSH forwarding preserves both. Only attended local launchers add a separate, per-runtime-token file grant to the URL fragment; it is not included in status output or readiness messages. The runtime rechecks the grant on each request and does not enable it on remote or wildcard launches. The browser removes the fragment after startup and keeps the grant in tab storage for reloads.
 
@@ -75,8 +85,8 @@ Disabling Files or Git controls that capability's host surface, not filesystem o
 
 ## Compatibility and verification
 
-The host session DTO remains schema v1; the new `plugin_state` envelope is validated separately from plugin API/workbench versions and extension-reload protocol metadata. Browser code imports wire types, never Node/Pi runtime objects. Source moves update build hashes, private source-map ownership/probe paths, tests and both TypeScript compiler faces.
+The host session DTO remains schema v1; the new `plugin_state` envelope is validated separately from plugin API/workbench versions and extension-reload protocol metadata. Browser code imports wire types, never Node/Pi runtime objects. Cross-layer imports use Node/TypeScript/Vite standard subpath imports declared in `package.json#imports` (`#shared/*`, `#contracts/*`, `#platform/*`, `#ui/*`, `#client/*`, `#server/*`, `#builtin/*`, `#web/*`). Source moves update build hashes, private source-map ownership/probe paths, tests and all three TypeScript compiler faces (`tsconfig.json`, `web/tsconfig.json`, and `tsconfig.shell.json` for `shared/**/*.mjs`, `desktop/src/**/*.mjs` and `bin/**/*.mjs`).
 
 NDJSON reconnects start with a fresh session snapshot. The event transport closes an individual connection if it already has at least 4 MiB queued when another frame would be sent. A single frame may be larger (for example, a long initial transcript); other subscribers do not wait for that connection to drain.
 
-`test/architecture.test.ts` checks the first-party runtime import graph: browser modules cannot reach Node/Pi or server-only modules, and host modules use builtin composition roots, contracts or explicit public entry points instead of private plugin implementations. It also guards the thin Pi entry and registration-based dispatch. Plugin-management tests cover authentication, origin/session checks, stale revisions, persistence, failed saves, busy operations, common action aliases and terminal cleanup. Browser tests cover detail navigation, confirmation, draft retention, persistence and responsive layouts; the existing files, Git, terminal and background-session regressions remain required.
+`test/architecture/architecture.test.ts` checks the first-party runtime import graph: browser modules cannot reach Node/Pi, server-only, or non-browser `shared/` modules; `src/ui/` cannot depend on `src/client/`; `src/` cannot import `desktop/` or `bin/` internals; `desktop/` and `bin/` cannot cross-import each other; and host modules use builtin composition roots, contracts or explicit public entry points instead of private plugin implementations. It also guards the thin Pi entry and registration-based dispatch. Plugin-management tests cover authentication, origin/session checks, stale revisions, persistence, failed saves, busy operations, common action aliases and terminal cleanup. Browser tests cover detail navigation, confirmation, draft retention, persistence and responsive layouts; the existing files, Git, terminal and background-session regressions remain required.
