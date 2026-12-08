@@ -109,3 +109,65 @@ for (const width of [1440, 768, 320]) test(`streaming respects the reader's scro
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("shrinking content while following does not pause auto-follow", async ({ page }) => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-scroll-shrink-"));
+  const message = (id: string, text: string): ViewMessage => ({ id, role: "assistant", timestamp: new Date().toISOString(), blocks: [{ kind: "text", text }] });
+  const paragraphs = (label: string, count: number) => Array.from({ length: count }, (_, index) => `${label} paragraph ${index + 1}. This is content to read while the response continues.`).join("\n\n");
+  let session: SessionView = { schemaVersion: 1, sessionId: "scroll-shrink", cwd, name: "Scroll shrink", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: false, contextUsage: null,
+    messages: [{ ...message("question", "Previous question"), role: "user" }, message("history", paragraphs("History", 40)), { ...message("request", "Continue with a detailed response"), role: "user" }], pluginEntries: [], streaming: message("stream", paragraphs("Live", 15)) };
+  const host: BridgeHost = {
+    snapshot: () => session, models: () => [{ provider: "example", id: "model", name: "Example" }], send() {}, abort() {}, async newSession() {}, async setModel() {}, async setThinkingLevel() {},
+    config: () => ({ projectTrusted: false, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+    async updateConfig() { return this.config(); },
+    async workspaces() { return { items: [{ id: "a", path: cwd, title: "Scroll workspace" }], activeId: "a", sessions: [] }; },
+    async addWorkspace() {}, async selectWorkspace() {}, async newSessionInWorkspace() {}, async removeWorkspace() {}, async selectSession() {},
+  };
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)), new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }));
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => { localStorage.setItem("pi-web-locale", "en"); });
+  await page.setViewportSize({ width: 768, height: 900 });
+  let releaseMarkdown!: () => void;
+  const markdownBlocked = new Promise<void>(resolve => { releaseMarkdown = resolve; });
+  await page.route("**/assets/MarkdownText-*.js", async (route) => {
+    await markdownBlocked;
+    await route.continue();
+  });
+  const scroll = page.locator("[data-conversation-scroll]");
+  const distance = () => scroll.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop);
+  try {
+    await page.goto(bridge.url);
+    await expect(scroll.getByText("Live paragraph 15.", { exact: false })).toBeAttached();
+    await expect.poll(distance).toBeLessThan(2);
+
+    // Release the lazy Markdown chunk so pending pre-wrap text shrinks into formatted paragraphs,
+    // then immediately stream more paragraphs.
+    releaseMarkdown();
+    await expect(scroll.locator("p", { hasText: "Live paragraph 15." })).toBeAttached();
+    session = { ...session, streaming: message("stream", paragraphs("Live", 20)) };
+    bridge.publish({ type: "stream", message: session.streaming! });
+    await expect(scroll.getByText("Live paragraph 20.", { exact: false })).toBeAttached();
+    await expect.poll(distance).toBeLessThan(2);
+    await expect(page.getByRole("button", { name: "Back to latest", exact: true })).toHaveCount(0);
+
+    // Explicitly simulate a scroll event arriving right after content shrinks and clamps scrollTop
+    // (before ResizeObserver runs); auto-follow must stay active for subsequent chunks.
+    await scroll.evaluate((element) => {
+      const historyParagraphs = [...element.querySelectorAll("p")].filter(node => node.textContent?.includes("History paragraph"));
+      for (const node of historyParagraphs.slice(0, 10)) (node as HTMLElement).style.display = "none";
+      void element.scrollHeight;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    session = { ...session, streaming: message("stream", paragraphs("Live", 25)) };
+    bridge.publish({ type: "stream", message: session.streaming! });
+    await expect(scroll.getByText("Live paragraph 25.", { exact: false })).toBeAttached();
+    await expect.poll(distance).toBeLessThan(2);
+    await expect(page.getByRole("button", { name: "Back to latest", exact: true })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    releaseMarkdown();
+    await bridge.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

@@ -360,6 +360,10 @@
      the column's edge instead of flush against it. */
   margin-right: 2px;
   overflow-y: auto;
+  /* Prevent Chromium scroll anchoring from shifting scrollTop upward when
+     content above the viewport shrinks (e.g. lazy Markdown resolving) while
+     following new output or restoring prepend position manually. */
+  overflow-anchor: none;
   /* Reserved unconditionally: the composer seat rides this box's content box in
      Chat and its padding box under a view's composer overlay, so an `auto`
      gutter moves the input card sideways by the bar's width whenever the two

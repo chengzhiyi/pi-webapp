@@ -260,7 +260,7 @@ export class HostedPluginIntegration {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const started = this.start().then(() => true);
     started.catch(() => {});
-    try { return await Promise.race([started, new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); timer.unref?.(); })]); }
+    try { return await Promise.race([started, new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); })]); }
     finally { clearTimeout(timer); }
   }
   start(): Promise<void> {
