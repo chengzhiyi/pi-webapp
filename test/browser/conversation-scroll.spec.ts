@@ -38,8 +38,15 @@ for (const width of [1440, 768, 320]) test(`streaming respects the reader's scro
     await page.mouse.move(box.x + box.width / 2, box.y + 80);
     await page.mouse.wheel(0, -550);
     await expect.poll(distance).toBeGreaterThan(300);
-    // Wait for the wheel's scroll event before publishing another chunk.
-    await expect.poll(position).toBeLessThan(await scroll.evaluate(element => element.scrollHeight - element.clientHeight - 300));
+    // Wait for Chromium's wheel scroll animation to settle before capturing the reading position.
+    let settled = await position();
+    await expect.poll(async () => {
+      await page.waitForTimeout(50);
+      const current = await position();
+      const stable = Math.abs(current - settled) < 1;
+      settled = current;
+      return stable;
+    }).toBe(true);
     return position();
   };
   try {
