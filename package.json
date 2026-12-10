@@ -59,6 +59,7 @@
     "assets/cover-webapp.png",
     "assets/readme",
     "bin",
+    "desktop/check-pty.cjs",
     "shared",
     "dist",
     "web/dist",

@@ -25,11 +25,12 @@ function checkPty({ pty, Terminal, platform = process.platform, env = process.en
     terminal.write(windows ? "echo PI_DESKTOP_%PI_DESKTOP_PROBE_SUFFIX%\rexit /b 0\r" : "printf 'PI_DESKTOP_%s\\n' PTY_OK\rexit 0\r");
   });
 }
-module.exports = { checkPty };
-if (require.main === module) {
+function runCheckPtyCli() {
   // Resolve inside the staged backend, never the host build's node_modules.
   const runtimeRequire = createRequire(join(process.cwd(), "package.json"));
   checkPty({ pty: runtimeRequire("node-pty"), Terminal: runtimeRequire("@xterm/headless").Terminal })
     .then(() => { console.log("PI_DESKTOP_PTY_OK (interactive terminal and exit verified)"); process.exit(0); })
     .catch(error => { console.error(error.message); process.exit(1); });
 }
+module.exports = { checkPty, runCheckPtyCli };
+if (require.main === module) runCheckPtyCli();

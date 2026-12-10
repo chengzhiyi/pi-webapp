@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { SelfUpdater } from "../../src/server/updates/self-update.ts";
 import { desktopPeerSpecs, verifyDesktopPackage } from "../../src/server/updates/desktop-package.ts";
 import { dependencyRoot, desktopUpdatePath, readDesktopRelease } from "../../shared/release/managed-release.mjs";
@@ -110,8 +112,17 @@ test("desktop updates preserve the tested SDK pair and verify the reused native 
     await cp(join(source, "node_modules", "@xterm", "headless"), join(root, "node_modules", "@xterm", "headless"), { recursive: true });
     await mkdir(join(installed, "shared", "native"), { recursive: true });
     await cp(join(source, "shared", "native", "check-pty.cjs"), join(installed, "shared", "native", "check-pty.cjs"));
+    await mkdir(join(installed, "desktop"), { recursive: true });
+    await cp(join(source, "desktop", "check-pty.cjs"), join(installed, "desktop", "check-pty.cjs"));
     await verifyDesktopPackage(source, installed);
     assert.ok(await readFile(join(pty, "lib", "index.js")));
+    // Pre-0.1.62 desktop updaters execute desktop/check-pty.cjs directly inside the downloaded package.
+    const pkg = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+    assert.ok(pkg.files.includes("desktop/check-pty.cjs"), "desktop/check-pty.cjs must stay in npm files for <=0.1.61 upgraders");
+    const legacyProbe = await promisify(execFile)(process.execPath, [join(installed, "desktop", "check-pty.cjs")], {
+      cwd: installed, timeout: 20000, maxBuffer: 1024 * 1024, windowsHide: true,
+    });
+    assert.match(legacyProbe.stdout, /PI_DESKTOP_PTY_OK/);
     // A candidate may evolve its verified SDK independently of the current host.
     // This fixture executes the native PTY check and CLI probe with real Node;
     // full actual SDK1.4 tool-policy coverage lives in verify-sdk-compatibility.
