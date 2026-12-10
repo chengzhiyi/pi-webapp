@@ -9,7 +9,7 @@ const nodes = computed(() => zh.value
   ? [
       { id: 'browser', title: '浏览器 / 桌面窗口', sub: '同一个工作台', icon: 'M3 5h18v14H3zM3 9h18' },
       { id: 'service', title: '本地服务', sub: '127.0.0.1 · 随机端口 · 访问令牌', icon: 'M4 6h16v5H4zM4 13h16v5H4zM8 8.5h.01M8 15.5h.01' },
-      { id: 'pi', title: 'Pi 代理', sub: '工具 · 会话 · 技能', icon: 'M12 3l2.2 5.3L20 9l-4.2 3.9L17 19l-5-2.9L7 19l1.2-6.1L4 9l5.8-.7z' },
+      { id: 'pi', title: 'Pi 智能体', sub: '工具 · 会话 · 技能', icon: 'M12 3l2.2 5.3L20 9l-4.2 3.9L17 19l-5-2.9L7 19l1.2-6.1L4 9l5.8-.7z' },
       { id: 'model', title: '模型提供方', sub: '你自己选的服务', icon: 'M12 4a8 8 0 100 16 8 8 0 000-16zM4 12h16M12 4c2.5 2.3 3.8 5 3.8 8s-1.3 5.7-3.8 8c-2.5-2.3-3.8-5-3.8-8S9.5 6.3 12 4z' },
     ]
   : [
@@ -25,7 +25,7 @@ const links = computed(() => zh.value ? ['本机+令牌', 'RPC', 'HTTPS'] : ['lo
   <section class="home-flow home-reveal" :aria-label="zh ? '架构示意' : 'Architecture'">
     <div class="home-section-head">
       <p class="home-eyebrow">{{ zh ? '工作原理' : 'how it fits together' }}</p>
-      <h2>{{ zh ? '代理在你的机器上，只有模型请求会出门' : 'The agent runs on your machine. Only model requests leave it.' }}</h2>
+      <h2>{{ zh ? '智能体在你的机器上，只有模型请求会出门' : 'The agent runs on your machine. Only model requests leave it.' }}</h2>
     </div>
 
     <div class="flow">

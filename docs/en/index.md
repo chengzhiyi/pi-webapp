@@ -9,54 +9,43 @@ release:
 
 hero:
   name: pi-webapp
-  text: A workbench for the Pi coding agent
-  tagline: Chat, file editing, terminals, Git, branch trees, and plugins your agent can operate.
-  actions:
-    - theme: brand
-      text: Quick start
-      link: /getting-started
-    - theme: alt
-      text: What is pi-webapp?
-      link: /introduction
-    - theme: alt
-      text: GitHub
-      link: https://github.com/chengzhiyi/pi-webapp
+  text: The local workbench for Pi
 
 features:
   - icon:
-      src: /icons/terminal.svg
-    title: Start in one command
-    details: <code>npx pi-webapp</code> in any project folder.
-    link: /getting-started
-    linkText: Quick start
-  - icon:
-      src: /icons/layers.svg
-    title: Work across projects
-    details: Chats keep running in the background.
-    link: /sessions
-    linkText: Sessions and workspaces
-  - icon:
       src: /icons/panels.svg
-    title: Files, terminal and Git beside the chat
-    details: File editing, a real shell and diff review.
+    title: Unified borderless workbench
+    details: Code editor, real PTY terminals, line-by-line Git diff staging, and floating chat live in one seamless 44px chrome workspace.
     link: /workspace-tools
     linkText: Workspace tools
   - icon:
       src: /icons/shapes.svg
-    title: Diagrams, UI design & video
-    details: Excalidraw, OpenPencil and Video (OpenFilm), all optional.
+    title: Agent-operated studios
+    details: Optional isolated plugins let Pi build and refine live Excalidraw diagrams, OpenPencil UI designs, and OpenFilm videos directly.
     link: /extensions#official-plugins
     linkText: Official plugins
   - icon:
-      src: /icons/shield.svg
-    title: Your models, your data
-    details: Your provider. Everything stays on your machine.
-    link: /security
-    linkText: Security and privacy
+      src: /icons/layers.svg
+    title: Branching /tree & multi-project daemon
+    details: Navigate full conversation trees, rewind prompts, and keep multiple project sessions running in the background across tabs.
+    link: /sessions
+    linkText: Sessions and workspaces
+  - icon:
+      src: /icons/terminal.svg
+    title: Browser daemon or native desktop app
+    details: Launch instantly with <code>npx pi-webapp</code> or run the standalone desktop app with Node.js and Pi bundled out of the box.
+    link: /desktop
+    linkText: Desktop app
   - icon:
       src: /icons/help.svg
-    title: Something not working?
-    details: Symptom, cause, fix.
-    link: /troubleshooting
-    linkText: Troubleshooting
+    title: Full turn-by-turn trajectory
+    details: Inspect every tool call, payload, duration, and token count in a dedicated Trajectory view so agent work stays transparent.
+    link: /conversation
+    linkText: Conversations & trajectory
+  - icon:
+      src: /icons/shield.svg
+    title: Local-first, zero lock-in
+    details: Listens on <code>127.0.0.1</code> with per-request token auth, uses your own model providers, and collects no telemetry by default.
+    link: /security
+    linkText: Security and privacy
 ---
