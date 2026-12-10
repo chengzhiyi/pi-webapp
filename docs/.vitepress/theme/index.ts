@@ -4,6 +4,7 @@ import HomeBackdrop from './HomeBackdrop.vue';
 import HomeCta from './HomeCta.vue';
 import HomeEffects from './HomeEffects.vue';
 import HomeFlow from './HomeFlow.vue';
+import HomeHero from './HomeHero.vue';
 import HomeInstall from './HomeInstall.vue';
 import HomeRelease from './HomeRelease.vue';
 import HomeShowcase from './HomeShowcase.vue';
@@ -18,7 +19,8 @@ export default {
   Layout: () => h(DefaultTheme.Layout, null, {
     'home-hero-before': () => [h(HomeBackdrop), h(HomeEffects)],
     'home-hero-info-before': () => h(HomeRelease),
-    'home-hero-info-after': () => h(HomeInstall),
+    'home-hero-info': () => h(HomeHero),
+    'home-hero-actions-after': () => h(HomeInstall),
     'home-hero-after': () => [h(HomeStage), h(HomeShowcase)],
     'home-features-before': () => h(HomeFlow),
     'home-features-after': () => [h(HomeWays), h(HomeCta)],
