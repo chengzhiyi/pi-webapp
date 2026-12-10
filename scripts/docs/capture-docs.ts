@@ -19,7 +19,7 @@ import type { WebPreviewDesktop } from "../../src/plugins/builtin/web-preview/cl
 
 type Locale = "en" | "zh";
 
-const docsImagesRoot = fileURLToPath(new URL("../../docs/public/images/", import.meta.url));
+const docsImagesRoot = fileURLToPath(new URL("../../website/public/images/", import.meta.url));
 const shippingBefore = `export type ShippingTier = "standard" | "express";
 
 export interface ShippingInput {

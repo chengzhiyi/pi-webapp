@@ -6,8 +6,8 @@ const repo = 'https://github.com/chengzhiyi/pi-webapp';
 const base = process.env.DOCS_BASE ?? '/';
 const siteUrl = 'https://pi.emath.top';
 
-// The English guide lives in docs/en/ and is published at the site root; the
-// Chinese translation lives in docs/zh/ and is published under /zh/.
+// The English guide lives in website/en/ and is published at the site root; the
+// Chinese translation lives in website/zh/ and is published under /zh/.
 type Labels = Record<string, string>;
 const sidebar = (prefix: string, t: Labels) => [
   {
@@ -93,11 +93,11 @@ export default defineConfig({
   sitemap: { hostname: siteUrl },
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
 
-  // Publish docs/en/ at the site root. docs/zh/ is already at /zh/. Everything
-  // else under docs/ is engineering material (design notes, release and CI
-  // records) that stays on GitHub; the Developers page links to it.
+  // Publish website/en/ at the site root. website/zh/ is already at /zh/.
+  // Internal engineering material lives under docs/ and stays on GitHub; the
+  // Developers page links to it.
   rewrites: { 'en/:rest*': ':rest*' },
-  srcExclude: ['*.md', 'agent-knowledge/**', 'ci/**', 'decisions/**', 'evidence/**', 'hosted/**', 'prototypes/**', 'test-results/**', 'tests/**', 'node_modules/**'],
+  srcExclude: ['MAINTAINING.md', 'tests/**', 'test-results/**', 'node_modules/**'],
 
   markdown: { image: { lazyLoading: true } },
 
@@ -115,7 +115,7 @@ export default defineConfig({
           { text: 'Developers', link: '/developers' },
         ],
         sidebar: sidebar('', en),
-        editLink: { pattern: ({ filePath }) => `https://github.com/chengzhiyi/pi-webapp/edit/main/docs/${filePath}`, text: 'Edit this page on GitHub' },
+        editLink: { pattern: ({ filePath }) => `https://github.com/chengzhiyi/pi-webapp/edit/main/website/${filePath}`, text: 'Edit this page on GitHub' },
         footer: {
           message: 'These pages describe the source in this repository. Check <strong>Pi Settings → General</strong> for the version you are running.',
           copyright: 'MIT licensed · pi-webapp',
@@ -136,7 +136,7 @@ export default defineConfig({
           { text: '开发者', link: '/zh/developers' },
         ],
         sidebar: sidebar('/zh', zh),
-        editLink: { pattern: ({ filePath }) => `https://github.com/chengzhiyi/pi-webapp/edit/main/docs/${filePath}`, text: '在 GitHub 上编辑此页' },
+        editLink: { pattern: ({ filePath }) => `https://github.com/chengzhiyi/pi-webapp/edit/main/website/${filePath}`, text: '在 GitHub 上编辑此页' },
         outline: { level: [2, 3], label: '本页内容' },
         docFooter: { prev: '上一页', next: '下一页' },
         lastUpdated: { text: '最后更新于' },

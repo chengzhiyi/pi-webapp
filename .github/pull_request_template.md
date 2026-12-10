@@ -12,6 +12,6 @@
 
 - [ ] `npm run lint`, `npm run check` and `npm test` pass locally
 - [ ] Tests added or updated for the behavior change
-- [ ] Docs updated (`docs/en/` and `docs/zh/`) if user-visible behavior changed
-- [ ] Changelog entry under **Unreleased** in `docs/en/changelog.md` and `docs/zh/changelog.md` if users will notice the change
+- [ ] Docs updated (`website/en/` and `website/zh/`) if user-visible behavior changed
+- [ ] Changelog entry under **Unreleased** in `website/en/changelog.md` and `website/zh/changelog.md` if users will notice the change
 - [ ] No unrelated changes

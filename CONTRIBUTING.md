@@ -19,7 +19,7 @@ npm ci
 npm run start   # build and launch the local service
 ```
 
-After changing extension or server code, run `npm run stop` and `npm run start`; reloading the browser doesn't replace the backend. Desktop, plugin and docs workflows are in the [developer guide](docs/en/developers.md); architecture is in [docs/architecture.md](docs/architecture.md).
+After changing extension or server code, run `npm run stop` and `npm run start`; reloading the browser doesn't replace the backend. Desktop, plugin and docs workflows are in the [developer guide](website/en/developers.md); architecture is in [docs/architecture.md](docs/architecture.md).
 
 ## Branches
 
@@ -48,8 +48,8 @@ If you changed the UI, also run the relevant browser tests with `npm run test:br
 - **Keep the layering.** UI code lives in `web/src` and `src/**/client`, the Node host in `src/host/server`, and shared types in `src/contracts`. See [docs/architecture.md](docs/architecture.md); `test/architecture.test.ts` checks some of the boundaries.
 - **Add or update tests** for every behavior change. A bug fix should come with a test that fails without it.
 - **Don't add dependencies casually.** Explain any new runtime dependency in the pull request; pin exact versions where nearby entries are pinned.
-- **Update the docs** (`docs/en/` and its `docs/zh/` counterpart) when user-visible behavior changes.
-- **Add a changelog entry** under **Unreleased** in `docs/en/changelog.md` and `docs/zh/changelog.md` for anything users will notice: one line in their words, what changed and where to find it. See "Changelog and releases" in [docs/MAINTAINING.md](docs/MAINTAINING.md).
+- **Update the docs** (`website/en/` and its `website/zh/` counterpart) when user-visible behavior changes.
+- **Add a changelog entry** under **Unreleased** in `website/en/changelog.md` and `website/zh/changelog.md` for anything users will notice: one line in their words, what changed and where to find it. See "Changelog and releases" in [website/MAINTAINING.md](website/MAINTAINING.md).
 
 ## Commits and pull request titles
 

@@ -4,7 +4,7 @@
 
 Conversations, project files, terminals, and Git—side by side. Use the same workbench in your browser or on desktop, while keeping Pi's tools, skills, extensions, and terminal workflow.
 
-[简体中文](README.zh-CN.md) · [Get started](#get-started) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](docs/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
+[简体中文](README.zh-CN.md) · [Get started](#get-started) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](website/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
 
 **Desktop test build 18:** [macOS Apple Silicon DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.58-b18/pi-0.1.58-desktop.18-mac-arm64.dmg) · [Intel, Windows & Linux downloads](#desktop-downloads) · [SHA-256 checksums](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.58-b18/SHA256SUMS). These are unsigned/unnotarized test packages. See [safe installation](docs/desktop-testing.md).
 
@@ -63,7 +63,7 @@ npx pi-webapp
 - **Preview it live:** **Preview** runs the design on the canvas, with buttons, switches, sliders, tabs and text fields working as real controls.
 - **Keep it in your repo:** save designs as `.fig` files under `designs/` in the workspace and commit them with the rest of your code.
 
-**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi does that job. Not in a stable release yet. [Install, design & save](docs/en/design.md).
+**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi does that job. Not in a stable release yet. [Install, design & save](website/en/design.md).
 
 ## Video: make and refine films with OpenFilm
 
@@ -77,7 +77,7 @@ npx pi-webapp
 - **Inspect and render:** Pi can capture frame previews (`video_look`) and run multi-worker renders up to 4K (`video_render`).
 - **Workspace native:** films live right in your project directory so you can version and iterate alongside your code.
 
-**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](docs/en/video.md).
+**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](website/en/video.md).
 
 ## Core features
 
@@ -121,7 +121,7 @@ npx pi-webapp stop     # Stop the service after active work finishes
 
 Prefer a global command? Run `npm install -g pi-webapp`, then `pi-webapp`.
 
-**Updates:** npm-launcher installations support **Settings → General → App updates → Update and restart**, with rollback if the new service fails to start. Finish active work first. Source checkouts and terminal `/web` sessions show version information but cannot restart from the page. See the [update guide](docs/en/updates.md).
+**Updates:** npm-launcher installations support **Settings → General → App updates → Update and restart**, with rollback if the new service fails to start. Finish active work first. Source checkouts and terminal `/web` sessions show version information but cannot restart from the page. See the [update guide](website/en/updates.md).
 
 ### Already using Pi in a terminal?
 
@@ -193,12 +193,12 @@ Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin
 
 ## Guides & development
 
-- **New users:** [Quick start](docs/en/getting-started.md) · [Conversations](docs/en/conversation.md) · [Sessions and workspaces](docs/en/sessions.md) · [Files, terminal and Git](docs/en/workspace-tools.md) · [Diagrams](docs/en/diagrams.md) · [UI design](docs/en/design.md) · [Video](docs/en/video.md)
-- **Configuration:** [Overview](docs/en/configuration.md) · [Models and providers](docs/en/models.md) · [Packages, skills and plugins](docs/en/extensions.md) · [Updates](docs/en/updates.md) · [Security and privacy](docs/en/security.md)
-- **Help and reference:** [Troubleshooting](docs/en/troubleshooting.md) · [FAQ](docs/en/faq.md) · [Command line](docs/en/reference/cli.md) · [Environment variables](docs/en/reference/environment.md)
-- **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](docs/en/developers.md)
+- **New users:** [Quick start](website/en/getting-started.md) · [Conversations](website/en/conversation.md) · [Sessions and workspaces](website/en/sessions.md) · [Files, terminal and Git](website/en/workspace-tools.md) · [Diagrams](website/en/diagrams.md) · [UI design](website/en/design.md) · [Video](website/en/video.md)
+- **Configuration:** [Overview](website/en/configuration.md) · [Models and providers](website/en/models.md) · [Packages, skills and plugins](website/en/extensions.md) · [Updates](website/en/updates.md) · [Security and privacy](website/en/security.md)
+- **Help and reference:** [Troubleshooting](website/en/troubleshooting.md) · [FAQ](website/en/faq.md) · [Command line](website/en/reference/cli.md) · [Environment variables](website/en/reference/environment.md)
+- **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](website/en/developers.md)
 
-The guides are also built as a searchable site with `npm run docs:build` (preview it with `npm run docs:dev`, after `npm --prefix docs ci`). They are written as VitePress pages under `docs/en/` (Chinese in `docs/zh/`) and published at <https://pi.emath.top>.
+The guides are also built as a searchable site with `npm run docs:build` (preview it with `npm run docs:dev`, after `npm --prefix website ci`). They are written as VitePress pages under `website/en/` (Chinese in `website/zh/`) and published at <https://pi.emath.top>.
 
 The guides follow the source tree; installed versions may differ. For desktop availability, use the verified release links above and their release notes.
 

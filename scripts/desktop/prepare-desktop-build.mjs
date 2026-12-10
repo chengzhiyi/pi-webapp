@@ -34,4 +34,4 @@ for (const { path, text } of changelogs) if (text) await writeFile(join(root, pa
 console.log(`npm latest ${tags.latest}, alpha ${tags.alpha ?? "none"} → desktop-v${version}-b${build}`);
 const missing = changelogs.filter(value => !value.text).map(value => value.path);
 if (missing.length) console.warn(`No "Unreleased" section in ${missing.join(" and ")}: add a {#build-${build}} section by hand, or the release workflow will stop.`);
-console.log("Review the changelog sections and the home page's release badge (docs/en/index.md, docs/zh/index.md), update the README and docs/desktop.md release links, then commit package.json, package-lock.json, desktop/release.json and the docs.");
+console.log("Review the changelog sections and the home page's release badge (website/en/index.md, website/zh/index.md), update the README and docs/desktop.md release links, then commit package.json, package-lock.json, desktop/release.json and the docs.");

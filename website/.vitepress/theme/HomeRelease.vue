@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { useData, withBase } from 'vitepress';
 
 // The latest-release badge above the hero title. Its text and link come from
-// the `release` front matter of docs/en/index.md and docs/zh/index.md, which
+// the `release` front matter of website/en/index.md and website/zh/index.md, which
 // the release checklist updates together with the changelog.
 const { frontmatter } = useData();
 const release = computed(() => frontmatter.value.release as { label: string; text: string; link: string } | undefined);
