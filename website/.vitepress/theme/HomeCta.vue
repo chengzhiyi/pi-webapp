@@ -11,7 +11,7 @@ const href = (path: string) => withBase(`${zh.value ? '/zh' : ''}${path}`);
   <section class="home-cta home-reveal">
     <div class="home-cta-panel">
       <p class="home-eyebrow">{{ zh ? '一条命令' : 'one command' }}</p>
-      <h2>{{ zh ? '给你的代理一个工作台' : 'Give your agent a workbench' }}</h2>
+      <h2>{{ zh ? '给你的智能体一个工作台' : 'Give your agent a workbench' }}</h2>
       <div class="home-cta-cmd"><span aria-hidden="true">$</span>npx pi-webapp</div>
       <div class="home-cta-actions">
         <a class="primary" :href="href('/getting-started')">{{ zh ? '快速开始' : 'Quick start' }}</a>

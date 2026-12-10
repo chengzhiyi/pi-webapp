@@ -58,7 +58,7 @@ const facts = computed(() => zh.value
       </div>
     </div>
     <p class="home-trust-note">
-      {{ zh ? '代理和终端以你自己的用户权限运行，不是沙箱。' : 'The agent and terminal run with your own permissions; this is not a sandbox.' }}
+      {{ zh ? '智能体和终端以你自己的用户权限运行，不是沙箱。' : 'The agent and terminal run with your own permissions; this is not a sandbox.' }}
       <a :href="href('/security')">{{ zh ? '阅读安全与隐私 →' : 'Read Security and privacy →' }}</a>
     </p>
   </section>

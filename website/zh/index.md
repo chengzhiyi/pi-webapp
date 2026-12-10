@@ -9,54 +9,43 @@ release:
 
 hero:
   name: pi-webapp
-  text: Pi 编程代理的工作台
-  tagline: 对话、文件编辑、终端、Git、分支树，还有代理能直接操作的插件。
-  actions:
-    - theme: brand
-      text: 快速开始
-      link: /zh/getting-started
-    - theme: alt
-      text: pi-webapp 是什么？
-      link: /zh/introduction
-    - theme: alt
-      text: GitHub
-      link: https://github.com/chengzhiyi/pi-webapp
+  text: Pi 本地智能体工作台
 
 features:
   - icon:
-      src: /icons/terminal.svg
-    title: 一条命令启动
-    details: 在任意项目目录里运行 <code>npx pi-webapp</code>。
-    link: /zh/getting-started
-    linkText: 快速开始
-  - icon:
-      src: /icons/layers.svg
-    title: 同时处理多个项目
-    details: 会话在后台各自运行。
-    link: /zh/sessions
-    linkText: 会话与工作区
-  - icon:
       src: /icons/panels.svg
-    title: 文件、终端和 Git 就在对话旁边
-    details: 文件浏览与编辑、真实 Shell、差异审阅。
+    title: 44px 无边框一体工作台
+    details: 代码编辑器、真实 PTY 终端、Git 逐行差异暂存与悬浮对话融于同一画布，全屏专注与即时协作无缝切换。
     link: /zh/workspace-tools
     linkText: 工作区工具
   - icon:
       src: /icons/shapes.svg
-    title: 图表、UI 设计与视频
-    details: Excalidraw、OpenPencil 与 Video（OpenFilm），均为可选。
+    title: 智能体直接驱动的创作工作室
+    details: 通过可选隔离插件，让 Pi 直接绘制 Excalidraw 架构图、设计 OpenPencil 界面并制作 OpenFilm 视频。
     link: /zh/extensions#official-plugins
     linkText: 官方插件
   - icon:
-      src: /icons/shield.svg
-    title: 你的模型，你的数据
-    details: 自带模型，数据留在本机。
-    link: /zh/security
-    linkText: 安全与隐私
+      src: /icons/layers.svg
+    title: /tree 分支导航与多项目后台常驻
+    details: 可视化浏览对话分支树、随时回溯编辑提示词，多项目会话在后台独立运行，关闭标签页不中断。
+    link: /zh/sessions
+    linkText: 会话与工作区
+  - icon:
+      src: /icons/terminal.svg
+    title: Web 启动器与原生桌面双形态
+    details: 一条 <code>npx pi-webapp</code> 即刻启动，或使用内置 Node.js 与 Pi 的独立桌面应用，开箱即用。
+    link: /zh/desktop
+    linkText: 桌面版
   - icon:
       src: /icons/help.svg
-    title: 遇到问题？
-    details: 现象、原因、解决办法。
-    link: /zh/troubleshooting
-    linkText: 排错
+    title: 全链路轮次轨迹透视
+    details: 在独立的「轨迹」视图中按轮次追踪每次工具调用、耗时与 Token 消耗，智能体执行过程一目了然。
+    link: /zh/conversation
+    linkText: 对话与轨迹
+  - icon:
+      src: /icons/shield.svg
+    title: 本地优先，零云端锁定
+    details: 仅监听 <code>127.0.0.1</code> 并按请求校验访问令牌，自带任意模型提供方，默认零遥测上报。
+    link: /zh/security
+    linkText: 安全与隐私
 ---
