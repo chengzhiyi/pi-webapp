@@ -27,7 +27,7 @@ type Locale = "en" | "zh";
 
 const pluginCache = "/tmp/pi-capture-plugins";
 const toolchainCache = "/tmp/pi-capture-toolchains";
-const docsImagesRoot = fileURLToPath(new URL("../../docs/public/images/", import.meta.url));
+const docsImagesRoot = fileURLToPath(new URL("../../website/public/images/", import.meta.url));
 const readmeRoot = fileURLToPath(new URL("../../assets/readme/", import.meta.url));
 const webDist = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 const workerSrc = fileURLToPath(new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url));

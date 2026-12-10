@@ -14,8 +14,8 @@ const changelog = "# Changelog\n\n## Unreleased {#unreleased}\n\n- Not shipped y
 const checks = ["native-name-menu-title-pi", "custom-app-icon-loads", "native-desktop-update-menu", "native-desktop-update-download", "native-pty", "shared-browser-backend", "confirmed-stop-reaps-pi", "installer-payload-launch"];
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "pi-release-test-")); t.after(() => rm(root, { recursive: true, force: true }));
-  for (const path of ["desktop", ".desktop/runtime", "artifacts/desktop", "desktop-release", "docs/en"]) await mkdir(join(root, path), { recursive: true });
-  await writeFile(join(root, "docs/en/changelog.md"), changelog);
+  for (const path of ["desktop", ".desktop/runtime", "artifacts/desktop", "desktop-release", "website/en"]) await mkdir(join(root, path), { recursive: true });
+  await writeFile(join(root, "website/en/changelog.md"), changelog);
   const put = (path, value) => writeFile(join(root, path), JSON.stringify(value));
   const pkg = { version: "0.1.21", devDependencies: { "@earendil-works/pi-coding-agent": "1.3.0" } };
   const release = { productName: "pi", buildNumber: 6 };
@@ -144,13 +144,13 @@ test("public release notes lead with the build's changelog section and the bundl
   assert.ok(notes.indexOf("## What's new") < notes.indexOf("| Platform"));
   assert.doesNotMatch(notes, /Not shipped yet|The first build|\{#/);
   // Editing the changelog after assembly makes the bundle's notes stale.
-  await writeFile(join(f.root, "docs/en/changelog.md"), changelog.replace("Terminals.", "Shells."));
+  await writeFile(join(f.root, "website/en/changelog.md"), changelog.replace("Terminals.", "Shells."));
   await assert.rejects(verifyBundle({ root: f.root, directory: f.options.output, sourceCommit, repository }));
 });
 
 test("a desktop build without a changelog section cannot be assembled", async t => {
   const f = await fixture(t);
-  await writeFile(join(f.root, "docs/en/changelog.md"), changelog.replace("{#build-6}", "{#build-7}"));
+  await writeFile(join(f.root, "website/en/changelog.md"), changelog.replace("{#build-6}", "{#build-7}"));
   await assert.rejects(f.bundle(), /\{#build-6\}/);
 });
 

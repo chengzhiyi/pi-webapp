@@ -49,10 +49,10 @@ pi-webapp 以本地模块化宿主方式运行，自上而下分为五层：启�
 
 ## 参与这套文档
 
-本站用 [VitePress](https://vitepress.dev/) 构建。英文页面是 `docs/en/` 里的 Markdown 文件，发布在站点根路径；中文页面在 `docs/zh/`，发布在 `/zh/` 下。`docs/` 里的其他内容是工程资料，故意不放进构建。
+本站位于 `website/` 目录，用 [VitePress](https://vitepress.dev/) 构建。英文页面是 `website/en/` 里的 Markdown 文件，发布在站点根路径；中文页面在 `website/zh/`，发布在 `/zh/` 下。工程资料独立放在 `docs/` 目录中。
 
 ```bash
-npm --prefix docs ci      # 只需一次
+npm --prefix website ci   # 只需一次
 npm run docs:dev          # 实时预览
 npm run docs:build        # 生产构建；页面链接失效时会失败
 npm run docs:check        # 校验输出里的每个链接、资源和 #锚点，以及中英文页面是否一一对应
@@ -70,4 +70,4 @@ npm run docs:preview      # 在本地提供构建好的站点
 - 页面之间互相链接，不要留下死胡同。
 - 英文是源文本。每改一个英文页面，对应的中文页面要同步更新；中文页面里引用的界面标签，要用中文界面里的实际文字。
 
-`docs/` 下的改动会在每个拉取请求上构建；站点从 `main` 部署。
+`website/` 下的改动会在每个拉取请求上构建；站点从 `main` 部署。

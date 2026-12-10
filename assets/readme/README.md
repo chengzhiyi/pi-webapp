@@ -62,7 +62,7 @@ Regenerate both localized SVGs from their shared layout and copy:
 node scripts/generate-readme-architecture.mjs
 ```
 
-READMEs and VitePress developer docs embed PNGs for consistent cross-platform rendering (with `docs/public/images/architecture-en.png` and `docs/public/images/zh/architecture-zh.png` mirrored from here); keep the workbench, Git, and terminal screenshots visible as well. Verify all seven embedded images load in each README.
+READMEs and VitePress developer docs embed PNGs for consistent cross-platform rendering (with `website/public/images/architecture-en.png` and `website/public/images/zh/architecture-zh.png` mirrored from here); keep the workbench, Git, and terminal screenshots visible as well. Verify all seven embedded images load in each README.
 
 Edit the generator rather than the generated SVGs. Keep both languages, dimensions, and palette in sync; check responsibilities against the current source and `docs/architecture.md`. The diagrams include accessible titles/descriptions and use only local text and vector shapes. Validate XML and browser rendering, including text bounds, after regeneration. Same-layer placement does not imply sequential calls; process boundaries do not imply security sandboxes.
 

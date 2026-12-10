@@ -65,7 +65,7 @@ test('dark mode toggles and persists across reload', async ({ page }) => {
 test('edit link points at the source file and code blocks are copyable', async ({ page }) => {
   await page.goto('./getting-started');
   const edit = page.locator('.edit-link a');
-  await expect(edit).toHaveAttribute('href', 'https://github.com/chengzhiyi/pi-webapp/edit/main/docs/en/getting-started.md');
+  await expect(edit).toHaveAttribute('href', 'https://github.com/chengzhiyi/pi-webapp/edit/main/website/en/getting-started.md');
   await expect(page.locator('.vp-doc div[class*="language-"] button.copy').first()).toBeAttached();
 });
 
@@ -115,7 +115,7 @@ test('language switch keeps the page: English to Chinese and back, with Chinese 
 test('the Chinese edit link points at the Chinese source file', async ({ page }) => {
   await page.goto('./zh/troubleshooting');
   await expect(page.locator('h1')).toHaveText('排错');
-  await expect(page.locator('.edit-link a')).toHaveAttribute('href', 'https://github.com/chengzhiyi/pi-webapp/edit/main/docs/zh/troubleshooting.md');
+  await expect(page.locator('.edit-link a')).toHaveAttribute('href', 'https://github.com/chengzhiyi/pi-webapp/edit/main/website/zh/troubleshooting.md');
 });
 
 test('home page: install command, screenshot tabs and the Chinese home', async ({ page }) => {

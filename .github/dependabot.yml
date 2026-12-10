@@ -29,7 +29,7 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: npm
-    directory: /docs
+    directory: /website
     target-branch: alpha
     schedule:
       interval: monthly

@@ -4,7 +4,7 @@
 
 把 AI 对话、项目文件、终端与 Git 放在一起。浏览器与桌面端共用一套工作台，同时保留 Pi 的工具、技能、扩展与终端工作流。
 
-[English](README.md) · [快速开始](#快速开始) · [下载桌面端](#桌面端下载) · [项目架构](#技术架构亮点) · [使用指南](docs/zh/getting-started.md) · [npm](https://www.npmjs.com/package/pi-webapp)
+[English](README.md) · [快速开始](#快速开始) · [下载桌面端](#桌面端下载) · [项目架构](#技术架构亮点) · [使用指南](website/zh/getting-started.md) · [npm](https://www.npmjs.com/package/pi-webapp)
 
 **桌面测试版 build 18：** [macOS Apple 芯片 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.58-b18/pi-0.1.58-desktop.18-mac-arm64.dmg) · [Intel、Windows 与 Linux 下载](#桌面端下载) · [SHA-256 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.58-b18/SHA256SUMS)。测试包未签名或未公证，详见[安全安装说明](docs/desktop-testing.md)。
 
@@ -63,7 +63,7 @@ npx pi-webapp
 - **实时预览：** **预览** 会在画布上运行设计稿，按钮、开关、滑块、标签页和输入框都能真正操作。
 - **纳入代码仓库：** 设计稿以 `.fig` 文件保存在工作区的 `designs/` 下，和代码一起提交。
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-pencil`（**OpenPencil**）。插件不随宿主内置，也不会自动安装，在本地运行，无需账号；不包含 OpenPencil 自带的 AI 对话，这件事由 Pi 来做。尚未进入稳定版。[安装、设计与保存](docs/zh/design.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-pencil`（**OpenPencil**）。插件不随宿主内置，也不会自动安装，在本地运行，无需账号；不包含 OpenPencil 自带的 AI 对话，这件事由 Pi 来做。尚未进入稳定版。[安装、设计与保存](website/zh/design.md)。
 
 ## Video：基于 OpenFilm 与 Pi 一起创作并精修视频
 
@@ -77,7 +77,7 @@ npx pi-webapp
 - **抽帧检查与导出：** 支持抽帧预览（`video_look`）以及最高 4K 的多进程渲染（`video_render`）。
 - **扎根工作区：** 视频工程保存在当前项目目录下，与代码一起管理和迭代。
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-video`（**Video**）。需要本机已安装 `ffmpeg`/`ffprobe`；首次使用时会自动下载 OpenFilm 及无头浏览器（约 130 MB）。[安装与创作流程](docs/zh/video.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-video`（**Video**）。需要本机已安装 `ffmpeg`/`ffprobe`；首次使用时会自动下载 OpenFilm 及无头浏览器（约 130 MB）。[安装与创作流程](website/zh/video.md)。
 
 ## 核心功能
 
@@ -121,7 +121,7 @@ npx pi-webapp stop     # 完成当前任务后停止服务
 
 习惯全局命令？先运行 `npm install -g pi-webapp`，再运行 `pi-webapp`。
 
-**升级：** 通过 npm 后台启动器运行时，可在「设置 → 通用设置 → 应用更新」中「升级并重启」；新版启动失败会回退。请先结束活跃任务。源码运行和 Pi 终端 `/web` 页面仅显示版本信息，不能从网页重启。详见[更新指南](docs/zh/updates.md)。
+**升级：** 通过 npm 后台启动器运行时，可在「设置 → 通用设置 → 应用更新」中「升级并重启」；新版启动失败会回退。请先结束活跃任务。源码运行和 Pi 终端 `/web` 页面仅显示版本信息，不能从网页重启。详见[更新指南](website/zh/updates.md)。
 
 ### 已经在终端使用 Pi？
 
@@ -193,12 +193,12 @@ pi
 
 ## 使用指南与开发
 
-- **新用户：** [快速开始](docs/zh/getting-started.md) · [对话](docs/zh/conversation.md) · [会话与工作区](docs/zh/sessions.md) · [文件、终端与 Git](docs/zh/workspace-tools.md) · [图表](docs/zh/diagrams.md) · [UI 设计](docs/zh/design.md) · [视频](docs/zh/video.md)
-- **配置：** [配置概览](docs/zh/configuration.md) · [模型与提供方](docs/zh/models.md) · [包、技能与插件](docs/zh/extensions.md) · [更新](docs/zh/updates.md) · [安全与隐私](docs/zh/security.md)
-- **帮助与参考：** [排错](docs/zh/troubleshooting.md) · [常见问题](docs/zh/faq.md) · [命令行](docs/zh/reference/cli.md) · [环境变量](docs/zh/reference/environment.md)
-- **参与开发：** [架构说明](docs/architecture.md) · [Web 插件](docs/web-plugins.md) · [桌面构建](docs/desktop.md) · [开发者](docs/zh/developers.md)
+- **新用户：** [快速开始](website/zh/getting-started.md) · [对话](website/zh/conversation.md) · [会话与工作区](website/zh/sessions.md) · [文件、终端与 Git](website/zh/workspace-tools.md) · [图表](website/zh/diagrams.md) · [UI 设计](website/zh/design.md) · [视频](website/zh/video.md)
+- **配置：** [配置概览](website/zh/configuration.md) · [模型与提供方](website/zh/models.md) · [包、技能与插件](website/zh/extensions.md) · [更新](website/zh/updates.md) · [安全与隐私](website/zh/security.md)
+- **帮助与参考：** [排错](website/zh/troubleshooting.md) · [常见问题](website/zh/faq.md) · [命令行](website/zh/reference/cli.md) · [环境变量](website/zh/reference/environment.md)
+- **参与开发：** [架构说明](docs/architecture.md) · [Web 插件](docs/web-plugins.md) · [桌面构建](docs/desktop.md) · [开发者](website/zh/developers.md)
 
-这些指南也会构建成可搜索的站点：先运行 `npm --prefix docs ci`，再用 `npm run docs:dev` 预览、`npm run docs:build` 构建。站点发布在 <https://pi.emath.top>。
+这些指南也会构建成可搜索的站点：先运行 `npm --prefix website ci`，再用 `npm run docs:dev` 预览、`npm run docs:build` 构建。站点发布在 <https://pi.emath.top>。
 
 指南随源码演进，可能与你安装的版本不同；桌面端支持范围以上方已核实的下载链接及对应版本发布说明为准。
 

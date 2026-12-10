@@ -2,7 +2,7 @@ node_modules/
 .idea/
 .DS_Store
 coverage/
-/docs/.vitepress/cache/
+/website/.vitepress/cache/
 .sentry-artifacts/
 playwright-report/
 test-results/
@@ -20,4 +20,4 @@ desktop/dist/
 /desktop-release/
 
 # A symlinked node_modules is not matched by "node_modules/".
-/docs/node_modules
+/website/node_modules

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 // section heading ends in {#build-N}; changes not yet released sit under
 // {#unreleased}.
 export const docsSite = "https://pi.emath.top";
-export const changelogPaths = { en: "docs/en/changelog.md", zh: "docs/zh/changelog.md" };
+export const changelogPaths = { en: "website/en/changelog.md", zh: "website/zh/changelog.md" };
 
 const isSection = line => line.startsWith("## ");
 const anchorOf = line => /\{#([\w-]+)\}\s*$/.exec(line)?.[1];
