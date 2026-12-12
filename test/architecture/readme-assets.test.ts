@@ -21,8 +21,8 @@ test("both READMEs have accessible, packaged product images and localized diagra
     const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
     const visual = images(tree);
     assert.deepEqual(visual.map(image => image.url), [
-      "assets/readme/workbench.png", "assets/readme/git-review.png", "assets/readme/terminal.png",
-      "assets/readme/excalidraw.png", "assets/readme/openpencil.png", "assets/readme/video.png", `assets/readme/architecture-${locale}.png`,
+      "assets/readme/workbench.png", "assets/readme/excalidraw.png", "assets/readme/openpencil.png", "assets/readme/video.png",
+      "assets/readme/git-review.png", "assets/readme/terminal.png", `assets/readme/architecture-${locale}.png`,
     ]);
     for (const image of visual) {
       assert.ok(image.alt && image.alt.length > 20, `${file}: descriptive alt text for ${image.url}`);

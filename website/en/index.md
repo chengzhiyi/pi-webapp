@@ -9,21 +9,21 @@ release:
 
 hero:
   name: pi-webapp
-  text: The local workbench for Pi
+  text: You bring the craft. Your Agent does the work.
 
 features:
   - icon:
-      src: /icons/panels.svg
-    title: Unified borderless workbench
-    details: Code editor, real PTY terminals, line-by-line Git diff staging, and floating chat live in one seamless 44px chrome workspace.
-    link: /workspace-tools
-    linkText: Workspace tools
-  - icon:
       src: /icons/shapes.svg
-    title: Agent-operated studios
-    details: Optional isolated plugins let Pi build and refine live Excalidraw diagrams, OpenPencil UI designs, and OpenFilm videos directly.
+    title: Shape your own Agent with interactive plugins
+    details: Install isolated plugins that pair Agent actions with real editable canvases—Excalidraw diagrams, OpenPencil UI design, and OpenFilm videos—without overwriting manual edits.
     link: /extensions#official-plugins
     linkText: Official plugins
+  - icon:
+      src: /icons/panels.svg
+    title: Unified borderless co-creation workbench
+    details: Local files, real PTY terminals, Git diff staging, and floating chat live beside your fullscreen canvases in one 44px chrome workspace.
+    link: /workspace-tools
+    linkText: Workspace tools
   - icon:
       src: /icons/layers.svg
     title: Branching /tree & multi-project daemon

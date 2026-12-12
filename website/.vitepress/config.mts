@@ -105,7 +105,7 @@ export default defineConfig({
     root: {
       label: 'English',
       lang: 'en',
-      description: 'User guide for pi-webapp: a browser and desktop workbench for the Pi coding agent.',
+      description: 'User guide for pi-webapp: an open-source, local-first personal customizable Agent workbench with interactive plugins.',
       themeConfig: {
         nav: [
           { text: 'Guide', link: '/introduction', activeMatch: '^/(?!reference/|troubleshooting|faq|developers|changelog)' },
@@ -126,7 +126,7 @@ export default defineConfig({
       label: '简体中文',
       lang: 'zh-CN',
       link: '/zh/',
-      description: 'pi-webapp 使用指南：Pi 编程代理的浏览器与桌面工作台。',
+      description: 'pi-webapp 使用指南：开源、本地优先的个人可定制 Agent 工作台——你负责创意，Agent 负责落地。',
       themeConfig: {
         nav: [
           { text: '指南', link: '/zh/introduction', activeMatch: '^/zh/(?!reference/|troubleshooting|faq|developers|changelog)' },

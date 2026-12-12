@@ -4,22 +4,22 @@ This page explains what pi-webapp is, what it adds to Pi, and which of its three
 
 ## What pi-webapp is
 
-[Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) is a coding agent that reads and edits files and runs commands on your machine. pi-webapp is a local interface for it: a browser page or desktop window that sits on top of Pi and adds a workspace around the conversation.
+**pi-webapp** is an open-source, local-first personal customizable Agent workbench built on [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)—**you bring the craft, your Agent does the work.** It pairs a browser or desktop workspace with interactive plugins so you can co-create on real canvases (diagrams, UI design, video, and local files) without losing manual edits.
 
-Pi still does the real work. It runs the agent, calls your model provider, executes tools and writes the session history. pi-webapp does not replace any of that, so your Pi models, skills, extensions and saved sessions carry over.
+Pi remains the execution core. It runs the agent, calls your model provider, executes tools, and stores session history. pi-webapp adds the personal workbench interface, session orchestration, and zero-intrusion plugin host—so your existing Pi models, skills, extensions, and saved sessions all carry over.
 
 ## What you get
 
 | Capability | What it does |
 | --- | --- |
-| [Conversations](./conversation) | Streaming replies, expandable tool calls, token usage, a per-turn trajectory view, `/tree` branch navigation, file attachments, and a queue for messages you send while Pi is busy. |
-| [Sessions and workspaces](./sessions) | Every project folder is a workspace with its own saved chats. Chats run independently, so switching to another one does not interrupt the first. |
-| [Files, terminal and Git](./workspace-tools) | Workspace file browser and editor, real interactive shells, and a Git panel for reviewing diffs, staging, committing and switching local branches. |
-| [Diagrams](./diagrams) | An optional Excalidraw plugin that turns a request into an editable diagram. |
-| [UI design](./design) | An optional OpenPencil plugin: Pi designs screens on a real design canvas, and you edit, undo and save them as `.fig` files. |
-| [Video](./video) | An optional Video plugin built on OpenFilm: Pi builds and renders films while you refine them in Studio without losing your edits. |
-| [Models and providers](./models) | Sign in to a provider or add an API key, pick models, and add your own OpenAI- or Anthropic-compatible endpoint. |
-| [Packages, skills and plugins](./extensions) | Manage Pi packages and skills, and switch the built-in Files, Terminal and Git capabilities on or off. |
+| [Diagrams](./diagrams) | An optional Excalidraw plugin that turns ideas into editable diagrams and preserves your manual tweaks on follow-up Agent edits. |
+| [UI design](./design) | An optional OpenPencil plugin: co-design screens on a real design canvas with layer locking, instant Undo, live preview, and local `.fig` saving. |
+| [Video](./video) | An optional Video plugin built on OpenFilm: direct and render films with your Agent while refining timing and layout in Studio without losing manual edits. |
+| [Conversations](./conversation) | Streaming replies, expandable tool calls, token usage, a per-turn trajectory view, `/tree` branch navigation, file attachments, and a queue for messages you send while the Agent is busy. |
+| [Sessions and workspaces](./sessions) | Every local folder is a workspace with its own saved chats. Chats run independently, so switching to another one does not interrupt the first. |
+| [Files, terminal and Git](./workspace-tools) | Built-in workspace file browser and editor, real interactive shells, and a Git panel for reviewing diffs, staging, committing, and switching local branches. |
+| [Models and providers](./models) | Sign in to a provider or add an API key (BYOK), pick models, and add your own OpenAI- or Anthropic-compatible endpoint. |
+| [Packages, skills and plugins](./extensions) | Customize your own Agent by managing Pi packages, skills, built-in panels, and optional interactive plugins. |
 
 ## Three ways to run it
 

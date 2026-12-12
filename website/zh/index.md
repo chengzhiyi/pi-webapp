@@ -9,21 +9,21 @@ release:
 
 hero:
   name: pi-webapp
-  text: Pi 本地智能体工作台
+  text: 你负责创意，Agent 负责落地。
 
 features:
   - icon:
-      src: /icons/panels.svg
-    title: 44px 无边框一体工作台
-    details: 代码编辑器、真实 PTY 终端、Git 逐行差异暂存与悬浮对话融于同一画布，全屏专注与即时协作无缝切换。
-    link: /zh/workspace-tools
-    linkText: 工作区工具
-  - icon:
       src: /icons/shapes.svg
-    title: 智能体直接驱动的创作工作室
-    details: 通过可选隔离插件，让 Pi 直接绘制 Excalidraw 架构图、设计 OpenPencil 界面并制作 OpenFilm 视频。
+    title: 用交互式插件组装专属个人 Agent
+    details: 按需安装隔离插件，将 Agent 执行能力与真实可编辑画布融为一体——Excalidraw 图表、OpenPencil 界面设计与 OpenFilm 视频，手工修改永不被静默覆盖。
     link: /zh/extensions#official-plugins
     linkText: 官方插件
+  - icon:
+      src: /icons/panels.svg
+    title: 44px 无边框人机共创工作台
+    details: 本地文件编辑、真实 PTY 终端、Git 逐行差异暂存与悬浮对话融于同一工作台，全屏专注与即时协作无缝切换。
+    link: /zh/workspace-tools
+    linkText: 工作区工具
   - icon:
       src: /icons/layers.svg
     title: /tree 分支导航与多项目后台常驻
