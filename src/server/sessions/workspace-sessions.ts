@@ -1,4 +1,4 @@
-import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, type AgentSession, type EventBusController, type ExtensionContext, type InlineExtension, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type EventBusController, type ExtensionContext, type InlineExtension, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
@@ -44,6 +44,7 @@ interface WorkspaceRuntime {
   releasePaths: () => Promise<void>;
   releaseHosted?: () => void;
   generation: number;
+  defaultsRevision: number;
   activityId: number;
   closing: boolean;
   waitController: AbortController;
@@ -87,6 +88,7 @@ export class WorkspaceSessions {
   private readonly maxRetainedIdleSessions: number;
   private readonly queue = new LifecycleQueue();
   private generation = 0;
+  private defaultsRevision = 0;
   private disposed = false;
   private readonly publish: (event: HostEvent) => void;
   private readonly fallbackModel: () => ExtensionContext["model"];
@@ -318,8 +320,39 @@ export class WorkspaceSessions {
     }
     await Promise.all(victims.map(([, runtime]) => this.close(runtime, "quit")));
   }
+  markDefaultsUpdated(runtime?: WorkspaceRuntime): void {
+    this.defaultsRevision++;
+    if (runtime) runtime.defaultsRevision = this.defaultsRevision;
+  }
+  private async syncBlankToDefaults(runtime: WorkspaceRuntime): Promise<void> {
+    const settings = SettingsManager.create(runtime.cwd, getAgentDir(), { projectTrusted: this.isProjectTrusted(runtime.cwd) });
+    const defaultProvider = settings.getDefaultProvider();
+    const defaultModelId = settings.getDefaultModel();
+    if (defaultProvider && defaultModelId) {
+      const current = runtime.session.model;
+      if (!current || current.provider !== defaultProvider || current.id !== defaultModelId) {
+        const target = runtime.session.modelRuntime.getModel(defaultProvider, defaultModelId);
+        if (target) {
+          try { await runtime.session.setModel(target); }
+          catch { /* Keep existing model if auth is unavailable for the persisted default. */ }
+        }
+      }
+    }
+    const activeModel = runtime.session.model;
+    const desiredThinking = (activeModel ? settings.getModelThinkingLevel(activeModel.provider, activeModel.id) : undefined)
+      ?? settings.getDefaultThinkingLevel();
+    if (desiredThinking && runtime.session.thinkingLevel !== desiredThinking) {
+      runtime.session.setThinkingLevel(desiredThinking);
+    }
+    runtime.defaultsRevision = this.defaultsRevision;
+  }
   private async activate(runtime: WorkspaceRuntime): Promise<void> {
     this.ensureAvailable();
+    if (this.blank(runtime) && runtime.defaultsRevision < this.defaultsRevision) {
+      await this.syncBlankToDefaults(runtime);
+      this.ensureAvailable();
+      if (runtime.closing) return;
+    }
     const id = runtime.session.sessionManager.getSessionId();
     // Refresh LRU order so recently visited sessions stay warm.
     if (this.runtimes.has(id)) {
@@ -368,10 +401,19 @@ export class WorkspaceSessions {
       ]);
       const loadErrors = resourceLoader.getExtensions().errors;
       if (loadErrors.length) throw new Error(loadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
-      const model = manager.buildSessionProjection().model ? undefined : this.active?.session.model ?? this.fallbackModel();
-      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, resourceLoader, customTools: this.customTools });
+      const projection = manager.buildSessionProjection();
+      const hasHistory = projection.messages.length > 0;
+      const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: trusted });
+      const useSettingsDefault = Boolean(settings.getDefaultProvider() && settings.getDefaultModel())
+        && (this.defaultsRevision > 0 || this.active !== null);
+      const model = hasHistory && projection.model
+        ? undefined
+        : useSettingsDefault
+          ? undefined
+          : this.active?.session.model ?? this.fallbackModel();
+      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: this.customTools });
       const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
-      const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, streaming: null, prompts: null!,
+      const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, streaming: null, prompts: null!,
         detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined };
       runtime.prompts = old?.prompts ?? new EditablePromptQueue(() => {
         const owner = this.runtimes.get(manager.getSessionId()) ?? runtime;
@@ -683,7 +725,33 @@ export class WorkspaceSessions {
     if (this.disposed || !runtime || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending) throw new Error("Pi 正在运行，请等待当前回复结束");
     const model = runtime.session.modelRuntime.getModel(provider, id);
     if (!model) throw new Error("模型不可用");
-    await runtime.session.setModel(model);
+    await runtime.session.setModel(model, { persist: true });
+    const freshSettings = SettingsManager.create(runtime.cwd, getAgentDir(), { projectTrusted: this.isProjectTrusted(runtime.cwd) });
+    const desiredThinking = freshSettings.getModelThinkingLevel(model.provider, model.id) ?? freshSettings.getDefaultThinkingLevel();
+    if (desiredThinking && runtime.session.thinkingLevel !== desiredThinking) {
+      runtime.session.setThinkingLevel(desiredThinking);
+    }
+    await runtime.session.settingsManager.flush();
+    this.markDefaultsUpdated(runtime);
+    this.publishFor(runtime, { type: "snapshot", session: this.snapshotOf(runtime) });
+  }
+
+  async setThinkingLevel(level: string): Promise<void> {
+    const runtime = this.active;
+    if (this.disposed || !runtime || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending) throw new Error("Pi 正在运行，请等待当前回复结束");
+    const available = runtime.session.getAvailableThinkingLevels();
+    if (!available.includes(level as typeof runtime.session.thinkingLevel)) throw new Error("当前模型不支持此推理强度");
+    const typed = level as typeof runtime.session.thinkingLevel;
+    runtime.session.setThinkingLevel(typed, { persist: true });
+    const model = runtime.session.model;
+    if (model) {
+      const freshSettings = SettingsManager.create(runtime.cwd, getAgentDir(), { projectTrusted: this.isProjectTrusted(runtime.cwd) });
+      if (freshSettings.getModelThinkingLevel(model.provider, model.id) !== undefined || runtime.session.settingsManager.getModelThinkingLevel(model.provider, model.id) !== undefined) {
+        runtime.session.settingsManager.setModelThinkingLevel(model.provider, model.id, typed);
+      }
+    }
+    await runtime.session.settingsManager.flush();
+    this.markDefaultsUpdated(runtime);
     this.publishFor(runtime, { type: "snapshot", session: this.snapshotOf(runtime) });
   }
 

@@ -72,6 +72,8 @@ interface SharedState {
   interactions: WebInteractionHost | null;
   lifecycle: LifecycleQueue;
   tuiGeneration: number;
+  defaultsRevision: number;
+  tuiDefaultsRevision: number;
   stopChanged: (() => void) | null;
   tuiWaitController: AbortController;
   tools?: ToolDiagnostics;
@@ -105,6 +107,8 @@ if (!sharedSlot[stateKey]) {
     interactions: null,
     lifecycle: new LifecycleQueue(),
     tuiGeneration: 0,
+    defaultsRevision: 0,
+    tuiDefaultsRevision: 0,
     stopChanged: null,
     tuiWaitController: new AbortController(),
   };
@@ -113,6 +117,8 @@ const shared = sharedSlot[stateKey]!;
 // Initialize fields when a development reload retained an older bridge state.
 shared.lifecycle ??= new LifecycleQueue();
 shared.tuiGeneration ??= 0;
+shared.defaultsRevision ??= 0;
+shared.tuiDefaultsRevision ??= 0;
 shared.stopChanged ??= null;
 shared.tuiWaitController ??= new AbortController();
 shared.tuiStreaming ??= null;
@@ -295,12 +301,39 @@ async function publishWorkspaces(): Promise<void> {
   await flushWorkspaces();
 }
 
+async function syncBlankTuiToDefaults(): Promise<void> {
+  const current = shared.current;
+  if (!current || !shared.pi || shared.tuiDefaultsRevision >= shared.defaultsRevision) return;
+  if (!current.isIdle() || shared.tuiPrompts.sending || shared.tuiPrompts.length > 0) return;
+  if (sessionSummaryFromBranch(undefined, current.sessionManager.getBranch()).hasUserMessage) return;
+  const settings = SettingsManager.create(current.cwd, undefined, { projectTrusted: current.isProjectTrusted?.() ?? false });
+  const defaultProvider = settings.getDefaultProvider();
+  const defaultModelId = settings.getDefaultModel();
+  if (defaultProvider && defaultModelId) {
+    const existing = current.model;
+    if (!existing || existing.provider !== defaultProvider || existing.id !== defaultModelId) {
+      const target = current.modelRegistry.find(defaultProvider, defaultModelId);
+      if (target && current.modelRegistry.getAvailable().some((available) => available.provider === defaultProvider && available.id === defaultModelId)) {
+        await shared.pi.setModel(target);
+      }
+    }
+  }
+  const activeModel = current.model;
+  const desiredThinking = (activeModel ? settings.getModelThinkingLevel(activeModel.provider, activeModel.id) : undefined)
+    ?? settings.getDefaultThinkingLevel();
+  if (desiredThinking && shared.pi.getThinkingLevel() !== desiredThinking) {
+    shared.pi.setThinkingLevel(desiredThinking);
+  }
+  shared.tuiDefaultsRevision = shared.defaultsRevision;
+}
+
 async function selectWorkspace(id: string, fresh = false): Promise<string> {
   const workspace = shared.workspaces?.get(id);
   if (!workspace) throw new Error("工作区不存在");
   await requireWorkspaceDirectory(workspace.path);
   let publishedSnapshot = false;
   if (!fresh && shared.current && workspace.path === await workspaceDirectory(shared.current.cwd) && !shared.workspaceSessions?.hasWorkspace(workspace.path)) {
+    await syncBlankTuiToDefaults();
     shared.selected = "tui";
     shared.activeWorkspaceId = id;
     shared.bridge?.publish({ type: "stream", message: null });
@@ -470,6 +503,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.tuiWaitController.abort();
     shared.tuiWaitController = new AbortController();
     shared.tuiGeneration++;
+    shared.tuiDefaultsRevision = shared.defaultsRevision;
     bindChanged();
     shared.current = ctx;
     shared.releaseHostedTui?.();
@@ -720,6 +754,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (!workspace) throw new Error("工作区不存在");
               const canonical = await requireWorkspaceDirectory(workspace.path);
               if (id === shared.current?.sessionManager.getSessionId() && canonical === await workspaceDirectory(shared.current.cwd)) {
+                await syncBlankTuiToDefaults();
                 shared.selected = "tui";
                 shared.activeWorkspaceId = workspaceId;
                 shared.bridge?.publish({ type: "stream", message: null });
@@ -932,12 +967,35 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             },
             async setModel(sessionId, provider, id) {
               activeSession(sessionId);
-              if (shared.selected === "sdk") { await shared.workspaceSessions!.setModel(provider, id); return; }
+              if (shared.selected === "sdk") {
+                await shared.workspaceSessions!.setModel(provider, id);
+                shared.defaultsRevision++;
+                return;
+              }
               const active = sameSession(sessionId);
               if (!active.isIdle()) throw new Error("Pi 正在运行，请等待当前回复结束");
               const model = active.modelRegistry.find(provider, id);
               if (!model || !active.modelRegistry.getAvailable().some((available) => available.provider === provider && available.id === id)) throw new Error("模型不可用");
               if (!shared.pi || !await shared.pi.setModel(model)) throw new Error("模型提供方未配置认证");
+              const settings = SettingsManager.create(active.cwd, undefined, { projectTrusted: active.isProjectTrusted?.() ?? false });
+              settings.setDefaultModelAndProvider(model.provider, model.id);
+              const enabledModels = settings.getEnabledModels();
+              if (enabledModels?.length) {
+                const ref = `${model.provider}/${model.id}`;
+                if (!enabledModels.some((pattern) => pattern.toLowerCase() === ref.toLowerCase())) {
+                  settings.setEnabledModels([...enabledModels, ref]);
+                }
+              }
+              await settings.flush();
+              if (shared.defaultsRevision > 0) {
+                const desiredThinking = settings.getModelThinkingLevel(model.provider, model.id) ?? settings.getDefaultThinkingLevel();
+                if (desiredThinking && shared.pi.getThinkingLevel() !== desiredThinking) {
+                  shared.pi.setThinkingLevel(desiredThinking);
+                }
+              }
+              shared.defaultsRevision++;
+              shared.tuiDefaultsRevision = shared.defaultsRevision;
+              shared.workspaceSessions?.markDefaultsUpdated();
               publishSnapshot(active);
             },
             async setThinkingLevel(sessionId, level) {
@@ -945,17 +1003,25 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               const allowed = ["off", "minimal", "low", "medium", "high", "xhigh"];
               if (!allowed.includes(level)) throw new Error("推理强度无效");
               if (shared.selected === "sdk") {
-                const session = shared.workspaceSessions?.session;
-                if (!session || !session.isIdle || !session.getAvailableThinkingLevels().includes(level as typeof session.thinkingLevel)) throw new Error("当前模型不支持此推理强度");
-                session.setThinkingLevel(level as typeof session.thinkingLevel);
-                shared.bridge?.publish({ type: "snapshot", session: snapshot() });
+                await shared.workspaceSessions!.setThinkingLevel(level);
+                shared.defaultsRevision++;
                 return;
               }
               const active = sameSession(sessionId);
               if (!active.isIdle()) throw new Error("Pi 正在运行，请等待当前回复结束");
               if (!active.model || !getSupportedThinkingLevels(active.model).includes(level as NonNullable<typeof active.thinkingLevel>)) throw new Error("当前模型不支持此推理强度");
               if (!shared.pi) throw new Error("Pi 会话不可用");
-              shared.pi.setThinkingLevel(level as NonNullable<typeof active.thinkingLevel>);
+              const typed = level as NonNullable<typeof active.thinkingLevel>;
+              shared.pi.setThinkingLevel(typed);
+              const settings = SettingsManager.create(active.cwd, undefined, { projectTrusted: active.isProjectTrusted?.() ?? false });
+              settings.setDefaultThinkingLevel(typed);
+              if (settings.getModelThinkingLevel(active.model.provider, active.model.id) !== undefined) {
+                settings.setModelThinkingLevel(active.model.provider, active.model.id, typed);
+              }
+              await settings.flush();
+              shared.defaultsRevision++;
+              shared.tuiDefaultsRevision = shared.defaultsRevision;
+              shared.workspaceSessions?.markDefaultsUpdated();
               publishSnapshot(active);
             },
             config: configView,
