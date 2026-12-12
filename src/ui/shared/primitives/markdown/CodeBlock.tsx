@@ -2,13 +2,36 @@ import { Fragment, useCallback, useMemo, useRef, useState, useSyncExternalStore 
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import clsx from 'clsx'
 import { writeClipboard } from '../clipboard.ts'
-import { CodeToolbar, type CodeToolbarLabels } from '../CodeToolbar.tsx'
+import { CodeToolbar, type CodePreviewLabels, type CodeToolbarLabels } from '../CodeToolbar.tsx'
+import {
+  IconDownloadOutlineRegular, IconFullscreenOutlineRegular, IconRefreshOutlineRegular,
+} from '../icons/index.tsx'
+import { Tooltip } from '../Tooltip.tsx'
+import cardCss from '../CodeCard.module.css'
 import {
   StreamingHighlightSession, grammarLoadCount, subscribeGrammarLoaded,
 } from './highlight.ts'
 import type { HighlightSpan, StreamingHighlightFrame } from './highlight.ts'
+import { useMarkdownDelegate } from './MarkdownDelegate.tsx'
+import { classifyPreviewKind, prepareSvgDocument } from './code-preview-utils.ts'
+import {
+  HtmlPreview, MermaidPreview, PreviewErrorBanner, SvgImagePreview,
+  downloadSvgContent, useViewportPreviewActivation,
+} from './CodePreview.tsx'
 import { useViewportHighlighting } from './useViewportHighlighting.ts'
 import css from './CodeBlock.module.css'
+
+const DEFAULT_PREVIEW_LABELS: CodePreviewLabels = {
+  previewLabel: 'Preview',
+  sourceLabel: 'Code',
+  expandLabel: 'Expand preview',
+  downloadLabel: 'Download SVG',
+  reloadLabel: 'Reload',
+  renderingLabel: 'Rendering…',
+  renderErrorLabel: 'Preview failed; showing source',
+  dialogLabel: 'Preview',
+  closeLabel: 'Close preview',
+}
 
 export interface CodeBlockProps {
   /** The source text, rendered verbatim (trailing newline trimmed for display). */
@@ -155,23 +178,70 @@ export function CodeBlock({
     if (frame === undefined) return undefined
     return <pre {...SHIKI_PRE_PROPS}><code>{[...frame.appended, ...frame.tail].map(renderLine)}</code></pre>
   }, [streaming, highlighting, streamedBody, trimmed, lang, loaded])
+  const { codePreview } = useMarkdownDelegate()
+  const previewKind = classifyPreviewKind(lang)
+  const svgPrepared = useMemo(
+    () => (previewKind === 'svg' && streaming !== true ? prepareSvgDocument(trimmed) : null),
+    [previewKind, streaming, trimmed],
+  )
+  const canPreview = streaming !== true && (
+    (previewKind === 'svg' && svgPrepared?.ok === true)
+    || (previewKind === 'mermaid' && Boolean(codePreview?.mermaidRendererUrl))
+    || (previewKind === 'html' && Boolean(codePreview?.htmlSandboxUrl))
+  )
+  const defaultMode: 'preview' | 'code' = previewKind === 'mermaid' || previewKind === 'svg' ? 'preview' : 'code'
+  const [userMode, setUserMode] = useState<'preview' | 'code' | null>(null)
+  const [mermaidState, setMermaidState] = useState<{ code: string; svg: string | null; error: string | null } | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [htmlReloadKey, setHtmlReloadKey] = useState(0)
+
+  const mermaidSvg = mermaidState?.code === trimmed ? mermaidState.svg : null
+  const mermaidError = mermaidState?.code === trimmed ? mermaidState.error : null
+
+  const activeMode: 'preview' | 'code' = !canPreview
+    ? 'code'
+    : userMode !== null
+      ? userMode
+      : previewKind === 'mermaid' && mermaidError !== null
+        ? 'code'
+        : defaultMode
+  const showingPreview = canPreview && activeMode === 'preview'
+  const previewActive = useViewportPreviewActivation(rootRef, showingPreview)
+  const previewLabels = toolbarLabels?.preview ?? DEFAULT_PREVIEW_LABELS
+  const lightboxLabels = useMemo(
+    () => ({ dialog: previewLabels.dialogLabel, close: previewLabels.closeLabel }),
+    [previewLabels.dialogLabel, previewLabels.closeLabel],
+  )
+  const downloadableSvg = previewKind === 'svg'
+    ? (svgPrepared?.ok === true ? svgPrepared.svg : null)
+    : previewKind === 'mermaid'
+      ? mermaidSvg
+      : null
+
+  const handleMermaidSvg = useCallback((svg: string | null) => {
+    setMermaidState({ code: trimmed, svg, error: null })
+  }, [trimmed])
+  const handleMermaidError = useCallback((message: string) => {
+    setMermaidState({ code: trimmed, svg: null, error: message })
+    setUserMode(null)
+  }, [trimmed])
+  const closeExpand = useCallback(() => { setExpanded(false) }, [])
+  const openExpand = useCallback(() => { setExpanded(true) }, [])
+
   const [copied, setCopied] = useState(false)
   const [localWrapped, setWrapped] = useState(true)
   const wrapped = wrap ?? localWrapped
 
   const onCopy = useCallback(() => {
     if (copied) return
-    /* v8 ignore next -- both arms always mount a <pre>; trimmed is the
-       typed fallback if the DOM shape ever diverges. */
-    const text = rootRef.current?.querySelector('pre')?.textContent ?? trimmed
-    void writeClipboard(text).then((ok) => {
+    void writeClipboard(trimmed).then((ok) => {
       if (!ok) return
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1000)
     })
   }, [copied, trimmed])
 
-  const body = streamedBody !== undefined
+  const sourceBody = streamedBody !== undefined
     ? streamedBody
     : settledBody === undefined
       ? (
@@ -183,10 +253,126 @@ export function CodeBlock({
         settledBody
       )
 
+  let previewBody: ReactNode = null
+  if (showingPreview) {
+    if (previewKind === 'svg' && svgPrepared?.ok === true) {
+      previewBody = (
+        <SvgImagePreview
+          svg={svgPrepared.svg}
+          alt="SVG graphic"
+          lightBackdrop
+          expanded={expanded}
+          expandLabel={previewLabels.expandLabel}
+          lightboxLabels={lightboxLabels}
+          onExpand={openExpand}
+          onCloseExpand={closeExpand}
+        />
+      )
+    } else if (previewKind === 'mermaid' && codePreview?.mermaidRendererUrl !== undefined) {
+      previewBody = (
+        <MermaidPreview
+          code={trimmed}
+          rendererUrl={codePreview.mermaidRendererUrl}
+          active={previewActive}
+          renderingLabel={previewLabels.renderingLabel}
+          expandLabel={previewLabels.expandLabel}
+          lightboxLabels={lightboxLabels}
+          expanded={expanded}
+          onExpand={openExpand}
+          onCloseExpand={closeExpand}
+          onSvgReady={handleMermaidSvg}
+          onRenderError={handleMermaidError}
+        />
+      )
+    } else if (previewKind === 'html' && codePreview?.htmlSandboxUrl !== undefined) {
+      previewBody = (
+        <HtmlPreview
+          code={trimmed}
+          sandboxUrl={codePreview.htmlSandboxUrl}
+          reloadKey={htmlReloadKey}
+          expanded={expanded}
+          lightboxLabels={lightboxLabels}
+          onCloseExpand={closeExpand}
+        />
+      )
+    }
+  }
+
+  const previewToolbarActions = canPreview ? (
+    <>
+      <div className={cardCss.modeGroup} role="group" data-code-preview-toggle>
+        <button
+          type="button"
+          className={cardCss.modeButton}
+          aria-pressed={activeMode === 'preview'}
+          data-code-preview-action="preview"
+          onClick={() => { setMermaidState(null); setUserMode('preview') }}
+        >
+          {previewLabels.previewLabel}
+        </button>
+        <button
+          type="button"
+          className={cardCss.modeButton}
+          aria-pressed={activeMode === 'code'}
+          data-code-preview-action="code"
+          onClick={() => { setUserMode('code') }}
+        >
+          {previewLabels.sourceLabel}
+        </button>
+      </div>
+      {showingPreview && previewKind === 'html' && (
+        <Tooltip label={previewLabels.reloadLabel} side="top" portal>
+          <button
+            type="button"
+            className={cardCss.action}
+            aria-label={previewLabels.reloadLabel}
+            onClick={() => { setHtmlReloadKey(value => value + 1) }}
+          >
+            <IconRefreshOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      )}
+      {showingPreview && (previewKind === 'html' || downloadableSvg !== null) && (
+        <Tooltip label={previewLabels.expandLabel} side="top" portal>
+          <button
+            type="button"
+            className={cardCss.action}
+            aria-label={previewLabels.expandLabel}
+            onClick={openExpand}
+          >
+            <IconFullscreenOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      )}
+      {showingPreview && downloadableSvg !== null && (
+        <Tooltip label={previewLabels.downloadLabel} side="top" portal>
+          <button
+            type="button"
+            className={cardCss.action}
+            aria-label={previewLabels.downloadLabel}
+            onClick={() => { downloadSvgContent(downloadableSvg, previewKind === 'mermaid' ? 'diagram.svg' : 'graphic.svg') }}
+          >
+            <IconDownloadOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      )}
+    </>
+  ) : undefined
+
+  const body = showingPreview ? previewBody : (
+    <>
+      {previewKind === 'mermaid' && mermaidError !== null && (
+        <PreviewErrorBanner label={previewLabels.renderErrorLabel} detail={mermaidError} />
+      )}
+      {sourceBody}
+    </>
+  )
+
   return (
     <div ref={rootRef} className={clsx(css.block, 'md-code-block', lineNumbers && css.numbered, toolbarLabels !== undefined && css.card, className)}
       data-line-numbers={lineNumbers || undefined}
       data-code-wrap={toolbarLabels === undefined ? undefined : wrapped}
+      data-code-preview-mode={canPreview ? activeMode : undefined}
       style={sourceLines === undefined ? undefined : {
         '--dsl-code-block-line-number-width': `${Math.max(2, String(sourceLines.length).length)}ch`,
       } as CSSProperties}>
@@ -194,8 +380,8 @@ export function CodeBlock({
       {showHeader && <div className={css.bannerWrap}>
         {toolbarLabels !== undefined ? <CodeToolbar
           lang={lang} labels={toolbarLabels} copyLabel={copyLabel} copiedLabel={copiedLabel}
-          copied={copied} wrapped={wrapped} onCopy={onCopy}
-          onWrap={wrap === undefined ? () => { setWrapped(value => !value) } : undefined}
+          copied={copied} wrapped={wrapped} extraActions={previewToolbarActions} onCopy={onCopy}
+          onWrap={!showingPreview && wrap === undefined ? () => { setWrapped(value => !value) } : undefined}
         /> : <div className={css.banner} data-code-block-banner>
           <div className={css.infostring}>{lang ?? ''}</div>
           <div className={css.action}>

@@ -12,7 +12,26 @@ const MarkdownText = lazy(() => loadMarkdownText().then((module) => ({ default: 
 export function useMarkdownLabels(): MarkdownLabels {
   const locale = useLocale();
   return useMemo(() => ({
-    code: { copyLabel: t("复制", "Copy"), copiedLabel: t("已复制", "Copied"), toolbarLabels: { codeLabel: t("代码块", "Code block"), wrapLabel: t("自动换行", "Wrap"), unwrapLabel: t("取消换行", "Unwrap") } },
+    code: {
+      copyLabel: t("复制", "Copy"),
+      copiedLabel: t("已复制", "Copied"),
+      toolbarLabels: {
+        codeLabel: t("代码块", "Code block"),
+        wrapLabel: t("自动换行", "Wrap"),
+        unwrapLabel: t("取消换行", "Unwrap"),
+        preview: {
+          previewLabel: t("预览", "Preview"),
+          sourceLabel: t("源码", "Code"),
+          expandLabel: t("放大预览", "Expand preview"),
+          downloadLabel: t("下载 SVG", "Download SVG"),
+          reloadLabel: t("重新加载", "Reload"),
+          renderingLabel: t("正在渲染…", "Rendering…"),
+          renderErrorLabel: t("渲染失败，已切换至源码", "Preview failed; showing source"),
+          dialogLabel: t("代码块预览", "Code preview"),
+          closeLabel: t("关闭预览", "Close preview"),
+        },
+      },
+    },
     footnotes: t("脚注", "Footnotes"),
   }), [locale]);
 }

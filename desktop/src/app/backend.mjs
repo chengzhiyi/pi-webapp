@@ -45,6 +45,13 @@ export function allowMainWindowRedirect(value, backendUrl, isMainFrame = true) {
   } catch { return false; }
 }
 
+/** Subframe navigations inside the main window are restricted to `about:blank`/`about:srcdoc`
+ * and local loopback HTTP endpoints (hosted plugins and code-preview sandboxes). */
+export function allowSubframeNavigation(value, backendUrl) {
+  if (value === "about:blank" || value === "about:srcdoc") return true;
+  return allowMainWindowRedirect(value, backendUrl, false);
+}
+
 export function alive(pid) {
   if (!Number.isInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return true; }

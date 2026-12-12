@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allowMainWindowRedirect, DesktopBackend, externalAddress, localAddress, sameDocument } from "./app/backend.mjs";
+import { allowMainWindowRedirect, allowSubframeNavigation, DesktopBackend, externalAddress, localAddress, sameDocument } from "./app/backend.mjs";
 import { connectBackend } from "./app/connect.mjs";
 import { DesktopUpdater } from "./updater/updater.mjs";
 import { ProjectDesktopUpdate } from "./updater/update-project.mjs";
@@ -69,6 +69,10 @@ function showWindow() {
   });
   window.webContents.on("will-navigate", (event, url) => {
     if (!sameDocument(url, backendUrl)) { event.preventDefault(); void openExternal(url); }
+  });
+  window.webContents.on("will-frame-navigate", (event) => {
+    if (event.isMainFrame) return;
+    if (!allowSubframeNavigation(event.url, backendUrl)) event.preventDefault();
   });
   window.webContents.on("will-redirect", event => {
     if (!allowMainWindowRedirect(event.url, backendUrl, event.isMainFrame)) event.preventDefault();

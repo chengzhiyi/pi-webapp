@@ -26,8 +26,12 @@ export default defineConfig(async () => {
       manifest: true,
       sourcemap: "hidden",
       rollupOptions: {
+        input: {
+          app: fileURLToPath(new URL("./web/src/index.html", import.meta.url)),
+          "mermaid-renderer": fileURLToPath(new URL("./web/src/preview/mermaid-renderer.ts", import.meta.url)),
+        },
         output: {
-          entryFileNames: "assets/app.js",
+          entryFileNames: (chunkInfo) => chunkInfo.name === "app" ? "assets/app.js" : `assets/${chunkInfo.name}.js`,
           chunkFileNames: "assets/[name]-[hash].js",
           assetFileNames: "assets/[name][extname]",
         },

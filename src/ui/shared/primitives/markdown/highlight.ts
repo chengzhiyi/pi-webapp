@@ -108,6 +108,7 @@ const LAZY_GRAMMARS = new Map<string, () => Promise<LangModule>>([
   ['make', () => import('@shikijs/langs/make')],
   ['cmake', () => import('@shikijs/langs/cmake')],
   ['groovy', () => import('@shikijs/langs/groovy')],
+  ['mermaid', () => import('@shikijs/langs/mermaid')],
 ])
 
 /**
@@ -164,6 +165,8 @@ const LANG_ALIASES = new Map<string, string>([
   ['less', 'less'],
   ['sql', 'sql'],
   ['xml', 'xml'],
+  ['svg', 'xml'],
+  ['mermaid', 'mermaid'],
   ['lua', 'lua'],
   ['bat', 'bat'],
   ['batch', 'bat'],
