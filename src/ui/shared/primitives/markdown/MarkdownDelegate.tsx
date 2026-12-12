@@ -9,6 +9,14 @@ import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
  */
 export type MarkdownExternalLinkHandler = (href: string) => void
 
+/** Host-provided isolated sandbox URLs for rendering HTML and Mermaid code blocks. */
+export interface MarkdownCodePreviewConfig {
+  /** Sandboxed HTML preview endpoint served with an isolated CSP (e.g. `/preview/html-sandbox`). */
+  readonly htmlSandboxUrl?: string | undefined
+  /** Shared off-screen Mermaid renderer endpoint served with an isolated CSP (e.g. `/preview/mermaid-renderer`). */
+  readonly mermaidRendererUrl?: string | undefined
+}
+
 /** Navigation capabilities supplied by the nearest Markdown owner. */
 export interface MarkdownDelegate {
   /** Image previews for decoded local paths in this owner's workspace. */
@@ -24,6 +32,8 @@ export interface MarkdownDelegate {
    * @param options - First line to reveal when the destination specifies a line or range.
    */
   readonly openFile?: ((path: string, options?: { line?: number }) => void) | undefined
+  /** Sandboxed endpoints for rendering HTML and Mermaid fenced code blocks. */
+  readonly codePreview?: MarkdownCodePreviewConfig | undefined
 }
 
 const MarkdownDelegateContext = createContext<MarkdownDelegate>({})
@@ -44,8 +54,12 @@ export function MarkdownDelegateProvider({
   openExternalLink,
   openFile,
   fileImages,
+  codePreview,
 }: MarkdownDelegateProviderProps): ReactNode {
-  const delegate = useMemo(() => ({ openExternalLink, openFile, fileImages }), [openExternalLink, openFile, fileImages])
+  const delegate = useMemo(
+    () => ({ openExternalLink, openFile, fileImages, codePreview }),
+    [openExternalLink, openFile, fileImages, codePreview],
+  )
   return (
     <MarkdownDelegateContext.Provider value={delegate}>
       {children}

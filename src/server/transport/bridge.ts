@@ -33,6 +33,14 @@ import { desktopProtocolVersion } from "#shared/release/managed-release.mjs";
 import { matchesLocalFileGrant } from "#shared/security/local-file-grant.mjs";
 import { localFileActionHeader, localFileActionRoute, type FileActionPlatform } from "#contracts/local-file-actions.ts";
 import { HOSTED_FRAME_CSP } from "../plugins/hosted/views/frame-csp.ts";
+import {
+  HTML_SANDBOX_CSP,
+  HTML_SANDBOX_DOCUMENT,
+  HTML_SANDBOX_PATH,
+  MERMAID_RENDERER_DOCUMENT,
+  MERMAID_RENDERER_PATH,
+  mermaidRendererCsp,
+} from "./code-preview-sandbox.ts";
 
 export interface BridgeHost {
   hosted?: HostedBridgeHandlers;
@@ -234,11 +242,29 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (req.method === "GET" && asset) {
         try {
           const bytes = await readFile(join(webRoot, asset.path));
-          res.writeHead(200, { "Content-Type": asset.type, "Cache-Control": "no-store" });
+          const headers: Record<string, string> = { "Content-Type": asset.type, "Cache-Control": "no-store" };
+          // Sandboxed preview frames (opaque `null` origin) load static ESM assets from `/assets/`.
+          if (path.startsWith("/assets/") && req.headers.origin === "null") {
+            headers["Access-Control-Allow-Origin"] = "null";
+            headers.Vary = "Origin";
+          }
+          res.writeHead(200, headers);
           res.end(path === "/" ? bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`) : bytes);
         } catch (cause) {
           fail(cause, 500, "页面文件不可用");
         }
+        return;
+      }
+      if (req.method === "GET" && path === HTML_SANDBOX_PATH) {
+        res.setHeader("Content-Security-Policy", HTML_SANDBOX_CSP);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(HTML_SANDBOX_DOCUMENT);
+        return;
+      }
+      if (req.method === "GET" && path === MERMAID_RENDERER_PATH) {
+        res.setHeader("Content-Security-Policy", mermaidRendererCsp(browserOrigin));
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(MERMAID_RENDERER_DOCUMENT);
         return;
       }
       if (req.method === "GET" && path.startsWith("/hosted-plugins/")) {
