@@ -297,13 +297,13 @@ export function renderFailureComment(evaluation, metadata) {
 export function renderRecoveryComment(evaluation, metadata) {
   return [
     PATROL_RECOVERY_MARKER,
-    "### 本次巡检已恢复通过 (Scheduled E2E patrol recovered)",
+    "### Scheduled E2E patrol recovered",
     "",
     renderMetadataBlock(metadata, evaluation),
     "",
     renderProbeTable(evaluation),
     "",
-    "本工单保持开启，留待人工确认根因后关闭（Issue intentionally kept open for manual root-cause confirmation）.",
+    "This issue is intentionally kept open for manual root-cause confirmation before closing.",
   ].join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
 }
 

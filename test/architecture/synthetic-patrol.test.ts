@@ -386,7 +386,7 @@ test("issue dedup, recovery, and dry-run logic cover all state transitions witho
     const post = calls.find(call => call.method === "POST");
     assert.ok(post?.body);
     assert.ok(post.url.endsWith("/issues/42/comments"));
-    assert.match(String(post.body.body), /本次巡检已恢复通过/);
+    assert.match(String(post.body.body), /Scheduled E2E patrol recovered/);
     assert.ok(!calls.some(call => call.method === "PATCH"));
   }
 
