@@ -5,25 +5,25 @@ import { useData } from 'vitepress';
 const { lang } = useData();
 const zh = computed(() => lang.value.startsWith('zh'));
 
-const title = computed(() => (zh.value ? 'Pi 本地智能体工作台' : 'The local workbench for Pi'));
-const prefix = computed(() => (zh.value ? '让智能体直接' : 'Let your agent '));
+const title = computed(() => (zh.value ? '你负责创意，Agent 负责落地。' : 'You bring the craft. Your Agent does the work.'));
+const prefix = computed(() => (zh.value ? '让你的专属 Agent 直接' : 'Let your personal Agent '));
 const meta = computed(() => (zh.value
-  ? '浏览器与原生桌面端 · 本地运行 · 自带任意模型'
-  : 'Browser & native desktop · Local-first · Bring your own models'));
+  ? '开源 · 本地优先 · 交互式专业插件 · 自带任意模型'
+  : 'Open-source · Local-first · Interactive plugins · Bring your own models'));
 
 const phrases = computed(() => (zh.value
   ? [
-      '编写代码与审阅 Git',
-      '设计 OpenPencil 界面',
       '绘制 Excalidraw 架构图',
+      '设计 OpenPencil 界面',
       '创作 OpenFilm 视频',
+      '编写代码与审阅 Git',
       '运行真实终端与测试',
     ]
   : [
-      'write code & review Git diffs',
-      'design UI in OpenPencil',
       'sketch Excalidraw diagrams',
+      'design UI in OpenPencil',
       'direct OpenFilm videos',
+      'write code & review Git diffs',
       'run real terminals & tests',
     ]));
 
