@@ -1,0 +1,163 @@
+name: Synthetic E2E Patrol
+
+on:
+  schedule:
+    # Daily UTC early morning (01:17 UTC), offset from :00 to avoid GitHub runner spikes.
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Log planned GitHub issue actions without creating or commenting on issues'
+        type: boolean
+        default: false
+      simulate_failure:
+        description: 'Simulate a patrol failure to drill alerting, deduplication, and dry-run paths'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-webapp-synthetic-patrol
+  cancel-in-progress: false
+
+jobs:
+  patrol:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout main branch for source verification
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Checkout patrol runner scripts from workflow commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .ci/patrol-scripts
+          sparse-checkout: scripts/patrol
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Record main target commit
+        id: target
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Probe A — Cold-install smoke test (pi-webapp@latest)
+        id: probe_a
+        if: inputs.simulate_failure != true
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          mkdir -p .ci/patrol
+          node .ci/patrol-scripts/scripts/patrol/cold-install-smoke.mjs \
+            --spec pi-webapp@latest \
+            --retries 1 \
+            --report .ci/patrol/probe-a.json
+
+      - name: Install main dependencies
+        id: main_deps
+        if: inputs.simulate_failure != true
+        continue-on-error: true
+        timeout-minutes: 4
+        run: npm ci || (sleep 5 && npm ci)
+
+      # ubuntu-24.04 already ships native browser libraries and the PTY compiler.
+      # Match ci.yml: install only the lockfile-pinned headless shell, never --with-deps/apt.
+      - name: Install and verify lockfile-pinned headless Chromium (no apt)
+        id: main_browser
+        if: inputs.simulate_failure != true && steps.main_deps.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          npx playwright install --only-shell chromium || (sleep 5 && npx playwright install --only-shell chromium)
+          node scripts/verify/verify-ci-playwright.mjs
+
+      - name: Build main source
+        id: main_build
+        if: inputs.simulate_failure != true && steps.main_browser.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: npm run build
+
+      - name: Probe B1 — Curated Playwright core smoke (main)
+        id: probe_b_core
+        if: inputs.simulate_failure != true && steps.main_build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: .ci/patrol/playwright-core.json
+        run: |
+          mkdir -p .ci/patrol
+          npx playwright test \
+            test/browser/prompt-delivery.spec.ts \
+            test/browser/workspace-files.spec.ts \
+            test/browser/workspace-git.spec.ts \
+            test/browser/terminal.spec.ts \
+            --retries=1 \
+            --reporter=line,json
+
+      - name: Probe B2 — Public npm hosted plugin install & upgrade
+        id: probe_b_hosted
+        if: inputs.simulate_failure != true && steps.main_build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          HOSTED_NPM_VERIFY: '1'
+          HOSTED_NPM_UPGRADE_FROM: '0.1.0'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: .ci/patrol/playwright-hosted-npm.json
+        run: |
+          mkdir -p .ci/patrol
+          npx playwright test \
+            test/browser/hosted-npm.spec.ts \
+            --retries=1 \
+            --reporter=line,json
+
+      - name: Sync patrol GitHub issue (alert / dedup / recovery)
+        id: issue_sync
+        if: always() && !cancelled()
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PATROL_DRY_RUN: ${{ inputs.dry_run || false }}
+          PATROL_SIMULATE_FAILURE: ${{ inputs.simulate_failure || false }}
+          PATROL_TARGET_REF: main
+          PATROL_TARGET_SHA: ${{ steps.target.outputs.sha }}
+          PATROL_PROBE_A_OUTCOME: ${{ steps.probe_a.outcome }}
+          PATROL_PROBE_A_REPORT: .ci/patrol/probe-a.json
+          PATROL_MAIN_DEPS_OUTCOME: ${{ steps.main_deps.outcome }}
+          PATROL_MAIN_BROWSER_OUTCOME: ${{ steps.main_browser.outcome }}
+          PATROL_MAIN_BUILD_OUTCOME: ${{ steps.main_build.outcome }}
+          PATROL_PROBE_B_CORE_OUTCOME: ${{ steps.probe_b_core.outcome }}
+          PATROL_PROBE_B_CORE_REPORT: .ci/patrol/playwright-core.json
+          PATROL_PROBE_B_HOSTED_OUTCOME: ${{ steps.probe_b_hosted.outcome }}
+          PATROL_PROBE_B_HOSTED_REPORT: .ci/patrol/playwright-hosted-npm.json
+          PATROL_SYNC_RESULT_PATH: .ci/patrol/issue-sync-result.json
+        run: node .ci/patrol-scripts/scripts/patrol/patrol-issue-sync.mjs
+
+      - name: Upload patrol evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: synthetic-patrol-evidence-${{ github.run_id }}
+          path: |
+            .ci/patrol
+            test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Enforce patrol verdict
+        if: always() && !cancelled()
+        env:
+          OVERALL_OK: ${{ steps.issue_sync.outputs.overall_ok }}
+        run: test "$OVERALL_OK" = "true"
