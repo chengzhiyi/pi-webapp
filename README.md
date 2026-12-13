@@ -86,6 +86,16 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
 
+### 3D Stage: build interactive 3D scenes, pose sub-parts, and export for `pi-video`
+
+**Blank 3D studio → drop models or prompt → interact & lock → export HD PNG/MP4.** Start from a clean theme-synced Three.js canvas (`@chengzhiyi/pi-3d`): ask your Agent to build declarative 3D scenes, animations, and click-to-toggle interactions (such as opening car doors or lifting roofs), or drag and drop `.glb` / `.gltf` / `.obj` / `.stl` models straight into `scenes/`. Play embedded `.glb` animations, double-click named sub-parts to pose them directly, lock your camera or objects against overwrites, and export 1080p/4K PNGs or zero-drop-frame MP4/WebM clips into `@chengzhiyi/pi-video`.
+
+- **Local-first & offline:** bundled Three.js stage with zero `eval` and zero external CDN requests; imports convert and commit cleanly into workspace `scenes/`.
+- **Interactive parts & embedded animations:** toggle **Interact Mode (`I`)** to click doors/switches directly on canvas, switch `.glb` `AnimationClip` tracks, and animate sub-parts via `"<objectId>::<subNodeName>"`.
+- **Human-priority locks:** lock camera poses or individual objects; conflicting Agent patches pause in a review banner (**Keep Mine / Apply Proposal**) instead of overwriting your adjustments.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-3d` (**3D Stage**) in **Plugins → Official plugins**. Built on MIT Three.js; not bundled or auto-installed. [Setup & workflow](website/en/3d.md).
+
 ## Built-in workspace tools for engineering
 
 Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files**, **Terminal**, and **Git** panels (plus multi-tab **Web Preview** in the desktop app) for software engineering workflows—so inspecting files, reviewing diffs, and running tests stay right beside your conversation.
@@ -102,7 +112,7 @@ Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files
 | Capability | What you can do |
 | --- | --- |
 | **Live personal Agent** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project folders before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
-| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, and compatible third-party Web plugins). |
+| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, **3D Stage** interactive Three.js scenes, and compatible third-party Web plugins). |
 | **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and explore alternatives with native **`/tree` branch navigation** (bookmark labels, filters, rewind-and-edit, and docked Markdown preview). |
 | **Flexible co-creation layout** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen plugin canvases, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
 | **Local files beside the conversation** | Browse the workspace, search by name or content (`?`), follow file links from chat, **edit and save Markdown/text/code directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |

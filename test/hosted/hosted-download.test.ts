@@ -44,3 +44,24 @@ test("fileDownload supports policy-permitted xlsx, pisheet, and parameterized te
     fileDownload({ name: "budget.xlsx", blob: new Blob(["x"], { type: "text/html;charset=utf-8" }) }, sheetsPolicy),
   );
 });
+
+test("fileDownload supports policy-permitted 3D Stage mp4, webm, glb, and pi3d exports", () => {
+  const stage3dPolicy = { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"], maxBytes: 64 * 1024 * 1024 };
+  for (const [name, type] of [
+    ["stage-3d.mp4", "video/mp4"],
+    ["stage-3d.webm", "video/webm"],
+    ["stage-3d.webm", "video/webm;codecs=vp9"],
+    ["scene.glb", "model/gltf-binary"],
+    ["scene.pi3d", "application/json"],
+    ["scene.pi3d", "application/json;charset=utf-8"],
+  ]) {
+    const blob = new Blob(["fixture"], { type });
+    assert.deepEqual(fileDownload({ name, blob }, stage3dPolicy), { name, blob });
+  }
+
+  // Least privilege: mp4/glb remain rejected under default policy without explicit extension grant
+  assert.throws(() => fileDownload({ name: "stage-3d.mp4", blob: new Blob(["x"], { type: "video/mp4" }) }));
+  assert.throws(() => fileDownload({ name: "scene.glb", blob: new Blob(["x"], { type: "model/gltf-binary" }) }));
+  // Spoofed MIME still rejected
+  assert.throws(() => fileDownload({ name: "scene.glb", blob: new Blob(["x"], { type: "text/javascript" }) }, stage3dPolicy));
+});

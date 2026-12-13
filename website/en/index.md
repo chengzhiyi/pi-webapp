@@ -15,7 +15,7 @@ features:
   - icon:
       src: /icons/shapes.svg
     title: Shape your own Agent with interactive plugins
-    details: Install isolated plugins that pair Agent actions with real editable canvases—Excalidraw diagrams, OpenPencil UI design, OpenFilm videos, and Univer spreadsheets—without overwriting manual edits.
+    details: Install isolated plugins that pair Agent actions with real editable canvases—Excalidraw diagrams, OpenPencil UI design, OpenFilm videos, Univer spreadsheets, and Three.js 3D stages—without overwriting manual edits.
     link: /extensions#official-plugins
     linkText: Official plugins
   - icon:

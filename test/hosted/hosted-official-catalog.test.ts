@@ -84,7 +84,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       ],
     },
     runtime: { invokeTimeoutMs: 60_000 },
-    downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"] },
+    downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"], maxBytes: 64 * 1024 * 1024 },
     recovery: { draftPrefix: "pi-3d:", draftExtension: ".pi3d" },
   });
 });
