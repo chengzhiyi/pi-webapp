@@ -10,7 +10,9 @@
 
 ## 可以下载什么
 
-在 [GitHub Releases 页面](https://github.com/chengzhiyi/pi-webapp/releases)找到最新的 `desktop-v…` 预发布版。每个版本都会列出下面这些平台的安装包。不包含 Windows ARM 和 Linux ARM。
+下方卡片会自动读取官方直连镜像（Cloudflare R2，无需访问 GitHub）中的最新 `desktop-v…` 预发布版；你也可以随时切换到 [GitHub Releases 页面](https://github.com/chengzhiyi/pi-webapp/releases) 获取同源安装包。不包含 Windows ARM 和 Linux ARM。
+
+<DesktopDownloads />
 
 | 平台 | 文件 |
 | --- | --- |
