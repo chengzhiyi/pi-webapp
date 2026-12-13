@@ -6,12 +6,14 @@ const SAFE_DOWNLOAD_MIMES: Readonly<Record<string, string>> = {
   webp: "image/webp",
   svg: "image/svg+xml",
   excalidraw: "application/json",
+  pisheet: "application/json",
   json: "application/json",
   csv: "text/csv",
   txt: "text/plain",
   md: "text/markdown",
   pdf: "application/pdf",
   fig: "application/octet-stream",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 const DEFAULT_EXTENSIONS = ["png", "jpg", "webp", "svg", "excalidraw", "json"] as const;
 
@@ -32,7 +34,8 @@ export function fileDownload(input: unknown, policy?: DownloadPolicy): { blob: B
   const extension = value.name.split(".").pop()?.toLowerCase();
   const allowed = policy?.extensions?.length ? policy.extensions : DEFAULT_EXTENSIONS;
   const mime = extension && allowed.includes(extension) ? SAFE_DOWNLOAD_MIMES[extension] : undefined;
-  if (!mime || value.blob.type !== mime) throw new Error("Unsupported file download");
+  const actualMime = value.blob.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!mime || actualMime !== mime) throw new Error("Unsupported file download");
   return { blob: value.blob, name: value.name };
 }
 export function downloadFile(input: unknown, policy?: DownloadPolicy) {
