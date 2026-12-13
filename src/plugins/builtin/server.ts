@@ -3,7 +3,7 @@ import { filesPlugin } from "./files/server/plugin.ts";
 import { createTerminalPlugin } from "./terminal/server/plugin.ts";
 import { terminalTools, type TerminalToolHost } from "./terminal/server/tools.ts";
 import { BUILTIN_IDS } from "../../contracts/plugins.ts";
-import type { ServerPlugin } from "../../host/server/plugins/server-plugin.ts";
+import type { ServerPlugin } from "../../server/plugins/registry/server-plugin.ts";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
 
 export interface BuiltinToolHost {

@@ -1,5 +1,5 @@
-import { randomUUID } from "../../../../host/client/random-uuid.ts";
-import type { WorkbenchPanelProps } from "../../../../contracts/workbench.ts";
+import { randomUUID } from "#client/bridge/random-uuid.ts";
+import type { WorkbenchPanelProps } from "#contracts/workbench.ts";
 import type { Action, Bounds, State, WebPreviewDesktop } from "./desktop-api.ts";
 
 type Snapshot = { state: State; draft: string | null; submitted: string; pending: boolean; ipcFailed: boolean };

@@ -7,15 +7,15 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import spawn from "cross-spawn";
-import { openWebPage } from "./open-web-page.mjs";
-import { npmCommand } from "./npm-command.mjs";
-import { packagePiCli } from "./package-pi-cli.mjs";
-import { observeStopOutcome } from "./launcher-state.mjs";
-import { compareVersions, parseVersion } from "../desktop/release-version.mjs";
-import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease } from "../desktop/managed-release.mjs";
+import { openWebPage } from "../shared/network/open-web-page.mjs";
+import { npmCommand } from "../shared/network/npm-command.mjs";
+import { packagePiCli } from "./lib/package-pi-cli.mjs";
+import { observeStopOutcome } from "./lib/launcher-state.mjs";
+import { compareVersions, parseVersion } from "../shared/release/release-version.mjs";
+import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease } from "../shared/release/managed-release.mjs";
 
-import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../desktop/launcher-handoff.mjs";
-import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "./upgrade-transaction.mjs";
+import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../shared/release/launcher-handoff.mjs";
+import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
 
 const minimum = [0, 87, 1];
 const packageVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -173,7 +173,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   const pluginRoots = (process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS ?? "").split(delimiter).filter(Boolean).map((root) => resolve(root));
   const piPrefix = piCli ? [resolve(piCli)] : [];
   const child = spawn(pi, [...piPrefix, "--mode", "rpc", "-e", extension, ...pluginRoots.flatMap((root) => ["-e", root]), ...piArgs], {
-    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr?.pipe(process.stderr, { end: false });
   let ready = false;
@@ -182,7 +182,9 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   let closed = false;
   let stateWrite = Promise.resolve();
   let stopping = false;
+  /** @type {any} */
   let restartRequest = null;
+  /** @type {any} */
   let handoffRequest = null;
   let runningUrl = null;
   let buffer = "";
@@ -293,7 +295,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
           // The host only names its validated candidate. Selection, admission and rollback are ours.
           const candidate = await readCandidate(agentDir);
           if (stopping || epoch !== stopEpoch) return;
-          if (candidate?.id === request.candidate && existsSync(candidate.launcher)) {
+          if (candidate && candidate.id === request.candidate && existsSync(candidate.launcher)) {
             restartRequest = { ...request, launcher: candidate.launcher, candidate };
             shutdown("restart_request");
           }
@@ -319,7 +321,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     if (!sawStdout) { sawStdout = true; startupStage("first-rpc-output"); }
     buffer += chunk.toString("utf8");
     if (buffer.length > 8 * 1024 * 1024) { fail("Pi RPC 输出超出预期大小"); return; }
-    for (let index; (index = buffer.indexOf("\n")) !== -1;) {
+    for (let index = buffer.indexOf("\n"); index !== -1; index = buffer.indexOf("\n")) {
       const line = buffer.slice(0, index);
       buffer = buffer.slice(index + 1);
       let record;
@@ -413,14 +415,14 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   startupStage("waiting-command-list");
   child.stdin?.write(JSON.stringify({ id: "list-commands", type: "get_commands" }) + "\n");
   await new Promise((resolveExit) => {
-    child.once("error", (error) => { fail(`无法启动 Pi：${error.message}`); resolveExit(); });
+    child.once("error", (error) => { fail(`无法启动 Pi：${error.message}`); resolveExit(undefined); });
     child.once("close", (code, signal) => {
       closed = true;
       lifecycle("pi_process_exit", { ready, exitCode: code, signal,
         reason: stopReason ?? (ready ? "unexpected_exit" : "startup_failure"), forceStopRequested,
         port: runningUrl ? Number(new URL(runningUrl).port || "80") : null });
       if (!ready) fail(`Pi 提前退出（代码 ${code ?? "未知"}）。日志：${logPath}`);
-      resolveExit();
+      resolveExit(undefined);
     });
   });
   await stateWrite;
@@ -466,7 +468,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     try {
       const runLauncher = async (path) => {
         const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
-        const env = selected?.launcher === path ? { ...restartEnv, PI_WEBAPP_PI_CLI: selected.piCli } : restartEnv;
+        const env = selected && selected.launcher === path ? { ...restartEnv, PI_WEBAPP_PI_CLI: selected.piCli } : restartEnv;
         return new Promise((resolveExit) => {
           const next = spawnNode(process.execPath, [path, "start", ...args], { cwd: process.cwd(), env, stdio: ["ignore", fd, fd] });
           next.once("error", () => resolveExit(1));
@@ -563,7 +565,7 @@ async function start(args, { cwd = process.cwd(), requireNew = false } = {}) {
   const managed = await managedLauncher();
   if (managed) {
     const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
-    const env = selected?.launcher === managed ? { ...process.env, PI_WEBAPP_PI_CLI: selected.piCli } : process.env;
+    const env = selected && selected.launcher === managed ? { ...process.env, PI_WEBAPP_PI_CLI: selected.piCli } : process.env;
     const next = spawnNode(process.execPath, [managed, "start", ...args], { cwd, env, stdio: "inherit", detached: foreground, windowsHide: foreground });
     const onTerminate = () => next.kill("SIGTERM");
     const onInterrupt = () => next.kill("SIGINT");
@@ -746,14 +748,14 @@ async function main() {
   }
   if (argument === "logs") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log("用法：pi-webapp logs [--tail <N>] [--follow]"); return; }
-    const { showLogs } = await import("./launcher-logs.mjs");
+    const { showLogs } = await import("./lib/launcher-logs.mjs");
     try { await showLogs(logPath, rest); }
     catch (error) { if (error?.code !== "ENOENT") throw error; throw new Error("还没有后台日志。请先启动后台服务；前台模式的日志直接输出到终端。"); }
     return;
   }
   if (argument === "doctor") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log("用法：pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>]"); return; }
-    const { showDoctor } = await import("./launcher-diagnostics.mjs");
+    const { showDoctor } = await import("./lib/launcher-diagnostics.mjs");
     const passed = await showDoctor({ args: rest, readState: readLauncherState, agentDir, async probePi() {
       const cli = await locatePiCli();
       return cli ? probeVersion(process.execPath, [cli]) : probeVersion("pi");
@@ -768,7 +770,7 @@ async function main() {
     return;
   }
   if (argument === "status" && rest.length === 1 && rest[0] === "--json") {
-    const { showStatus } = await import("./launcher-diagnostics.mjs");
+    const { showStatus } = await import("./lib/launcher-diagnostics.mjs");
     await showStatus({ state: await activeState({ cleanup: false }), cliVersion: packageVersion });
     return;
   }

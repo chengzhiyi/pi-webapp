@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { inspectMacAppSignature, validateSigningManifest } from "../../scripts/desktop-signing.mjs";
+import { inspectMacAppSignature, validateSigningManifest } from "../../scripts/desktop/desktop-signing.mjs";
 
 const adhoc = "Signature=adhoc\nTeamIdentifier=not set\nSealed Resources version=2 rules=13 files=42\n";
 const publisher = "Authority=Developer ID Application: Example (ABCDEFGHIJ)\nTeamIdentifier=ABCDEFGHIJ\nSealed Resources version=2 rules=13 files=42\n";
@@ -48,10 +48,10 @@ test("ad-hoc never becomes publisher authenticated in release metadata", () => {
 });
 
 test("packaging gate is read-only and the wrapper retains no-publish/no-certificate-discovery behavior", async () => {
-  const gate = await readFile(new URL("../../scripts/desktop-signing.mjs", import.meta.url), "utf8");
+  const gate = await readFile(new URL("../../scripts/desktop/desktop-signing.mjs", import.meta.url), "utf8");
   assert.ok(!gate.includes("xattr"));
   assert.ok(!gate.includes('"--force"'));
-  const wrapper = await readFile(new URL("../../scripts/package-desktop.mjs", import.meta.url), "utf8");
+  const wrapper = await readFile(new URL("../../scripts/desktop/package-desktop.mjs", import.meta.url), "utf8");
   assert.match(wrapper, /"--publish", "never"/);
   assert.match(wrapper, /CSC_IDENTITY_AUTO_DISCOVERY: "false"/);
   assert.match(wrapper, /await inspectMacAppSignature\(app\)/);

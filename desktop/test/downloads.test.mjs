@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { configureLocalExport } from "../downloads.mjs";
+import { configureLocalExport } from "../src/app/downloads.mjs";
 
 function fixture(overrides = {}) {
   const backendUrl = "http://127.0.0.1:4567/#" + "a".repeat(32);

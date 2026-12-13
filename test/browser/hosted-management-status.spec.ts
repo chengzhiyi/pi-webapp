@@ -2,12 +2,12 @@ import { test, expect } from "@playwright/test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { integrationFixture } from "../helpers/hosted-integration-fixture.ts";
-import { OFFICIAL_PLUGINS } from "../../src/host/server/plugins/hosted/official-catalog.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 // Excalidraw fixtures: the mocked registry answers every lookup with an Excalidraw release.
 const EXCALIDRAW_ONLY = OFFICIAL_PLUGINS.filter(plugin => plugin.id === "@chengzhiyi/pi-excalidraw");
 

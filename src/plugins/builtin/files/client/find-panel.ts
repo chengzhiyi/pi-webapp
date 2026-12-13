@@ -4,7 +4,7 @@
  */
 import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, search, setSearchQuery } from "@codemirror/search";
 import { EditorView, type Panel, type ViewUpdate } from "@codemirror/view";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 
 /** Counting stops here, so a one-letter query in a huge file stays cheap per keystroke. */
 const COUNT_LIMIT = 999;

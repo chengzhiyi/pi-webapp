@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { fileManagerLabel, useFileManager, showInFileManager } from "../../../../host/client/desktop-file-manager.ts";
-import { MenuSurface } from "../../../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { FileTypeIcon } from "../../../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { IconFolderClose16, IconFolderOpen16 } from "../../../../../web/src/ui/primitives/index.ts";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { fileManagerLabel, useFileManager, showInFileManager } from "#client/workspace/desktop-file-manager.ts";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
+import { IconFolderClose16, IconFolderOpen16 } from "#ui/primitives/index.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { emptyStatus, statusLabel, type StatusIndex } from "./file-status.ts";
 import type { WorkspaceFileListing } from "../contract/workspace-files.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 export interface TreeProps {
   sessionId: string;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { localize as t } from "#ui/locale/preference.ts";
 import css from "./workspace-git.module.css";
 
 /** Stable list DOM keeps its scroll position while the keyed preview changes. */

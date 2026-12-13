@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import { installFileManagerIpc } from "../file-manager.mjs";
+import { installFileManagerIpc } from "../src/native/file-manager.mjs";
 
 const token = "a".repeat(32);
 const backendUrl = `http://127.0.0.1:4567/#${token}`;
@@ -200,7 +200,7 @@ test("Open With exposes opaque choices and revalidates the app, session and path
 });
 
 test("preload exposes only the narrow native bridge on the macOS and Windows main frame", async () => {
-  const script = readFileSync(new URL("../web-preview-preload.cjs", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../src/preview/web-preview-preload.cjs", import.meta.url), "utf8");
   for (const [platform, isMainFrame] of [["darwin", true], ["win32", true], ["linux", true], ["darwin", false]]) {
     const exposed = {}, calls = [];
     runInNewContext(script, { process: { platform, isMainFrame }, require: () => ({

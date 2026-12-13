@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { controlledReply } from "../helpers/controlled-reply.ts";
 
 const shots = process.env.PI_FLOATING_SHOTS;

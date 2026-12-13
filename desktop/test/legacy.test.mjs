@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DesktopBackend, DesktopConnectionError } from "../backend.mjs";
+import { DesktopBackend, DesktopConnectionError } from "../src/app/backend.mjs";
 
 const token = "b".repeat(32);
 const snapshot = { schemaVersion: 1, sessionId: "existing-chat", cwd: "/workspace", idle: false, messages: [], pluginEntries: [] };

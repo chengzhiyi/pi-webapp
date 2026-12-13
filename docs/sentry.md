@@ -102,10 +102,10 @@ mkdir -p .ci/release
 npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
 npm run verify:package -- --pack-manifest .ci/release/pack.json
 # Current release: no Sentry network/credentials; verify disabled Node/browser defaults.
-node scripts/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
 # Optional live mode instead: requires uploaded artifacts and Sentry credentials.
 # npm run verify:sentry -- --pack-manifest .ci/release/pack.json
-node scripts/publish-verified-release.mjs
+node scripts/release/publish-verified-release.mjs
 ```
 
 `verify:package` checks every packaged Node/browser asset against `.sentry-artifacts/<buildId>/`, confirms matching release literals and JS/map Debug IDs, rejects extra or missing assets, and checks that private maps are excluded. To inspect an older archive explicitly, pass `--archive PATH`. Both verification commands also accept `--tarball FILE`.

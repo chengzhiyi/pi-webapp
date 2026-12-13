@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventBus, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { requestWebInteraction, WebInteractionHost } from "@chengzhiyi/pi-web-protocol";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { builtinAgentTools } from "../../src/plugins/builtin/server.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";

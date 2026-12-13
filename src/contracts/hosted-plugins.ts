@@ -2,21 +2,37 @@ import type { WorkbenchEntryCategory } from "./workbench.ts";
 
 /** JSON-only browser API. The server resolves cwd/workspace from authenticated session access. */
 export interface HostedContribution {
-  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory };
+  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean };
   panels: string[]; artifactTools: string[]; toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
 }
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
-  /** Reviewed host artwork key; never arbitrary plugin HTML or executable code. */
+  /** True when registered by the user as an external/third-party hosted plugin (removable without modifying host code). */
+  external?: boolean;
+  /** Reviewed host artwork key (legacy fallback for packages without self-declared SVG assets). */
   icon?: "drawing" | "design" | "video";
+  /** Plugin-owned static SVG icon URL verified by resourcesManifest SHA-256. */
+  iconUrl?: string;
+  /** `"mask"` tints a monochrome SVG with host `currentColor`; `"image"` renders full-color artwork. */
+  iconMode?: "image" | "mask";
+  /** Plugin-owned decorative launcher SVG artwork URL verified by resourcesManifest SHA-256. */
+  artworkUrl?: string;
+  /** Frontend rendering mode: iframe (default) or pure host-rendered declarative JSON UI. */
+  frontendMode?: "iframe" | "declarative";
+  /** Immutable asset base URL for resolving `./dist/...` images in declarative views. */
+  assetBase?: string;
+  /** Plugin-declared safe file download permissions. */
+  downloads?: { extensions: readonly string[]; maxBytes?: number };
+  /** Plugin-declared local recovery draft metadata. */
+  recovery?: { draftPrefix?: string; draftExtension?: string };
   /** A previous activation/checkpoint remains available after uninstall. */
   hasRetainedData?: boolean;
   /** Catalog blurb, shown before the plugin is enabled. */
   description?: { zh: string; en: string };
   /** Secrets this enabled plugin declares and whether each is stored. Values never leave the host. */
   secrets?: Array<{ name: string; configured: boolean;
-    /** "browser": host can sign in through GitHub in the user's browser. "token-page": only a pre-filled token page is available. */
+    /** "browser": host can sign in through OAuth device flow in the user's browser. "token-page": only a pre-filled token page is available. */
     signIn?: "browser" | "token-page"; createUrl?: string }>;
   version?: string; availableVersion?: string; pendingVersion?: string; generation?: number;
   phase: string; error?: string; errorCode?: string;
@@ -36,8 +52,8 @@ export interface HostedDevInfo {
   sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; message?: string }>;
 }
 export interface HostedPluginCatalog { plugins: HostedPluginCard[]; offline?: boolean; approvals?: HostedExecuteApproval[]; dev?: HostedDevInfo }
-export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "policy" | "cancel-download";
-export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
+export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "policy" | "cancel-download" | "register-external" | "remove-external";
+export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Optional npm registry URL for `register-external`. */ registry?: string; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
 export interface HostedActionInput {
   sessionId: string; pluginId: string; generation: number; action: string; input?: unknown;
   /** Host adapter attaches these, never the iframe. Used ONLY for bounded flush-action admission. */
@@ -53,7 +69,7 @@ export interface HostedMount {
   /** Resolved host colors for a frame's own chrome; new fields are optional for older hosts. */
   palette?: HostedPalette;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
-  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true };
+  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
 export interface HostedViewIdentity { sessionId: string; pluginId: string; generation: number; mountId: string }
 export type HostedViewInput = HostedViewIdentity & (

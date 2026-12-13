@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { GitControlState, GitWriteAction, GitWriteReason, GitWriteResult } from "../contract/workspace-git.ts";
+import { PI_WEBAPP_CO_AUTHOR_TRAILER, type GitControlState, type GitWriteAction, type GitWriteReason, type GitWriteResult } from "../contract/workspace-git.ts";
 import { git, gitRepository, validateGitPath, WorkspaceGitError, type GitRepository } from "./git-command.ts";
 import { workspaceGitStatus } from "./workspace-git.ts";
 
 const leases = new Set<string>();
-const coAuthorTrailer = "Co-authored-by: pi-webapp <pi-webapp@emath.top>";
 const isPiCoAuthor = /^Co-authored-by:\s*[^\n]*<pi-webapp@emath\.top>\s*$/i;
 
 async function addPiCoAuthor(cwd: string, message: string) {
@@ -15,7 +14,7 @@ async function addPiCoAuthor(cwd: string, message: string) {
   // Preserve the message and existing trailers, replacing only trailing blank lines.
   const newline = message.includes("\r\n") ? "\r\n" : "\n";
   const body = message.replace(/(?:\r?\n[^\S\r\n]*)+$/, "");
-  return `${body}${trailers ? newline : newline + newline}${coAuthorTrailer}${newline}`;
+  return `${body}${trailers ? newline : newline + newline}${PI_WEBAPP_CO_AUTHOR_TRAILER}${newline}`;
 }
 const fail = (reason: GitWriteReason, status = 409): never => { throw new WorkspaceGitError("Git 状态不允许此操作，请刷新后检查", status, reason); };
 

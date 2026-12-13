@@ -1,7 +1,7 @@
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import type { SessionView } from "../../src/contracts/bridge-contract.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "channel-test", cwd: "/tmp", name: "Channels", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };

@@ -1,33 +1,104 @@
 # pi-webapp
 
-### One workspace for your Pi coding agent.
+### You bring the craft. Your Agent does the work.
 
-Conversations, project files, terminals, and Git—side by side. Use the same workbench in your browser or on desktop, while keeping Pi's tools, skills, extensions, and terminal workflow.
+An open-source, local-first personal Agent workbench built on Pi. Add interactive plugins for the way you create—from diagrams, UI design, and video to software engineering—while your files, models, and edits stay in your hands.
 
-[简体中文](README.zh-CN.md) · [Get started](#get-started) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](docs/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
+[简体中文](README.zh-CN.md) · [Get started](#get-started) · [Interactive plugins](#shape-your-workbench-with-interactive-plugins) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](website/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
 
 **Desktop test build 20:** [macOS Apple Silicon DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.60-b20/pi-0.1.60-desktop.20-mac-arm64.dmg) · [Intel, Windows & Linux downloads](#desktop-downloads) · [SHA-256 checksums](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.60-b20/SHA256SUMS). These are unsigned/unnotarized test packages. See [safe installation](docs/desktop-testing.md).
 
-[![Pi workbench with project sessions, an agent conversation, and a highlighted code preview](assets/readme/workbench.png)](assets/readme/workbench.png)
+[![Pi workbench with project sessions, an agent conversation, and a highlighted file preview](assets/readme/workbench.png)](assets/readme/workbench.png)
 
-*Follow the conversation and inspect the linked source file in the same workspace. Real UI, seeded demo data—not a live model transcript.*
+*Follow your personal Agent and inspect local workspace files side by side. Real UI, seeded demo data—not a live model transcript.*
 
 ```bash
 npx pi-webapp
 ```
 
-**One command for the Web. A bundled runtime for desktop. The same Pi underneath.**
+**One command for the Web. A bundled runtime for desktop. One personal Agent underneath, powered by Pi.**
 
 ## Why pi-webapp?
 
-- **Keep your coding context together.** Follow the agent, inspect a file, run a command, and review a diff without leaving the workspace.
-- **Work across projects without interrupting tasks.** Chats run independently; switching projects or starting another conversation leaves existing work running in the background.
-- **See what the agent is doing.** Streaming replies, expandable reasoning and tool calls, token usage, and execution traces make progress easier to follow.
-- **Build on Pi, not around it.** Keep Pi's session storage, model choices, skills, and extension ecosystem. The interface adds a workbench, not a replacement agent engine.
+- **Human taste, Agent execution.** AI shouldn't turn you into a prompt slot-machine operator. You set the direction, make the creative calls, and refine the details; your Agent handles drafting, research, repetitive edits, and execution—with transparent reasoning, tool traces, and `/tree` idea branching.
+- **Co-create on real canvases, never overwrite.** Go beyond plain chat bubbles. Work side by side with your Agent on real editable surfaces—diagrams, design canvases, video timelines, and local files. Your manual edits always take precedence; the Agent proposes reviewable changes instead of silently wiping out your craft.
+- **Shape your own Agent with plugins.** No single monolithic app fits how everyone works. Keep a lightweight core and install interactive plugins on demand—combining Agent capabilities with dedicated visual interfaces—while keeping Pi's models, skills, and extension ecosystem intact.
+- **Local-first, yours to own.** MIT licensed, running locally in your browser or desktop app, with bring-your-own-keys (BYOK) models and plain files saved right in your workspace. Run independent tasks across multiple projects without interrupting background work.
 
-## See the workflow
+## Shape your workbench with interactive plugins
 
-**Discuss → inspect → review → verify.** The workbench above keeps your conversation and source side by side; the same tool panel takes you from reviewing a change to running its tests.
+Most Agent extensions only add headless tools behind a chat box. In **pi-webapp**, optional plugins bring **both Agent actions and a full interactive workspace**—so you can switch from conversation to direct hands-on refinement without losing context.
+
+### Excalidraw: turn ideas into editable diagrams
+
+**Describe it → refine it → keep it.** Ask your Agent for an architecture diagram, flowchart, or concept sketch. The drawing appears in the conversation; **Edit** opens the native Excalidraw canvas—not a flattened image.
+
+[![Fullscreen Excalidraw canvas showing a three-zone architecture diagram alongside the bottom-right Floating Chat window](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
+
+*Real plugin UI with a seeded example, not a live model transcript. Click the image for full size.*
+
+- **Create in context:** describe the visual right in your conversation, grounded in your local workspace files.
+- **Make it yours:** move shapes, edit labels, adjust layout with native undo/redo—and when you ask the Agent to iterate afterward, review proposed changes side by side instead of overwriting your manual edits.
+- **Keep the result:** save editable `.excalidraw` source to your workspace or export PNG/SVG directly from the canvas.
+
+**Optional plugin:** explicitly install and enable `@chengzhiyi/pi-excalidraw` in **Plugins → Official plugins**, using an available compatible release. It is not bundled or auto-installed, and needs no drawing-service account. [Setup, saving & recovery](docs/diagrams.md).
+
+### OpenPencil: design screens with your Agent on a real canvas
+
+**Ask → see it land → undo or refine.** Ask for a landing screen, a dashboard, or a reusable component. Changes appear live on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas with modified frames selected and an instant **Undo** for the latest step.
+
+[![Fullscreen OpenPencil canvas displaying three FinTech screens with the Undo toast and bottom-right Floating Chat window](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+
+*Real plugin UI with a scripted agent turn, not a live model transcript. Click the image for full size.*
+
+- **A full design editor:** frames, auto layout, components, pen, text, boolean operations, pages and layers, plus Code (JSX / React + Tailwind / HTML) and Lint panels and PNG/JPG/WebP/SVG export.
+- **Stay in charge:** the Agent sends typed design operations, never arbitrary overwrites. Lock layers or scope edits to your selection; undo, saving, and locking belong to you alone.
+- **Preview it live:** **Preview** runs the design interactively on canvas—buttons, switches, sliders, tabs, and inputs all work as real controls.
+- **Keep it local:** save designs as `.fig` files under `designs/` in your workspace so they version cleanly alongside everything else.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi handles that role. Not in a stable release yet. [Install, design & save](website/en/design.md).
+
+### Video: direct and refine films with OpenFilm
+
+**Pitch the story → fine-tune in Studio → keep iterating.** Ask your Agent to assemble a narrated or animated video in HTML, inspect frame previews, and render MP4/MOV/WebM. Open the embedded **OpenFilm Studio** to adjust pacing and layout yourself—subsequent Agent edits merge and preserve your manual tweaks.
+
+[![Fullscreen OpenFilm Studio with dark-gradient teaser scenes, timeline strip, and bottom-right Floating Chat window](assets/readme/video.png)](assets/readme/video.png)
+
+*Real OpenFilm Studio UI with a seeded two-scene teaser, not a live model transcript. Click the image for full size.*
+
+- **Agent + Studio together:** your Agent generates and updates scenes while you direct timing and layout visually in Studio without losing edits.
+- **Inspect and render:** capture frame previews (`video_look`) and run multi-worker renders up to 4K (`video_render`).
+- **Workspace native:** film projects live directly in your local folder so you can iterate and version them on your own terms.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](website/en/video.md).
+
+### Sheets: clean CSVs, compute live formulas, and never lose hand-edited cells
+
+**Import CSV/XLSX → edit directly → merge without overwriting.** Let your Agent normalize local `.csv` or `.xlsx` files into multi-tab workbooks with real Excel formulas (`=SUMIF`, `=SUM`, `=IF`, cross-sheet references) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit manually locks automatically, and follow-up Agent updates stop at a conflict banner so you can review and apply only non-conflicting changes before exporting formula-preserving `.xlsx` locally.
+
+[![Fullscreen Sheets editor showing the conflict banner comparing Your value (protected) with Agent proposed and Apply non-conflicting changes button](assets/readme/sheets.png)](assets/readme/sheets.png)
+
+*Real plugin UI with seeded demo data, not a live model transcript. Click the image for full size.*
+
+- **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files on disk without uploading raw spreadsheets to external cloud spreadsheet apps; all bundled assets load offline.
+- **Protected manual edits:** hand-edited cells stay locked with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
+- **Live formulas out:** export `.xlsx` (with live Excel formulas and cached values), `.csv`, or `.pisheet` back to `sheets/` in your workspace.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
+
+### 3D Stage: build interactive 3D scenes, pose sub-parts, and export for `pi-video`
+
+**Blank 3D studio → drop models or prompt → interact & lock → export HD PNG/MP4.** Start from a clean theme-synced Three.js canvas (`@chengzhiyi/pi-3d`): ask your Agent to build declarative 3D scenes, animations, and click-to-toggle interactions (such as opening car doors or lifting roofs), or drag and drop `.glb` / `.gltf` / `.obj` / `.stl` models straight into `scenes/`. Play embedded `.glb` animations, double-click named sub-parts to pose them directly, lock your camera or objects against overwrites, and export 1080p/4K PNGs or zero-drop-frame MP4/WebM clips into `@chengzhiyi/pi-video`.
+
+- **Local-first & offline:** bundled Three.js stage with zero `eval` and zero external CDN requests; imports convert and commit cleanly into workspace `scenes/`.
+- **Interactive parts & embedded animations:** toggle **Interact Mode (`I`)** to click doors/switches directly on canvas, switch `.glb` `AnimationClip` tracks, and animate sub-parts via `"<objectId>::<subNodeName>"`.
+- **Human-priority locks:** lock camera poses or individual objects; conflicting Agent patches pause in a review banner (**Keep Mine / Apply Proposal**) instead of overwriting your adjustments.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-3d` (**3D Stage**) in **Plugins → Official plugins**. Built on MIT Three.js; not bundled or auto-installed. [Setup & workflow](website/en/3d.md).
+
+## Built-in workspace tools for engineering
+
+Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files**, **Terminal**, and **Git** panels (plus multi-tab **Web Preview** in the desktop app) for software engineering workflows—so inspecting files, reviewing diffs, and running tests stay right beside your conversation.
 
 | Review before committing | Verify in a real terminal |
 | --- | --- |
@@ -36,61 +107,17 @@ npx pi-webapp
 
 *Click any image for full size. Screenshots use an isolated demo repository. The terminal really runs its two regression tests; no provider credentials or private project data are used. [How these images are made](assets/readme/README.md).*
 
-## Excalidraw: turn conversations into editable diagrams
-
-**Describe it → refine it → keep it.** Ask Pi for an architecture diagram, flowchart, or concept sketch. The drawing appears in the conversation; **Edit** opens the native Excalidraw canvas—not a flattened image.
-
-[![Fullscreen Excalidraw canvas showing a three-zone architecture diagram alongside the bottom-right Floating Chat window](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
-
-*Real plugin UI with a seeded example, not a live model transcript. Click the image for full size.*
-
-- **Create in context:** describe the drawing in the main conversation, without opening another drawing service.
-- **Make it yours:** move shapes, edit labels, adjust layout, and use native undo/redo.
-- **Keep the result:** save editable `.excalidraw` source to the workspace or export a PNG from the editor.
-
-**Optional plugin:** explicitly install and enable `@chengzhiyi/pi-excalidraw` in **Plugins → Official plugins**, using an available compatible release. It is not bundled or auto-installed, and needs no drawing-service account. [Setup, saving & recovery](docs/diagrams.md).
-
-## OpenPencil: design screens with Pi, on a real design canvas
-
-**Ask → see it land → undo or refine.** Ask Pi for a login screen, a dashboard, or a component. Its changes appear on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas as it makes them, with the changed frames selected and an **Undo** for the latest one.
-
-[![Fullscreen OpenPencil canvas displaying three FinTech screens with the Undo toast and bottom-right Floating Chat window](assets/readme/openpencil.png)](assets/readme/openpencil.png)
-
-*Real plugin UI with a scripted agent turn, not a live model transcript. Click the image for full size.*
-
-- **A full design editor:** frames, auto layout, components, pen, text, boolean operations, pages and layers, plus Code (JSX / React + Tailwind / HTML) and Lint (design check) panels and PNG/JPG/WebP/SVG export.
-- **Stay in charge:** Pi sends typed operations, never code. Lock layers or limit Pi to the selection; undo, saving and locking are yours only, and Pi can't overwrite edits it hasn't seen.
-- **Preview it live:** **Preview** runs the design on the canvas, with buttons, switches, sliders, tabs and text fields working as real controls.
-- **Keep it in your repo:** save designs as `.fig` files under `designs/` in the workspace and commit them with the rest of your code.
-
-**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi does that job. Not in a stable release yet. [Install, design & save](docs/en/design.md).
-
-## Video: make and refine films with OpenFilm
-
-**Describe it → refine in Studio → keep iterating.** Ask Pi to build a narrated or animated video in HTML, preview frames, and render MP4/MOV/WebM. Open the embedded **OpenFilm Studio** to adjust timing and layout yourself—Pi merges and preserves your manual edits when it continues working.
-
-[![Fullscreen OpenFilm Studio with dark-gradient teaser scenes, timeline strip, and bottom-right Floating Chat window](assets/readme/video.png)](assets/readme/video.png)
-
-*Real OpenFilm Studio UI with a seeded two-scene teaser, not a live model transcript. Click the image for full size.*
-
-- **Agent + Studio together:** Pi generates and updates the film project while you fine-tune visually in Studio without losing edits.
-- **Inspect and render:** Pi can capture frame previews (`video_look`) and run multi-worker renders up to 4K (`video_render`).
-- **Workspace native:** films live right in your project directory so you can version and iterate alongside your code.
-
-**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](docs/en/video.md).
-
 ## Core features
 
 | Capability | What you can do |
 | --- | --- |
-| **Live agent conversations** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project directory before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
-| **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and use native **`/tree` branch navigation** (with bookmark labels, filters, rewind-and-edit, and a docked Markdown preview). |
-| **Files beside the conversation** | Browse the workspace, search by name or content (`?`), view Git status colors, follow file links from chat, **edit and save code/text/Markdown directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
-| **Real integrated terminals** | Run interactive shells in the workspace, use Ctrl+C, approve Pi-proposed terminal commands, and keep processes and output when switching chats or panels. |
-| **Git review and workflow** | Review changes and inline diffs, stage/unstage files, commit the staged index (with opt-in co-authorship), create/switch local branches, and explore commit history with a branch graph. |
-| **A flexible workbench** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen tool panels, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
-| **Models, skills, and plugins** | Configure providers and models, manage Pi packages/extensions/skills, and toggle bundled Files, Terminal, and Git capabilities. Optional official plugins add **Excalidraw** diagrams, **OpenPencil** UI design, and **Video** (OpenFilm). |
-| **Browser and desktop entry points** | Use the background launcher, open `/web` from Pi's terminal, or launch the Electron desktop app with bundled Node/Pi and Web Preview. |
+| **Live personal Agent** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project folders before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
+| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, **3D Stage** interactive Three.js scenes, and compatible third-party Web plugins). |
+| **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and explore alternatives with native **`/tree` branch navigation** (bookmark labels, filters, rewind-and-edit, and docked Markdown preview). |
+| **Flexible co-creation layout** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen plugin canvases, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
+| **Local files beside the conversation** | Browse the workspace, search by name or content (`?`), follow file links from chat, **edit and save Markdown/text/code directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
+| **Integrated terminals & Git workflow** | Run interactive shells with Ctrl+C and command approval, keep processes alive when switching chats, review inline diffs, stage/commit changes, switch branches, and browse commit history. |
+| **Browser and desktop entry points** | Launch locally with `npx pi-webapp`, open `/web` from Pi's terminal, or run the Electron desktop app with bundled Node/Pi and Web Preview. |
 
 > Chats run independently, but files and Git changes in the same worktree are shared. Switching chats does not stop work; stopping the service ends its background tasks. Terminals and agent tools run with your system permissions, not in a sandbox.
 
@@ -98,7 +125,7 @@ npx pi-webapp
 
 ### Web: run one command
 
-Requires **Node.js 22.19+** and npm. Run in your project directory:
+Requires **Node.js 22.19+** and npm. Run in your workspace directory:
 
 ```bash
 npx pi-webapp
@@ -109,8 +136,8 @@ The launcher starts a local background service with the package's pinned **Pi SD
 On headless machines, it prints the local address. Set `PI_WEBAPP_AUTO_OPEN=0` to disable automatic browser opening.
 
 1. Open **Settings → Models** to configure a provider and choose a model you have access to.
-2. Select or add a workspace, then start a conversation.
-3. Open the conversation's upper-right tool panel to explore **Files**, **Terminal**, or **Git changes** alongside the agent.
+2. Select or add a local workspace folder, then start a conversation.
+3. Open **Plugins → Official plugins** to install interactive plugins (**Excalidraw**, **OpenPencil**, **Video**, **Sheets**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
 
 Model access is required separately; a local interface does not mean offline inference. Keep token-bearing local URLs private and do not expose the service directly to the public internet.
 
@@ -121,7 +148,7 @@ npx pi-webapp stop     # Stop the service after active work finishes
 
 Prefer a global command? Run `npm install -g pi-webapp`, then `pi-webapp`.
 
-**Updates:** npm-launcher installations support **Settings → General → App updates → Update and restart**, with rollback if the new service fails to start. Finish active work first. Source checkouts and terminal `/web` sessions show version information but cannot restart from the page. See the [update guide](docs/en/updates.md).
+**Updates:** npm-launcher installations support **Settings → General → App updates → Update and restart**, with rollback if the new service fails to start. Finish active work first. Source checkouts and terminal `/web` sessions show version information but cannot restart from the page. See the [update guide](website/en/updates.md).
 
 ### Already using Pi in a terminal?
 
@@ -161,7 +188,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 
 ## Architecture highlights
 
-**Shared React workbench → local Node host → Pi execution.** This is a local, modular application—not a microservice cluster. Pi owns agent execution and session persistence; pi-webapp adds the interface, session orchestration, and workspace capabilities.
+**Shared React workbench → local Node host → Pi execution.** This is a local, modular application—not a microservice cluster. Pi owns agent execution and session persistence; pi-webapp adds the personal workbench interface, session orchestration, and zero-intrusion plugin host.
 
 [![Five-layer system architecture: Launchers & Shells, Browser Workbench, Host Server Core, Capability Plugins & Contracts (with optional Hosted Workers), and Runtime & Ecosystem](assets/readme/architecture-en.png)](assets/readme/architecture-en.png)
 
@@ -176,7 +203,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | **Guardrails at the host boundary** | Loopback transport uses token/origin checks; file previews enforce workspace and symlink boundaries. Git writes reject stale state and coordinate known chats sharing the worktree. These checks are not an OS sandbox. |
 | **One UI across entry points** | React + TypeScript power the workbench, Vite/esbuild bundle the app, and Electron provides the desktop shell without a separate conversation UI. |
 
-**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), and video authoring to `@chengzhiyi/pi-video` (OpenFilm), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
+**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), and spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
 
 ### Source map
 
@@ -193,12 +220,12 @@ Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin
 
 ## Guides & development
 
-- **New users:** [Quick start](docs/en/getting-started.md) · [Conversations](docs/en/conversation.md) · [Sessions and workspaces](docs/en/sessions.md) · [Files, terminal and Git](docs/en/workspace-tools.md) · [Diagrams](docs/en/diagrams.md) · [UI design](docs/en/design.md) · [Video](docs/en/video.md)
-- **Configuration:** [Overview](docs/en/configuration.md) · [Models and providers](docs/en/models.md) · [Packages, skills and plugins](docs/en/extensions.md) · [Updates](docs/en/updates.md) · [Security and privacy](docs/en/security.md)
-- **Help and reference:** [Troubleshooting](docs/en/troubleshooting.md) · [FAQ](docs/en/faq.md) · [Command line](docs/en/reference/cli.md) · [Environment variables](docs/en/reference/environment.md)
-- **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](docs/en/developers.md)
+- **New users:** [Quick start](website/en/getting-started.md) · [Conversations](website/en/conversation.md) · [Sessions and workspaces](website/en/sessions.md) · [Files, terminal and Git](website/en/workspace-tools.md) · [Diagrams](website/en/diagrams.md) · [UI design](website/en/design.md) · [Video](website/en/video.md)
+- **Configuration:** [Overview](website/en/configuration.md) · [Models and providers](website/en/models.md) · [Packages, skills and plugins](website/en/extensions.md) · [Updates](website/en/updates.md) · [Security and privacy](website/en/security.md)
+- **Help and reference:** [Troubleshooting](website/en/troubleshooting.md) · [FAQ](website/en/faq.md) · [Command line](website/en/reference/cli.md) · [Environment variables](website/en/reference/environment.md)
+- **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](website/en/developers.md)
 
-The guides are also built as a searchable site with `npm run docs:build` (preview it with `npm run docs:dev`, after `npm --prefix docs ci`). They are written as VitePress pages under `docs/en/` (Chinese in `docs/zh/`) and published at <https://pi.emath.top>.
+The guides are also built as a searchable site with `npm run docs:build` (preview it with `npm run docs:dev`, after `npm --prefix website ci`). They are written as VitePress pages under `website/en/` (Chinese in `website/zh/`) and published at <https://pi.emath.top>.
 
 The guides follow the source tree; installed versions may differ. For desktop availability, use the verified release links above and their release notes.
 

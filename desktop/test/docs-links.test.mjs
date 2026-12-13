@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { docsUrl, isDocsAddress, issuesUrl } from "../docs-links.mjs";
+import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-links.mjs";
 
 const builder = createRequire(import.meta.url)("../builder.cjs");
 
 test("the docs link helper ships inside the desktop application", () => {
-  assert.ok(builder.files.includes("docs-links.mjs"));
+  assert.ok(builder.files.includes("dist/main.mjs"));
 });
 
 test("documentation pages follow the interface language", () => {
@@ -26,7 +26,7 @@ test("only the official documentation origin skips the external-link prompt", ()
 });
 
 test("the native Help menu opens the official documentation", async () => {
-  const source = await readFile(new URL("../main.mjs", import.meta.url), "utf8");
+  const source = await readFile(new URL("../src/main.mjs", import.meta.url), "utf8");
   assert.match(source, /role: "help"/);
   for (const page of ["home", "quickStart", "troubleshooting"]) assert.ok(source.includes(`docsUrl("${page}"`), page);
   assert.ok(source.includes("openInBrowser(issuesUrl)"));

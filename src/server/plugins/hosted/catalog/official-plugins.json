@@ -1,0 +1,189 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "@chengzhiyi/pi-excalidraw",
+      "name": "Excalidraw",
+      "icon": "drawing",
+      "description": {
+        "zh": "本地手绘画布、AI 绘图及工作区图稿。按需安装。",
+        "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "legacy", "panels", "messages"],
+      "reviewed": "Policy reviewed against package 6328c63.",
+      "policy": {
+        "tools": {
+          "excalidraw_read_me": "reference",
+          "excalidraw_create_view": "view",
+          "diagram_reference": "reference",
+          "diagram_create": "create",
+          "diagram_read": "read",
+          "diagram_patch": "patch"
+        },
+        "readonlyActions": ["read", "reference"],
+        "actions": ["list", "new", "open", "import", "get", "focus", "sync", "initialize", "accept", "reject", "save"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Excalidraw", "description": { "zh": "绘制流程图和手绘草图", "en": "Draw diagrams and freehand sketches" }, "kind": "workspace", "category": "design" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
+          "toolViews": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
+          "panelAlias": { "prefix": "diagram:", "kind": "editor", "title": "Excalidraw" }
+        }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-pencil",
+      "name": "OpenPencil",
+      "icon": "design",
+      "description": {
+        "zh": "基于 OpenPencil 的 UI 设计：编辑工作区里的 .fig 设计稿，agent 的修改直接出现在画布上，可随时撤销。按需安装。",
+        "en": "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.0.2",
+      "requiredCapabilities": ["state", "workspace", "panels", "browser.wasm"],
+      "reviewed": "The tool set is deliberately small. Agent changes apply directly as new revisions; undoing one (revert), saving, syncing and locking stay human-only. accept/reject remain for proposals stored by older builds. import turns a file the person picked (.fig/.jam/.pen/.drawio) into a new design; upload carries an action input over the 2 MB request limit in chunks (bounded and owned by the uploading session in the plugin). A checkpoint freeze may flush a person's first edits in an empty workspace, which creates their design.",
+      "policy": {
+        "tools": {
+          "pencil_read_me": "reference",
+          "pencil_status": "status",
+          "pencil_inspect": "inspect",
+          "pencil_render": "render",
+          "pencil_apply_changes": "apply"
+        },
+        "readonlyActions": ["reference", "status", "inspect", "render"],
+        "actions": ["list", "get", "accept", "reject", "revert", "save", "open", "import", "upload", "create", "rename", "selection", "sync", "lock"],
+        "checkpointActions": ["get", "list", "sync", "create"],
+        "contribution": {
+          "entry": { "label": "OpenPencil", "description": { "zh": "设计界面与组件", "en": "Design interfaces and components" }, "kind": "workspace", "category": "design" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["pencil_apply_changes"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "pencil:", "kind": "editor", "title": "OpenPencil" }
+        },
+        "browser": { "wasm": true },
+        "workspace": { "files": [{ "extension": ".fig", "binary": true, "maxBytes": 67108864, "createDirectory": "designs" }] },
+        "runtime": { "invokeTimeoutMs": 120000 }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-video",
+      "name": "Video",
+      "icon": "video",
+      "description": {
+        "zh": "基于 OpenFilm 的视频：agent 生成视频，你在 Studio 里手动调整，agent 接着改也不会丢掉你的修改。需要 ffmpeg；首次使用时下载 OpenFilm 和它的浏览器（约 130 MB）。",
+        "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["panels", "jobs", "browser.frames", "tool.images"],
+      "policy": {
+        "tools": { "video_open": "open", "video_look": "look", "video_render": "render", "video_job": "job", "video_manual": "manual" },
+        "readonlyActions": ["look", "job", "manual"],
+        "actions": ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+        "checkpointActions": [],
+        "contribution": {
+          "entry": { "label": "Video", "description": { "zh": "视频", "en": "Video" }, "kind": "workspace", "category": "design" },
+          "panels": ["workspace"],
+          "artifactTools": [],
+          "toolViews": [],
+          "panelAlias": { "prefix": "video:", "kind": "workspace", "title": "Video" }
+        },
+        "browser": { "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
+        "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
+        "runtime": { "invokeTimeoutMs": 60000 }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-sheets",
+      "name": "Sheets",
+      "description": {
+        "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。按需安装。",
+        "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 spreadsheet plugin built on Apache-2.0 Univer Sheets core (bundled offline, zero external network requests). Five agent tools (sheet_read readonly; sheet_create, sheet_import_csv, sheet_patch, sheet_export write) never silently overwrite human-edited cells; conflict resolution (resolve_proposal), cell lock controls, undo (revert), saving, local file import/export, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "sheet_read": "read",
+          "sheet_create": "create_tool",
+          "sheet_import_csv": "import_csv",
+          "sheet_patch": "patch",
+          "sheet_export": "export_tool"
+        },
+        "readonlyActions": ["read"],
+        "actions": ["list", "get", "create", "open", "import_file", "upload", "sync", "lock_cells", "unlock_cells", "resolve_proposal", "revert", "rename", "save", "export_bytes"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Sheets", "description": { "zh": "电子表格、公式计算与 CSV/XLSX 导入导出", "en": "Spreadsheets, live formulas, and CSV/XLSX import/export" }, "kind": "workspace", "category": "workspace" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" }
+        },
+        "browser": { "allow": ["clipboard-read", "clipboard-write"] },
+        "workspace": {
+          "files": [
+            { "extension": ".xlsx", "binary": true, "maxBytes": 67108864, "createDirectory": "sheets" },
+            { "extension": ".csv", "binary": false, "maxBytes": 67108864, "createDirectory": "sheets" },
+            { "extension": ".pisheet", "binary": false, "maxBytes": 67108864, "createDirectory": "sheets" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
+        "downloads": { "extensions": ["xlsx", "csv", "pisheet", "json"] },
+        "recovery": { "draftPrefix": "pi-sheet:", "draftExtension": ".pisheet" }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-3d",
+      "name": "3D Stage",
+      "icon": "design",
+      "description": {
+        "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放内置动画、子部件独立操控与点击交互，人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。按需安装。",
+        "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Six agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff readonly; scene3d_create, scene3d_patch, scene3d_save write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "scene3d_guide": "guide",
+          "scene3d_read": "read",
+          "scene3d_create": "create",
+          "scene3d_patch": "patch",
+          "scene3d_save": "save",
+          "scene3d_video_handoff": "video_handoff"
+        },
+        "readonlyActions": ["guide", "read", "video_handoff"],
+        "actions": ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "3D Stage", "description": { "zh": "3D 交互舞台、动效编排与视频导出", "en": "Interactive 3D stage, motion & video export" }, "kind": "workspace", "category": "design" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["scene3d_create", "scene3d_patch"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" }
+        },
+        "browser": { "allow": ["clipboard-write", "fullscreen"] },
+        "workspace": {
+          "files": [
+            { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" },
+            { "extension": ".glb", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
+        "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
+        "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
+      }
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { projectEntry } from "../../src/host/server/sessions/view.ts";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { projectEntry } from "../../src/server/sessions/view.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
 test("subagent notifications stay compact in chat and show their result preview in the trajectory", async ({ page }) => {

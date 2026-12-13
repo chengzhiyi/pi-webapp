@@ -1,4 +1,4 @@
-import type { BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import type { BridgeHost } from "../../src/server/transport/bridge.ts";
 
 /** Explicit no-plugin inventory for fake hosts, not a fallback for production. */
 export const emptyHosted: NonNullable<BridgeHost["hosted"]> = {

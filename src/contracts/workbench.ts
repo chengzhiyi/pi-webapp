@@ -27,7 +27,7 @@ export interface TabContextReport { detail?: string; reference?: string }
 export interface WorkbenchPanelContribution {
   kind: string;
   component: ComponentType<WorkbenchPanelProps>;
-  title?: (contentId: string, fallback: string) => ReactNode;
+  title?: (contentId: string, fallback: string, resource?: WorkbenchPanelProps["resource"]) => ReactNode;
 }
 export type WorkbenchEntryCategory = "workspace" | "design";
 export function isWorkbenchEntryCategory(value: unknown): value is WorkbenchEntryCategory {
@@ -39,6 +39,8 @@ export interface WorkbenchEntry {
   description: WebLocalizedText;
   kind: string;
   multiple?: boolean;
+  /** When false, the entry stays enabled even when no workspace directory is selected. Defaults to true. */
+  requiresWorkspace?: boolean;
   /** The host localizes, orders and lays out the groups. Omitted categories go under Other tools. */
   category?: WorkbenchEntryCategory;
   icon: ComponentType<{ size?: number }>;

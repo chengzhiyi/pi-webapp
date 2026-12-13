@@ -2,6 +2,7 @@ import { test, expect, chromium } from "@playwright/test";
 import { readFile, writeFile, rm } from "node:fs/promises";
 import { hostedParity, boxes } from "../helpers/hosted-parity.ts";
 
+// biome-ignore lint/correctness/noEmptyPattern: Playwright requires an object destructuring pattern for the first argument.
 test("diagnostic: HTTP/1.1 socket-pool evidence for the legacy per-view long polls", async ({}, info) => {
   test.skip(!process.env.HOSTED_TRANSPORT_DIAGNOSE_LEGACY || !process.env.HOSTED_EXCALIDRAW_TGZ, "Explicit baseline diagnostic only");
   test.setTimeout(100_000);

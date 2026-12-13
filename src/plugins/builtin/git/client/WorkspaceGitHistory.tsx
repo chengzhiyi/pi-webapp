@@ -3,8 +3,8 @@ import type { GitPanelModel } from "./git-panel-model.ts";
 import { layoutGitGraph } from "./git-graph.ts";
 import { workspaceGitApi } from "./workspace-git-api.ts";
 import { useWorkspaceGit } from "./use-workspace-git.ts";
-import { localize as t, useLocale } from "../../../../../web/src/ui/locale/preference.ts";
-import filesCss from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import { localize as t, useLocale } from "#ui/locale/preference.ts";
+import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import css from "./workspace-git-history.module.css";
 
 export const WorkspaceGitHistory = memo(function WorkspaceGitHistory({ sessionId, visible, idle, model, onCommit }: {

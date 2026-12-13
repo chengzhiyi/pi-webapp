@@ -1,6 +1,6 @@
 import { defineWebPlugin } from "@chengzhiyi/pi-web-protocol";
-import type { WorkbenchPluginDefinition } from "../../../../contracts/workbench.ts";
-import { IconBranchOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
+import type { WorkbenchPluginDefinition } from "#contracts/workbench.ts";
+import { IconBranchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { WorkspaceGit } from "./WorkspaceGit.tsx";
 import { WorkspaceGitCommit, WorkspaceGitCommitDiff } from "./WorkspaceGitCommit.tsx";
 import { WorkspaceGitDiff } from "./WorkspaceGitDiff.tsx";

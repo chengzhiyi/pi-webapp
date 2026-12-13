@@ -4,8 +4,8 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DesktopBackend } from "../backend.mjs";
-import { writeDesktopRelease } from "../managed-release.mjs";
+import { DesktopBackend } from "../src/app/backend.mjs";
+import { writeDesktopRelease } from "../../shared/release/managed-release.mjs";
 import { stageRuntime } from "./fixtures/runtime.mjs";
 
 const token = "h".repeat(32);

@@ -13,7 +13,7 @@ test.beforeAll(async () => {
       contents: `
         import { act, createElement, useEffect } from "react";
         import { createRoot } from "react-dom/client";
-        import { usePiBridge } from "./src/host/client/pi-bridge.ts";
+        import { usePiBridge } from "./src/client/bridge/pi-bridge.ts";
 
         globalThis.IS_REACT_ACT_ENVIRONMENT = true;
         const streams = [], queries = [], connections = [];

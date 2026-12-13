@@ -1,0 +1,697 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { startBridge } from "../../src/server/transport/bridge.ts";
+import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
+import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
+import type { Event } from "@sentry/core";
+
+const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
+
+function fixture(): SessionView {
+  return {
+    schemaVersion: 1,
+    sessionId: "session-a",
+    cwd: "/tmp/pi-project",
+    name: "当前会话",
+    model: "example/model",
+    thinkingLevel: "medium",
+    thinkingLevels: ["off", "medium"],
+    idle: true,
+    contextUsage: null,
+    messages: [],
+    pluginEntries: [],
+  };
+}
+
+const capabilities = {
+  workspaces: async () => ({ items: [], activeId: null, sessions: [] }),
+  async addWorkspace() {},
+  async selectWorkspace() {},
+  async newSessionInWorkspace() {},
+  async removeWorkspace() {},
+  async selectSession() {},
+  models: () => [{ provider: "example", id: "model", name: "Example model" }],
+  async setModel() {},
+  async setThinkingLevel() {},
+  config: () => ({ projectTrusted: true, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+  async updateConfig() { return this.config(); },
+};
+
+test('message delivery validates modes, auth, session identity and pending approval gates', async () => {
+  let idle = false, reviewing = false;
+  const deliveries: unknown[] = [];
+  const bridge = await startBridge({ ...capabilities,
+    snapshot: () => ({ ...fixture(), idle, interactions: reviewing ? [{ requestId: 'review', sessionId: 'session-a', pluginId: 'plan', kind: 'review', data: {} }] : [] }),
+    send(_id, _text, _images, _correlation, delivery) { deliveries.push(delivery); }, abort() {}, async newSession() {},
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, 'Content-Type': 'application/json', Origin: url.origin };
+    const request = (body: object, selectedHeaders = headers) => fetch(`${url.origin}/api/message`, { method: 'POST', headers: selectedHeaders, body: JSON.stringify({ sessionId: 'session-a', text: 'More instructions', ...body }) });
+    assert.equal((await request({ delivery: 'steer' }, { ...headers, Authorization: 'Bearer invalid' })).status, 401);
+    assert.equal((await request({ delivery: 'followUp' }, { ...headers, Origin: 'https://example.com' })).status, 403);
+    assert.equal((await request({ sessionId: 'session-b', delivery: 'followUp' })).status, 409);
+    for (const delivery of ['immediate', '', null, {}, 1]) assert.equal((await request({ delivery })).status, 400);
+    assert.equal((await request({})).status, 409);
+    assert.equal((await request({ delivery: 'steer', text: '/new' })).status, 409);
+    reviewing = true;
+    for (const delivery of ['steer', 'followUp']) assert.equal((await request({ delivery })).status, 409);
+    idle = true;
+    assert.equal((await request({})).status, 409);
+    reviewing = false;
+    assert.equal((await request({ delivery: 'followUp' })).status, 202, 'explicit delivery survives a run settling just before submit');
+    idle = false;
+    assert.equal((await request({ delivery: 'steer' })).status, 202);
+    assert.deepEqual(deliveries, ['followUp', 'steer']);
+    idle = true;
+    assert.equal((await request({})).status, 202, 'ordinary idle sends stay compatible');
+  } finally { await bridge.close(); }
+});
+
+test('abort awaits the host and reports asynchronous cancellation errors', async () => {
+  let fail = true;
+  let settled = false;
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, async newSession() {},
+    async abort() { await new Promise(resolve => setImmediate(resolve)); if (fail) throw new Error('Pause failed'); settled = true; },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, 'Content-Type': 'application/json', Origin: url.origin };
+    const request = () => fetch(`${url.origin}/api/abort`, { method: 'POST', headers, body: JSON.stringify({ sessionId: 'session-a' }) });
+    const rejected = await request();
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).error, 'Pause failed');
+    fail = false;
+    assert.equal((await request()).status, 202);
+    assert.equal(settled, true);
+  } finally { await bridge.close(); }
+});
+
+test('resume is an authenticated control action that never calls the user-message sender', async () => {
+  let paused = true, idle = true, reviewing = false, fail = false, resumes = 0;
+  let correlation: { operationId?: string; requestId?: string } | undefined;
+  const bridge = await startBridge({ ...capabilities,
+    snapshot: () => ({ ...fixture(), idle, paused, interactions: reviewing ? [{ requestId: 'review', sessionId: 'session-a', pluginId: 'plan', kind: 'review', data: {} }] : [] }),
+    send() { throw new Error('Resume must not send a user message'); }, abort() {}, async newSession() {},
+    async resume(_sessionId, received) { if (fail) throw new Error('Resume failed'); correlation = received; resumes++; idle = false; },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, 'Content-Type': 'application/json', Origin: url.origin };
+    const request = (sessionId = 'session-a', selectedHeaders = headers) => fetch(`${url.origin}/api/resume`, { method: 'POST', headers: selectedHeaders, body: JSON.stringify({ sessionId }) });
+    assert.equal((await request('session-a', { ...headers, Authorization: 'Bearer invalid' })).status, 401);
+    assert.equal((await request('session-a', { ...headers, Origin: 'https://example.com' })).status, 403);
+    assert.equal((await request('session-b')).status, 409);
+    paused = false;
+    assert.equal((await request()).status, 409);
+    paused = true; reviewing = true;
+    assert.equal((await request()).status, 409);
+    reviewing = false; fail = true;
+    const failed = await request();
+    assert.equal(failed.status, 400);
+    assert.equal((await failed.json()).error, 'Resume failed');
+    fail = false;
+    const accepted = await request();
+    assert.equal(accepted.status, 202);
+    assert.equal(correlation?.operationId, accepted.headers.get('X-Operation-ID'));
+    assert.equal(correlation?.requestId, accepted.headers.get('X-Request-ID'));
+    assert.match(correlation?.operationId ?? '', /^[a-f0-9-]{36}$/);
+    assert.equal((await request()).status, 409, 'a repeated click must not start another run');
+    assert.equal(resumes, 1);
+  } finally { await bridge.close(); }
+});
+
+test("telemetry config is authenticated; unexpected request errors preserve status and carry correlated Sentry IDs", async () => {
+  const events: Event[] = [];
+  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
+    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() { throw new Error("send failed token=private"); }, abort() {}, async newSession() {} }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
+    assert.equal((await fetch(`${url.origin}/api/telemetry/config`)).status, 401);
+    const config = await fetch(`${url.origin}/api/telemetry/config`, { headers });
+    assert.equal((await config.json()).dsn, "https://public@example.com/12");
+    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self' https:\/\/example.com;/);
+    const response = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "private prompt" }) });
+    assert.equal(response.status, 400);
+    const error = await response.json();
+    assert.equal(error.requestId, headers["X-Request-ID"]);
+    assert.equal(error.operationId, headers["X-Operation-ID"]);
+    assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    assert.equal(error.errorCode, "unexpected_error");
+    const invalid = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "" }) });
+    assert.equal((await invalid.json()).errorCode, "validation_error");
+    assert.equal((await fetch(`${url.origin}/assets/app.js.map`)).status, 404);
+  } finally { await bridge.close(); }
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.contexts?.diagnostic?.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.ok(!JSON.stringify(events).includes("private prompt"));
+});
+
+test("directory validation returns validation_error without Sentry events; filesystem failures remain reported", async () => {
+  const events: Event[] = [];
+  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
+    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  });
+  const directory = await mkdtemp(join(tmpdir(), "pi-directory-validation-"));
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const request = (route: string, body: object) => fetch(`${url.origin}${route}`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", ...body }) });
+    for (const [route, body, message] of [
+      ["/api/directory/list", { path: "." }, "目录路径必须是绝对路径"],
+      ["/api/directory/create", { path: ".", name: "child" }, "父目录路径必须是绝对路径"],
+      ["/api/directory/create", { path: directory, name: "../child" }, "文件夹名称无效"],
+    ] as const) {
+      const response = await request(route, body);
+      assert.equal(response.status, 400);
+      const error = await response.json();
+      assert.equal(error.error, message);
+      assert.equal(error.errorCode, "validation_error");
+      assert.equal(error.errorId, undefined);
+    }
+    await telemetry.flush();
+    assert.equal(events.length, 0);
+    const failure = await request("/api/directory/list", { path: join(directory, "missing") });
+    assert.equal(failure.status, 400);
+    const error = await failure.json();
+    assert.equal(error.errorCode, "unexpected_error");
+    assert.match(error.errorId, /^[a-f0-9]{32}$/);
+  } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.contexts?.diagnostic?.route, "/api/directory/list");
+});
+
+test("plugin execution errors never upload unquoted user input", async () => {
+  const events: Event[] = [];
+  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
+    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    async invokePluginAction(_sessionId, _pluginId, _action, input) { throw new Error(`Cannot process ${(input as { text: string }).text}`); },
+  }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const response = await fetch(`${url.origin}/api/plugin-action`, { method: "POST",
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin },
+      body: JSON.stringify({ sessionId: "session-a", pluginId: "example", action: "run", input: { text: "my private unquoted draft" } }),
+    });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).errorId, /^[a-f0-9]{32}$/);
+  } finally { await bridge.close(); }
+  assert.equal(events.length, 1);
+  assert.ok(!JSON.stringify(events).includes("my private unquoted draft"));
+});
+
+test("requires the token to read the current session or send a message", async () => {
+  const sent: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send(_sessionId, text) { sent.push(text); },
+    abort() {},
+    async newSession() {},
+  }, webRoot);
+  try {
+    assert.equal(bridge.protocolVersion, 7);
+    const url = new URL(bridge.url);
+    const token = url.hash.slice(1);
+    const unauthorized = await fetch(`${url.origin}/api/session`);
+    assert.equal(unauthorized.status, 401);
+    const blockedPost = await fetch(`${url.origin}/api/message`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: "session-a", text: "must not send" }),
+    });
+    assert.equal(blockedPost.status, 401);
+    assert.deepEqual(sent, []);
+
+    const snapshot = await fetch(`${url.origin}/api/session`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(snapshot.status, 200);
+    assert.match(snapshot.headers.get("content-security-policy") ?? "", /img-src 'self' data: blob:/);
+    assert.equal((await snapshot.json()).sessionId, "session-a");
+    const accepted = await fetch(`${url.origin}/api/message`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: url.origin },
+      body: JSON.stringify({ sessionId: "session-a", text: "hello" }),
+    });
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(sent, ["hello"]);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("Web plugin actions require the active authenticated session", async () => {
+  const calls: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    plugins: () => ({ plugins: [{ id: "@example/plan", client: "/plugins/%40example%2Fplan/client.js" }], errors: [] }),
+    async invokePluginAction(_sessionId, pluginId, action) { calls.push(`${pluginId}/${action}`); return { enabled: true }; },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const body = (sessionId: string) => JSON.stringify({ sessionId, pluginId: "@example/plan", action: "plan.setMode", input: { enabled: true } });
+    assert.equal((await fetch(`${url.origin}/api/plugins`)).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/plugin-action`, { method: "POST", headers: { "Content-Type": "application/json" }, body: body("session-a") })).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/plugin-action`, { method: "POST", headers, body: body("session-b") })).status, 409);
+    assert.deepEqual(calls, []);
+    const accepted = await fetch(`${url.origin}/api/plugin-action`, { method: "POST", headers, body: body("session-a") });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { value: { enabled: true } });
+    assert.deepEqual(calls, ["@example/plan/plan.setMode"]);
+  } finally { await bridge.close(); }
+});
+
+test("update endpoints require authorization and restart only after a validated request", async () => {
+  let restarts = 0;
+  let idle = true;
+  const bridge = await startBridge({
+    ...capabilities, snapshot: () => ({ ...fixture(), idle }), send() {}, abort() {}, async newSession() {},
+    selfUpdate: {
+      async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true }; },
+      async runningVersion() { return "0.1.0"; },
+      async prepare() { return { version: "0.2.0", launcher: "/validated/launcher.mjs" }; },
+      async requestRestart() { restarts++; },
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    assert.equal((await fetch(`${url.origin}/api/update`)).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/update`, { headers })).status, 200);
+    assert.deepEqual(await (await fetch(`${url.origin}/api/update/version`, { headers })).json(), { current: "0.1.0", desktopProtocolVersion: 1 });
+    const stale = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "other" }) });
+    assert.equal(stale.status, 409);
+    assert.equal(restarts, 0);
+    idle = false;
+    const busy = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(busy.status, 409);
+    idle = true;
+    const accepted = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(accepted.status, 202);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(restarts, 1);
+  } finally { await bridge.close(); }
+});
+
+test("supervised restart preserves the browser port and token", async () => {
+  const host = { ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} };
+  const first = await startBridge(host, webRoot);
+  const address = new URL(first.url);
+  await first.close();
+  const beforePort = process.env.PI_WEBAPP_RESTART_PORT;
+  const beforeToken = process.env.PI_WEBAPP_RESTART_TOKEN;
+  process.env.PI_WEBAPP_RESTART_PORT = address.port;
+  process.env.PI_WEBAPP_RESTART_TOKEN = address.hash.slice(1);
+  try {
+    const restarted = await startBridge(host, webRoot);
+    try { assert.equal(restarted.url, first.url); }
+    finally { await restarted.close(); }
+  } finally {
+    if (beforePort === undefined) delete process.env.PI_WEBAPP_RESTART_PORT;
+    else process.env.PI_WEBAPP_RESTART_PORT = beforePort;
+    if (beforeToken === undefined) delete process.env.PI_WEBAPP_RESTART_TOKEN;
+    else process.env.PI_WEBAPP_RESTART_TOKEN = beforeToken;
+  }
+});
+
+test("serves historical message images only for the active authenticated session", async () => {
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    image(_sessionId, messageId, index) { return messageId === "user-1" && index === 1 ? { data: bytes, mimeType: "image/png" } : null; },
+    send() {}, abort() {}, async newSession() {},
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const imageUrl = `${url.origin}/api/image?sessionId=session-a&messageId=user-1&index=1`;
+    assert.equal((await fetch(imageUrl)).status, 401);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}` };
+    assert.equal((await fetch(imageUrl.replace("session-a", "session-b"), { headers })).status, 409);
+    assert.equal((await fetch(imageUrl.replace("index=1", "index=2"), { headers })).status, 404);
+    const response = await fetch(imageUrl, { headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  } finally { await bridge.close(); }
+});
+
+test("lists Pi commands and compacts only the active authenticated session", async () => {
+  const compacted: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    commands: () => [{ name: "skill:review", description: "Review code" }],
+    compact(sessionId) { if (sessionId !== "session-a") throw new Error("会话已切换"); compacted.push(sessionId); },
+    send() {}, abort() {}, async newSession() {},
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    assert.equal((await fetch(`${url.origin}/api/commands`)).status, 401);
+    const commands = await fetch(`${url.origin}/api/commands`, { headers });
+    assert.deepEqual(await commands.json(), [{ name: "skill:review", description: "Review code" }]);
+    const stale = await fetch(`${url.origin}/api/compact`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-b" }) });
+    assert.equal(stale.status, 409);
+    const accepted = await fetch(`${url.origin}/api/compact`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(compacted, ["session-a"]);
+  } finally { await bridge.close(); }
+});
+
+test("rejects wrong origins and stale session targets", async () => {
+  let created = 0;
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send(sessionId) { if (sessionId !== "session-a") throw new Error("会话已切换"); },
+    abort(sessionId) { if (sessionId !== "session-a") throw new Error("会话已切换"); },
+    async newSession(sessionId) { if (sessionId !== "session-a") throw new Error("会话已切换"); created++; },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json" };
+    const wrongOrigin = await fetch(`${url.origin}/api/abort`, {
+      method: "POST", headers: { ...headers, Origin: "https://example.com" }, body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(wrongOrigin.status, 403);
+    const stale = await fetch(`${url.origin}/api/message`, {
+      method: "POST", headers, body: JSON.stringify({ sessionId: "session-b", text: "hello" }),
+    });
+    assert.equal(stale.status, 409);
+    const staleNewSession = await fetch(`${url.origin}/api/new-session`, {
+      method: "POST", headers, body: JSON.stringify({ sessionId: "session-b" }),
+    });
+    assert.equal(staleNewSession.status, 409);
+    const newSession = await fetch(`${url.origin}/api/new-session`, {
+      method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(newSession.status, 202);
+    assert.equal(created, 1);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("streams the current snapshot and later events", async () => {
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot);
+  const url = new URL(bridge.url);
+  const response = await fetch(`${url.origin}/api/events`, {
+    headers: { Authorization: `Bearer ${url.hash.slice(1)}` }, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 200);
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  try {
+    const first = await reader.read();
+    assert.equal(JSON.parse(new TextDecoder().decode(first.value)).type, "snapshot");
+    bridge.publish({ type: "snapshot", session: fixture() });
+    const next = await reader.read();
+    assert.equal(JSON.parse(new TextDecoder().decode(next.value)).session.sessionId, "session-a");
+    bridge.publish({ type: "stream", message: null });
+    const cleared = await reader.read();
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(cleared.value)), { type: "stream", message: null });
+  } finally {
+    await reader.cancel();
+    await bridge.close();
+  }
+});
+
+test("a slow event subscriber cannot build an unbounded queue or delay a draining subscriber", () => {
+  class Response extends EventEmitter {
+    destroyed = false;
+    writableLength = 0;
+    events: string[] = [];
+    write(line: string) { this.writableLength += Buffer.byteLength(line); this.events.push(JSON.parse(line).type); }
+    end(line: string) { this.write(line); this.emit("close"); }
+    destroy() { this.destroyed = true; this.emit("close"); }
+  }
+  const subscribers = new EventSubscribers();
+  const slow = new Response(), fast = new Response();
+  // A large existing transcript still gets a complete first frame; the pending
+  // bytes are checked before writing any subsequent event, not on admission.
+  const snapshot = { type: "snapshot", session: { ...fixture(), name: "x".repeat(5 * 1024 * 1024) } } as const;
+  subscribers.add(slow, snapshot);
+  subscribers.add(fast, snapshot);
+  assert.deepEqual(slow.events, ["snapshot"]);
+  assert.equal(slow.destroyed, false);
+  fast.writableLength = 0;
+  subscribers.publish({ type: "stream", message: null });
+  assert.equal(slow.destroyed, true);
+  assert.deepEqual(slow.events, ["snapshot"]);
+  assert.deepEqual(fast.events, ["snapshot", "stream"]);
+  const reconnected = new Response();
+  subscribers.add(reconnected, { type: "snapshot", session: fixture() });
+  subscribers.close(true);
+  assert.deepEqual(reconnected.events, ["snapshot", "shutdown"]);
+  assert.deepEqual(fast.events, ["snapshot", "stream", "shutdown"]);
+});
+
+test("protects model and configuration actions and validates configuration input", async () => {
+  const selected: string[] = [];
+  const thinking: string[] = [];
+  const opened: string[] = [];
+  const changes: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {}, abort() {}, async newSession() {},
+    async setModel(sessionId, provider, id) { selected.push(`${sessionId}:${provider}/${id}`); },
+    async setThinkingLevel(sessionId, level) { thinking.push(`${sessionId}:${level}`); },
+    async selectSession(workspaceId, id, path) { opened.push(`${workspaceId}:${id}:${path}`); },
+    async updateConfig(change) { changes.push(`${change.scope}:${change.kind}:${change.action}:${change.value}`); return capabilities.config(); },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    assert.equal((await fetch(`${url.origin}/api/models`)).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/config`)).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/models`, { headers })).status, 200);
+    const model = await fetch(`${url.origin}/api/model`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", provider: "example", id: "model" }) });
+    assert.equal(model.status, 202);
+    assert.deepEqual(selected, ["session-a:example/model"]);
+    const effort = await fetch(`${url.origin}/api/thinking-level`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", level: "high" }) });
+    assert.equal(effort.status, 202);
+    assert.deepEqual(thinking, ["session-a:high"]);
+    const missingWorkspace = await fetch(`${url.origin}/api/session/select`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", id: "session-b", path: "/tmp/session-b" }) });
+    assert.equal(missingWorkspace.status, 400);
+    const openedSession = await fetch(`${url.origin}/api/session/select`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", workspaceId: "workspace-b", id: "session-b", path: "/tmp/session-b" }) });
+    assert.equal(openedSession.status, 202);
+    assert.deepEqual(opened, ["workspace-b:session-b:/tmp/session-b"]);
+    const invalid = await fetch(`${url.origin}/api/config`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", scope: "global", kind: "unknown", action: "add", value: "x" }) });
+    assert.equal(invalid.status, 400);
+    const packageInExtensions = await fetch(`${url.origin}/api/config`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", scope: "global", kind: "extensions", action: "add", value: "npm:pi-web-access" }) });
+    assert.equal(packageInExtensions.status, 400);
+    assert.match((await packageInExtensions.json()).error, /包/);
+    const valid = await fetch(`${url.origin}/api/config`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", scope: "project", kind: "skills", action: "add", value: "./skills/demo" }) });
+    assert.equal(valid.status, 200);
+    assert.deepEqual(changes, ["project:skills:add:./skills/demo"]);
+  } finally { await bridge.close(); }
+});
+
+test("web provider login handles a secret prompt without returning the secret", async () => {
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    providers: async () => [{ id: "example", name: "Example", configured: false, storedCredential: false, methods: ["api_key"] }],
+    async loginProvider(_provider, _method, interaction) {
+      const key = await interaction.prompt({ type: "secret", message: "API key" });
+      assert.equal(key, "test-secret-value");
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    assert.equal((await fetch(`${url.origin}/api/providers`)).status, 401);
+    const providers = await fetch(`${url.origin}/api/providers`, { headers });
+    assert.equal(providers.status, 200);
+    const start = await fetch(`${url.origin}/api/provider/login`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", providerId: "example", method: "api_key" }) });
+    assert.equal(start.status, 202);
+    const { id } = await start.json() as { id: string };
+    const statusUrl = `${url.origin}/api/provider/login?id=${id}`;
+    const prompt = await fetch(statusUrl, { headers });
+    assert.equal((await prompt.json()).prompt.type, "secret");
+    const reply = await fetch(`${url.origin}/api/provider/login/respond`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", id, value: "test-secret-value" }) });
+    assert.equal(reply.status, 202);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const complete = await fetch(statusUrl, { headers });
+    const completeText = await complete.text();
+    assert.match(completeText, /"status":"done"/);
+    assert.equal(completeText.includes("test-secret-value"), false);
+  } finally { await bridge.close(); }
+});
+
+test("inline API key connects in one request without exposing the key in login status", async () => {
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    providers: async () => [{ id: "example", name: "Example", configured: false, storedCredential: false, methods: ["api_key"] }],
+    async loginProvider(_provider, _method, interaction) {
+      assert.equal(await interaction.prompt({ type: "secret", message: "API key" }), "sk-inline-test");
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const start = await fetch(`${url.origin}/api/provider/login`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", providerId: "example", method: "api_key", initialSecret: "sk-inline-test" }) });
+    assert.equal(start.status, 202);
+    const { id } = await start.json() as { id: string };
+    await new Promise((resolve) => setImmediate(resolve));
+    const status = await (await fetch(`${url.origin}/api/provider/login?id=${id}`, { headers })).text();
+    assert.match(status, /"status":"done"/);
+    assert.equal(status.includes("sk-inline-test"), false);
+    const invalid = await fetch(`${url.origin}/api/provider/login`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", providerId: "example", method: "oauth", initialSecret: "sk-inline-test" }) });
+    assert.equal(invalid.status, 400);
+  } finally { await bridge.close(); }
+});
+
+test("web provider login relays OAuth device instructions and manual code", async () => {
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    providers: async () => [{ id: "example", name: "Example", configured: false, storedCredential: false, methods: ["oauth"] }],
+    async loginProvider(_provider, _method, interaction) {
+      interaction.notify({ type: "device_code", verificationUri: "https://example.com/activate", userCode: "ABCD" });
+      assert.equal(await interaction.prompt({ type: "manual_code", message: "输入授权码" }), "auth-code");
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const start = await fetch(`${url.origin}/api/provider/login`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", providerId: "example", method: "oauth" }) });
+    assert.equal(start.status, 202);
+    const { id } = await start.json() as { id: string };
+    const statusUrl = `${url.origin}/api/provider/login?id=${id}`;
+    const prompt = await (await fetch(statusUrl, { headers })).json();
+    assert.equal(prompt.event.type, "device_code");
+    assert.equal(prompt.event.userCode, "ABCD");
+    assert.equal(prompt.prompt.type, "manual_code");
+    assert.equal((await fetch(`${url.origin}/api/provider/login/active`)).status, 401);
+    const active = await (await fetch(`${url.origin}/api/provider/login/active`, { headers })).json();
+    assert.equal(active.active.id, id);
+    assert.equal(active.active.providerId, "example");
+    const resumed = await fetch(`${url.origin}/api/provider/login`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", providerId: "example", method: "oauth" }) });
+    assert.equal(resumed.status, 202);
+    assert.equal((await resumed.json()).id, id);
+    const reply = await fetch(`${url.origin}/api/provider/login/respond`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", id, value: "auth-code" }) });
+    assert.equal(reply.status, 202);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const complete = await (await fetch(statusUrl, { headers })).text();
+    assert.match(complete, /"status":"done"/);
+    assert.equal(complete.includes("auth-code"), false);
+  } finally { await bridge.close(); }
+});
+
+test("only an authenticated active session can add a valid custom provider", async () => {
+  const added: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    async addCustomProvider(_sessionId, provider) { added.push(provider.id); },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const endpoint = `${url.origin}/api/provider/custom`;
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const provider = { id: "my-api", name: "My API", baseUrl: "https://api.example.com/v1", api: "openai-completions", modelId: "chat" };
+    assert.equal((await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: "session-a", provider }) })).status, 401);
+    assert.equal((await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-b", provider }) })).status, 409);
+    assert.equal((await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", provider: { ...provider, baseUrl: "file:///tmp/api" } }) })).status, 400);
+    assert.equal((await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", provider }) })).status, 201);
+    assert.deepEqual(added, ["my-api"]);
+  } finally { await bridge.close(); }
+});
+
+test("model edits and credential removal require the active authenticated session", async () => {
+  const changes: string[] = [];
+  const bridge = await startBridge({
+    ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
+    async providerModels(providerId) { return { providerId, models: [{ id: "model", source: "builtin" as const, overridden: false }] }; },
+    async updateProviderModel(_sessionId, providerId, change) { changes.push(`${providerId}:${change.action}`); },
+    async logoutProvider(_sessionId, providerId) { changes.push(`${providerId}:logout`); },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const modelUrl = `${url.origin}/api/provider/models`;
+    assert.equal((await fetch(`${modelUrl}?providerId=example`)).status, 401);
+    assert.equal((await fetch(`${modelUrl}?providerId=example`, { headers })).status, 200);
+    const post = (endpoint: string, body: object, authorized = true) => fetch(`${url.origin}${endpoint}`, { method: "POST", headers: authorized ? headers : { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const save = { sessionId: "session-a", providerId: "example", change: { action: "save", model: { id: "new", contextWindow: 128000 } } };
+    assert.equal((await post("/api/provider/models", save, false)).status, 401);
+    assert.equal((await post("/api/provider/models", { ...save, sessionId: "stale" })).status, 409);
+    assert.equal((await post("/api/provider/models", { ...save, change: { action: "save", model: { id: "bad", maxTokens: -1 } } })).status, 400);
+    assert.equal((await post("/api/provider/models", save)).status, 200);
+    assert.equal((await post("/api/provider/logout", { sessionId: "session-a", providerId: "example" })).status, 200);
+    assert.deepEqual(changes, ["example:save", "example:logout"]);
+  } finally { await bridge.close(); }
+});
+
+test("browses folders and creates a child through the authenticated directory API", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-picker-"));
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const post = (endpoint: string, data: object) => fetch(`${url.origin}${endpoint}`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", ...data }) });
+    const created = await post("/api/directory/create", { path: root, name: "project" });
+    assert.equal(created.status, 200);
+    assert.equal((await created.json()).path, join(root, "project"));
+    const listed = await post("/api/directory/list", { path: root });
+    assert.equal(listed.status, 200);
+    const listing = await listed.json();
+    assert.deepEqual(listing.entries.map((entry: { name: string }) => entry.name), ["project"]);
+    assert.equal(listing.crumbs.at(-1).path, root);
+    assert.equal((await post("/api/directory/create", { path: root, name: "../outside" })).status, 400);
+    assert.equal((await post("/api/directory/list", { path: "." })).status, 400);
+    const unauthorized = await fetch(`${url.origin}/api/directory/list`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: "session-a", path: root }) });
+    assert.equal(unauthorized.status, 401);
+    const capability = await fetch(`${url.origin}/api/directory/capability`, { headers });
+    assert.equal(capability.status, 200);
+    assert.ok(["native", "browse"].includes((await capability.json()).kind));
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("plugin review decisions require authentication, origin and matching session", async () => {
+  const decisions: unknown[] = [];
+  const bridge = await startBridge({
+    ...capabilities, snapshot: () => ({ ...fixture(), idle: false }), send() {}, abort() {}, async newSession() {},
+    async resolvePluginInteraction(_sessionId, pluginId, requestId, value) {
+      if (pluginId !== "example" || requestId !== "review" || decisions.length) throw new Error("Interaction expired");
+      decisions.push(value);
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const body = JSON.stringify({ sessionId: "session-a", pluginId: "example", requestId: "review", value: { decision: "approve" } });
+    const send = (payload: string, requestHeaders = headers) => fetch(`${url.origin}/api/plugin-interaction`, { method: "POST", headers: requestHeaders, body: payload });
+    assert.equal((await send(body, { ...headers, Authorization: "" })).status, 401);
+    assert.equal((await send(body, { ...headers, Origin: "https://example.com" })).status, 403);
+    assert.equal((await send(body.replace("session-a", "session-b"))).status, 409);
+    assert.equal((await send(JSON.stringify({ sessionId: "session-a", pluginId: "example" }))).status, 400);
+    assert.deepEqual(decisions, []);
+    assert.equal((await send(body)).status, 200); // Reviews are resolved while the agent is running.
+    assert.deepEqual(decisions, [{ decision: "approve" }]);
+    assert.notEqual((await send(body)).status, 200);
+    assert.equal(decisions.length, 1);
+    const manifest = JSON.parse(await readFile(join(webRoot, ".vite/manifest.json"), "utf8"));
+    const python = Object.values(manifest).find((entry) => (entry as { name?: string }).name === "python") as { file: string };
+    assert.ok(python?.file);
+    const grammar = await fetch(`${url.origin}/${python.file}`);
+    assert.equal(grammar.status, 200);
+    assert.match(grammar.headers.get("content-type") ?? "", /javascript/);
+    assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/KaTeX_Main-Regular.woff2`)).status, 200);
+  } finally { await bridge.close(); }
+});

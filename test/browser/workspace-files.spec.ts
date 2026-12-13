@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge, type Bridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type Bridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 for (const width of [1440, 1024, 768, 390, 320]) test(`workspace files open from the permanent entry, preview and refresh at ${width}px`, async ({ page }, testInfo) => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-files-browser-"));

@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
-import { hash, releaseIdentity, releaseNotes, releaseTargets } from "../../scripts/desktop-release.mjs";
-import { publishRelease } from "../../scripts/publish-desktop-release.mjs";
+import { hash, releaseIdentity, releaseNotes, releaseTargets } from "../../scripts/desktop/desktop-release.mjs";
+import { publishRelease } from "../../scripts/desktop/publish-desktop-release.mjs";
 
 const sig = "desktop-release.json.sig";
 const repository = "owner/project", sourceCommit = "a".repeat(40);
@@ -19,13 +19,13 @@ async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "pi-manifest-signing-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "bundle"), keyPath = join(root, "desktop/update-project-key.pem");
-  for (const path of [directory, join(root, "desktop"), join(root, "docs/en")]) await mkdir(path, { recursive: true });
+  for (const path of [directory, join(root, "desktop"), join(root, "website/en")]) await mkdir(path, { recursive: true });
   const pkg = { version: "0.1.21", devDependencies: { "@earendil-works/pi-coding-agent": "1.3.0" } };
   const release = { productName: "pi", buildNumber: 6 };
   const whatsNew = "- Release fixture.";
   await writeFile(join(root, "package.json"), JSON.stringify(pkg));
   await writeFile(join(root, "desktop/release.json"), JSON.stringify(release));
-  await writeFile(join(root, "docs/en/changelog.md"), `## Desktop build 6 · pi 0.1.21 · 2026-10-21 {#build-6}\n\n${whatsNew}\n`);
+  await writeFile(join(root, "website/en/changelog.md"), `## Desktop build 6 · pi 0.1.21 · 2026-10-21 {#build-6}\n\n${whatsNew}\n`);
   const shared = { productName: "pi", repository, sourceCommit, unsigned: true, notarized: false, prerelease: true };
   const targets = [];
   for (const { id, platform, arch } of releaseTargets) {
@@ -147,5 +147,5 @@ test("only protected publication references the manifest signing secret", async 
   assert.ok(publish > 0);
   assert.doesNotMatch(workflow.slice(0, publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY/);
   assert.match(workflow.slice(publish), /\n    environment: desktop-release\n/);
-  assert.match(workflow.slice(publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: \$\{\{ secrets\.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY \}\}\n        run: \|\n          export DESKTOP_SOURCE_COMMIT=.*\n          node scripts\/publish-desktop-release\.mjs/);
+  assert.match(workflow.slice(publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: \$\{\{ secrets\.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY \}\}\n        run: \|\n          export DESKTOP_SOURCE_COMMIT=.*\n          node scripts\/desktop\/publish-desktop-release\.mjs/);
 });

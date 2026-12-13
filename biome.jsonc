@@ -11,7 +11,7 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       // Project style: non-null assertions after explicit checks and string concatenation are accepted.
       "style": { "noNonNullAssertion": "off", "useTemplate": "off" },
       // Baseline debt: these rules had existing violations when lint was introduced, so they warn
@@ -32,20 +32,13 @@
       },
       "correctness": {
         "noComponentHookFactories": "warn",
-        "noEmptyPattern": "warn",
         "noUnsafeFinally": "warn",
-        "noUnsafeOptionalChaining": "warn",
         "useExhaustiveDependencies": "warn"
       },
       "security": { "noDangerouslySetInnerHtml": "warn" },
       "suspicious": {
         "noArrayIndexKey": "warn",
-        "noAssignInExpressions": "warn",
-        "noControlCharactersInRegex": "warn",
-        "noImplicitAnyLet": "warn",
-        "noNonNullAssertedOptionalChain": "warn",
-        "noShadowRestrictedNames": "warn",
-        "useIterableCallbackReturn": "warn"
+        "noControlCharactersInRegex": "warn"
       }
     }
   }

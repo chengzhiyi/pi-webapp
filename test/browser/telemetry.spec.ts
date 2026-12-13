@@ -2,10 +2,10 @@ import { test, expect, type Page } from "@playwright/test";
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
-import { startBridge, type Bridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type Bridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { DEFAULT_SENTRY_DSN, NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import type { Event } from "@sentry/core";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "private-session", cwd: "/private/workspace", name: "Test session", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };
 const root = fileURLToPath(new URL("../../web/dist/", import.meta.url));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { changelogPaths, changelogSection, promoteUnreleased, releaseChangelog } from "../../scripts/changelog.mjs";
+import { changelogPaths, changelogSection, promoteUnreleased, releaseChangelog } from "../../scripts/release/changelog.mjs";
 
 const sample = "# Changelog\n\nIntro.\n\n## Unreleased {#unreleased}\n\n### Highlights\n\n- New thing. See [Files](./workspace-tools#files).\n\n" +
   "## Desktop build 3 · pi 0.1.2 · 2026-01-02 {#build-3}\n\n- Old thing.\n";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmDesktopQuit } from "../quit.mjs";
+import { confirmDesktopQuit } from "../src/app/quit.mjs";
 
 function fixture(responses, overrides = {}) {
   const prompts = [];

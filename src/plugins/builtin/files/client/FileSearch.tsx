@@ -1,9 +1,9 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
-import { FileTypeIcon } from "../../../../../web/src/ui/primitives/FileTypeIcon.tsx";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import type { WorkspaceFileSearch } from "../contract/workspace-files.ts";
-import css from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import css from "#ui/workbench/WorkspacePanel.module.css";
 
 /** "?text" searches inside files; anything else filters paths. */
 export function parseQuery(query: string): { mode: "name" | "content"; text: string } {

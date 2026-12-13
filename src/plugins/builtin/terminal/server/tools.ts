@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { BUILTIN_IDS } from "../../../../contracts/plugins.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { TERMINAL_AGENT_INPUT_LIMIT, TERMINAL_INPUT_APPROVAL, TERMINAL_READ_LINE_LIMIT, type TerminalInputApproval } from "../contract/terminal.ts";
 import { parseSend, type TerminalAgentResult } from "./agent.ts";
 

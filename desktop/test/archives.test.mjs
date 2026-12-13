@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { verifyMacArchives } from "../../scripts/verify-desktop-archives.mjs";
+import { verifyMacArchives } from "../../scripts/verify/verify-desktop-archives.mjs";
 
 const signing = { type: "ad-hoc", verified: true };
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
-import { Button } from "../../../../../web/src/ui/shared/primitives/Button.tsx";
+import { Button } from "#ui/shared/primitives/Button.tsx";
 import {
   IconCheckOutlineRegular,
   IconChevronLeftOutlineRegular,
@@ -13,7 +13,7 @@ import {
   IconRightUpOutlineRegular,
   IconSearchOutlineRegular,
   IconWarningTriangleOutlineRegular,
-} from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
+} from "#ui/shared/primitives/icons/index.tsx";
 import type { PreviewModel } from "./preview-model.ts";
 import { watchPreviewLayout } from "./preview-layout.ts";
 import css from "./WebPreview.module.css";
