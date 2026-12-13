@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { parseCatalog, parseCatalogEntry } from "../../src/server/plugins/hosted/catalog/catalog-schema.ts";
 import { DEFAULT_POLICIES, OFFICIAL_ENTRIES, OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
-const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets";
+const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets", STAGE3D = "@chengzhiyi/pi-3d";
 const invalid = (pattern: RegExp) => (error: unknown) => (error as { code?: string }).code === "invalid_catalog" && pattern.test((error as Error).message);
 // biome-ignore lint/suspicious/noExplicitAny: these tests deliberately corrupt arbitrary nested fields.
 type Loose = Record<string, any>;
 const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!) as unknown as Loose;
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
-  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"]]);
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS]);
+  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"], [STAGE3D, "3D Stage", "design", "0.1.0"]]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
 
@@ -53,6 +53,39 @@ test("official policies keep their reviewed capabilities and design launcher met
     runtime: { invokeTimeoutMs: 60_000 },
     downloads: { extensions: ["xlsx", "csv", "pisheet", "json"] },
     recovery: { draftPrefix: "pi-sheet:", draftExtension: ".pisheet" },
+  });
+  assert.deepEqual(DEFAULT_POLICIES.get(STAGE3D), {
+    tools: {
+      scene3d_guide: "guide",
+      scene3d_read: "read",
+      scene3d_create: "create",
+      scene3d_patch: "patch",
+      scene3d_save: "save",
+      scene3d_video_handoff: "video_handoff",
+    },
+    readonlyActions: ["guide", "read", "video_handoff"],
+    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+    checkpointActions: ["sync", "get", "list"],
+    contribution: {
+      entry: { label: "3D Stage", description: { zh: "3D 交互舞台、动效编排与视频导出", en: "Interactive 3D stage, motion & video export" }, kind: "workspace", category: "design" },
+      panels: ["workspace", "editor"],
+      artifactTools: ["scene3d_create", "scene3d_patch"],
+      toolViews: [],
+      panelAlias: { prefix: "scene3d:", kind: "editor", title: "3D Stage" },
+    },
+    browser: { allow: ["clipboard-write", "fullscreen"] },
+    workspace: {
+      files: [
+        { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".glb", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".png", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".webm", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+      ],
+    },
+    runtime: { invokeTimeoutMs: 60_000 },
+    downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"] },
+    recovery: { draftPrefix: "pi-3d:", draftExtension: ".pi3d" },
   });
 });
 
@@ -122,7 +155,7 @@ test("host source names no plugin outside the data file (Excalidraw's legacy-dra
     for (const item of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, item.name);
       if (item.isDirectory()) await walk(path);
-      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil|pi-sheets/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
+      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil|pi-sheets|pi-3d/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
     }
   };
   await walk(root);
