@@ -96,6 +96,48 @@
         "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
         "runtime": { "invokeTimeoutMs": 60000 }
       }
+    },
+    {
+      "id": "@chengzhiyi/pi-sheets",
+      "name": "Sheets",
+      "description": {
+        "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。按需安装。",
+        "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 spreadsheet plugin built on Apache-2.0 Univer Sheets core (bundled offline, zero external network requests). Five agent tools (sheet_read readonly; sheet_create, sheet_import_csv, sheet_patch, sheet_export write) never silently overwrite human-edited cells; conflict resolution (resolve_proposal), cell lock controls, undo (revert), saving, local file import/export, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "sheet_read": "read",
+          "sheet_create": "create_tool",
+          "sheet_import_csv": "import_csv",
+          "sheet_patch": "patch",
+          "sheet_export": "export_tool"
+        },
+        "readonlyActions": ["read"],
+        "actions": ["list", "get", "create", "open", "import_file", "upload", "sync", "lock_cells", "unlock_cells", "resolve_proposal", "revert", "rename", "save", "export_bytes"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Sheets", "description": { "zh": "电子表格、公式计算与 CSV/XLSX 导入导出", "en": "Spreadsheets, live formulas, and CSV/XLSX import/export" }, "kind": "workspace", "category": "workspace" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" }
+        },
+        "browser": { "allow": ["clipboard-read", "clipboard-write"] },
+        "workspace": {
+          "files": [
+            { "extension": ".xlsx", "binary": true, "maxBytes": 67108864, "createDirectory": "sheets" },
+            { "extension": ".csv", "binary": false, "maxBytes": 67108864, "createDirectory": "sheets" },
+            { "extension": ".pisheet", "binary": false, "maxBytes": 67108864, "createDirectory": "sheets" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
+        "downloads": { "extensions": ["xlsx", "csv", "pisheet", "json"] },
+        "recovery": { "draftPrefix": "pi-sheet:", "draftExtension": ".pisheet" }
+      }
     }
   ]
 }
