@@ -10,7 +10,9 @@ Desktop builds are published as **unsigned test pre-releases**. They are meant f
 
 ## What you can download
 
-Find the newest `desktop-v…` pre-release on the [GitHub Releases page](https://github.com/chengzhiyi/pi-webapp/releases). Each release lists the installers for the platforms below. Windows ARM and Linux ARM are not included.
+The panel below loads the latest `desktop-v…` pre-release directly from our CDN mirror (accessible without reaching GitHub); you can also download the identical verified artifacts from the [GitHub Releases page](https://github.com/chengzhiyi/pi-webapp/releases). Windows ARM and Linux ARM are not included.
+
+<DesktopDownloads />
 
 | Platform | File |
 | --- | --- |

@@ -151,3 +151,49 @@ test('home page: install command, screenshot tabs and the Chinese home', async (
   await page.getByRole('tab', { name: /视频/ }).click();
   await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/video-studio\.png$/);
 });
+
+test('desktop download panel renders latest R2 manifest and falls back cleanly', async ({ page }) => {
+  await page.route('https://dl.emath.top/latest/desktop-release.json', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 2,
+        version: '0.1.60',
+        build: 20,
+        tag: 'desktop-v0.1.60-b20',
+        targets: [
+          {
+            target: 'mac-arm64',
+            platform: 'darwin',
+            arch: 'arm64',
+            asset: { name: 'pi-0.1.60-desktop.20-mac-arm64.dmg', bytes: 228464176, sha256: 'a'.repeat(64) },
+          },
+          {
+            target: 'win-x64',
+            platform: 'win32',
+            arch: 'x64',
+            asset: { name: 'pi-0.1.60-desktop.20-win-x64.exe', bytes: 187413070, sha256: 'b'.repeat(64) },
+          },
+        ],
+      }),
+    }),
+  );
+
+  await page.goto('./zh/desktop');
+  await expect(page.locator('.desktop-dl-version')).toHaveText('pi v0.1.60 · desktop 20');
+  await expect(page.locator('.desktop-dl-card')).toHaveCount(2);
+  await expect(page.locator('.desktop-dl-card a.primary').first()).toHaveAttribute(
+    'href',
+    'https://dl.emath.top/releases/desktop-v0.1.60-b20/pi-0.1.60-desktop.20-mac-arm64.dmg',
+  );
+
+  await page.unroute('https://dl.emath.top/latest/desktop-release.json');
+  await page.route('https://dl.emath.top/latest/desktop-release.json', (route) => route.abort('failed'));
+  await page.goto('./desktop');
+  await expect(page.locator('.desktop-dl-fallback')).toBeVisible();
+  await expect(page.locator('.desktop-dl-fallback a.primary')).toHaveAttribute(
+    'href',
+    'https://github.com/chengzhiyi/pi-webapp/releases',
+  );
+});

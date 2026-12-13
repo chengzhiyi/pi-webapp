@@ -19,6 +19,14 @@ cd ~/projects/my-app
 npx pi-webapp
 ```
 
+::: tip 国内网络加速
+如果拉取 npm 包较慢，可以直接指定国内镜像源启动：
+
+```bash
+npx --registry=https://registry.npmmirror.com pi-webapp
+```
+:::
+
 首次运行要下载这个包和它固定使用的 Pi 运行时，在一台全新的机器上大约花了 25 秒。以后再启动只要几秒。服务就绪后你会看到：
 
 ```text

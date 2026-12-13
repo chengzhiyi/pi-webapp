@@ -1,5 +1,6 @@
 import DefaultTheme from 'vitepress/theme';
 import { h } from 'vue';
+import DesktopDownloads from './DesktopDownloads.vue';
 import HomeBackdrop from './HomeBackdrop.vue';
 import HomeCta from './HomeCta.vue';
 import HomeEffects from './HomeEffects.vue';
@@ -25,4 +26,7 @@ export default {
     'home-features-before': () => h(HomeFlow),
     'home-features-after': () => [h(HomeWays), h(HomeCta)],
   }),
+  enhanceApp({ app }: { app: { component: (name: string, component: unknown) => void } }) {
+    app.component('DesktopDownloads', DesktopDownloads);
+  },
 };
