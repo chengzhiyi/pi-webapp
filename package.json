@@ -1,6 +1,6 @@
 {
   "name": "pi-webapp",
-  "version": "0.1.58",
+  "version": "0.1.60",
   "type": "module",
   "imports": {
     "#shared/*": "./shared/*",

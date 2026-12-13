@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp 使用指南
 
 release:
-  label: 桌面构建 18
-  text: 网页预览与用系统应用打开文件
-  link: /zh/changelog#build-18
+  label: pi 0.1.62
+  text: Sheets 与 3D Stage 插件、代码块预览与模型记忆
+  link: /zh/changelog#v0-1-62
 
 hero:
   name: pi-webapp
