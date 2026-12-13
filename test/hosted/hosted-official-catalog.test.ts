@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { parseCatalog, parseCatalogEntry } from "../../src/server/plugins/hosted/catalog/catalog-schema.ts";
 import { DEFAULT_POLICIES, OFFICIAL_ENTRIES, OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
-const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video";
+const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets";
 const invalid = (pattern: RegExp) => (error: unknown) => (error as { code?: string }).code === "invalid_catalog" && pattern.test((error as Error).message);
 // biome-ignore lint/suspicious/noExplicitAny: these tests deliberately corrupt arbitrary nested fields.
 type Loose = Record<string, any>;
 const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!) as unknown as Loose;
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
-  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"]]);
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO]);
+  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"]]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
 
@@ -29,6 +29,30 @@ test("official policies keep their reviewed capabilities and design launcher met
     readonlyActions: ["reference", "status", "inspect", "render"], actions: ["list", "get", "accept", "reject", "revert", "save", "open", "import", "upload", "create", "rename", "selection", "sync", "lock"], checkpointActions: ["get", "list", "sync", "create"],
     contribution: { entry: { label: "OpenPencil", description: { zh: "设计界面与组件", en: "Design interfaces and components" }, kind: "workspace", category: "design" }, panels: ["workspace", "editor"], artifactTools: ["pencil_apply_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "OpenPencil" } },
     browser: { wasm: true }, workspace: { files: [{ extension: ".fig", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "designs" }] }, runtime: { invokeTimeoutMs: 120_000 },
+  });
+  assert.deepEqual(DEFAULT_POLICIES.get(SHEETS), {
+    tools: { sheet_read: "read", sheet_create: "create_tool", sheet_import_csv: "import_csv", sheet_patch: "patch", sheet_export: "export_tool" },
+    readonlyActions: ["read"],
+    actions: ["list", "get", "create", "open", "import_file", "upload", "sync", "lock_cells", "unlock_cells", "resolve_proposal", "revert", "rename", "save", "export_bytes"],
+    checkpointActions: ["sync", "get", "list"],
+    contribution: {
+      entry: { label: "Sheets", description: { zh: "电子表格、公式计算与 CSV/XLSX 导入导出", en: "Spreadsheets, live formulas, and CSV/XLSX import/export" }, kind: "workspace", category: "workspace" },
+      panels: ["workspace", "editor"],
+      artifactTools: ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
+      toolViews: [],
+      panelAlias: { prefix: "sheet:", kind: "editor", title: "Sheets" },
+    },
+    browser: { allow: ["clipboard-read", "clipboard-write"] },
+    workspace: {
+      files: [
+        { extension: ".xlsx", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "sheets" },
+        { extension: ".csv", binary: false, maxBytes: 64 * 1024 * 1024, createDirectory: "sheets" },
+        { extension: ".pisheet", binary: false, maxBytes: 64 * 1024 * 1024, createDirectory: "sheets" },
+      ],
+    },
+    runtime: { invokeTimeoutMs: 60_000 },
+    downloads: { extensions: ["xlsx", "csv", "pisheet", "json"] },
+    recovery: { draftPrefix: "pi-sheet:", draftExtension: ".pisheet" },
   });
 });
 
@@ -98,7 +122,7 @@ test("host source names no plugin outside the data file (Excalidraw's legacy-dra
     for (const item of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, item.name);
       if (item.isDirectory()) await walk(path);
-      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
+      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil|pi-sheets/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
     }
   };
   await walk(root);
