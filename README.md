@@ -78,7 +78,7 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 [![Fullscreen Sheets editor showing the conflict banner comparing Your value (protected) with Agent proposed and Apply non-conflicting changes button](assets/readme/sheets.png)](assets/readme/sheets.png)
 
-*Real plugin UI with synthetic Q4 reconciliation data, not a live model transcript. Click the image for full size.*
+*Real plugin UI with seeded demo data, not a live model transcript. Click the image for full size.*
 
 - **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files on disk without uploading raw spreadsheets to external cloud spreadsheet apps; all bundled assets load offline.
 - **Protected manual edits:** hand-edited cells stay locked with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
