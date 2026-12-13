@@ -29,6 +29,7 @@ const sidebar = (prefix: string, t: Labels) => [
       { text: t.design, link: `${prefix}/design` },
       { text: t.video, link: `${prefix}/video` },
       { text: t.sheets, link: `${prefix}/sheets` },
+      { text: t.stage3d, link: `${prefix}/3d` },
     ],
   },
   {
@@ -65,7 +66,7 @@ const sidebar = (prefix: string, t: Labels) => [
 const en: Labels = {
   gettingStarted: 'Getting started', introduction: 'Introduction', quickStart: 'Quick start', desktop: 'Desktop app',
   usePi: 'Use it from the Pi terminal', using: 'Using pi-webapp', conversation: 'Conversations',
-  sessions: 'Sessions and workspaces', tools: 'Files, terminal and Git', diagrams: 'Diagrams with Excalidraw', design: 'UI design with OpenPencil', video: 'Video with OpenFilm', sheets: 'Spreadsheets with Sheets',
+  sessions: 'Sessions and workspaces', tools: 'Files, terminal and Git', diagrams: 'Diagrams with Excalidraw', design: 'UI design with OpenPencil', video: 'Video with OpenFilm', sheets: 'Spreadsheets with Sheets', stage3d: '3D Stage with Three.js',
   configuration: 'Configuration', overview: 'Overview', models: 'Models and providers',
   extensions: 'Packages, skills and plugins', updates: 'Updates', security: 'Security and privacy', help: 'Help',
   troubleshooting: 'Troubleshooting', faq: 'FAQ', reference: 'Reference', cli: 'Command line',
@@ -75,7 +76,7 @@ const en: Labels = {
 const zh: Labels = {
   gettingStarted: '开始使用', introduction: '简介', quickStart: '快速开始', desktop: '桌面版',
   usePi: '在 Pi 终端里使用', using: '日常使用', conversation: '对话',
-  sessions: '会话与工作区', tools: '文件、终端与 Git', diagrams: '用 Excalidraw 画图', design: '用 OpenPencil 做 UI 设计', video: '用 Video 做视频', sheets: '用 Sheets 做电子表格',
+  sessions: '会话与工作区', tools: '文件、终端与 Git', diagrams: '用 Excalidraw 画图', design: '用 OpenPencil 做 UI 设计', video: '用 Video 做视频', sheets: '用 Sheets 做电子表格', stage3d: '用 3D Stage 做 3D 舞台',
   configuration: '配置', overview: '概览', models: '模型与提供方',
   extensions: '包、技能与插件', updates: '更新', security: '安全与隐私', help: '帮助',
   troubleshooting: '排错', faq: '常见问题', reference: '参考',  cli: '命令行',

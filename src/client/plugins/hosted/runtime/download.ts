@@ -7,12 +7,16 @@ const SAFE_DOWNLOAD_MIMES: Readonly<Record<string, string>> = {
   svg: "image/svg+xml",
   excalidraw: "application/json",
   pisheet: "application/json",
+  pi3d: "application/json",
   json: "application/json",
   csv: "text/csv",
   txt: "text/plain",
   md: "text/markdown",
   pdf: "application/pdf",
   fig: "application/octet-stream",
+  glb: "model/gltf-binary",
+  mp4: "video/mp4",
+  webm: "video/webm",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 const DEFAULT_EXTENSIONS = ["png", "jpg", "webp", "svg", "excalidraw", "json"] as const;

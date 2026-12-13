@@ -181,7 +181,7 @@
           ]
         },
         "runtime": { "invokeTimeoutMs": 60000 },
-        "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"] },
+        "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
         "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
       }
     }

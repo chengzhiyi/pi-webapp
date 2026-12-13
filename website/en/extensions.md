@@ -11,7 +11,7 @@ These terms are easy to mix up because they sit near each other in the interface
 | **Pi package** | A bundle you install from npm, Git or a local folder. It can contain extensions and skills. | **Pi Settings → Packages** |
 | **Pi extension** | Code that adds capabilities to Pi itself, such as new commands and tools. It can come from a package or be loaded on its own from a path. | **Pi Settings → Packages** |
 | **Skill** | A folder or `SKILL.md` file of task guidance that Pi can load on demand. | **Pi Settings → Skills** |
-| **Plugin** | A pi-webapp feature with its own screen: the built-in Files, Terminal and Git tools, and optional ones such as Excalidraw, OpenPencil, Video and Sheets. | **Plugins** in the sidebar |
+| **Plugin** | A pi-webapp feature with its own screen: the built-in Files, Terminal and Git tools, and optional ones such as Excalidraw, OpenPencil, Video, Sheets and 3D Stage. | **Plugins** in the sidebar |
 
 Installing a package is not the same as switching a plugin on or off, and the two live in different places on purpose.
 
@@ -74,6 +74,7 @@ Optional plugins that you download on demand:
 | **OpenPencil (Official)** | UI design on `.fig` files, edited by you and by Pi. | [UI design with OpenPencil](./design) |
 | **Video (Official)** | Video authoring on OpenFilm, refined in Studio without losing manual edits. | [Video with OpenFilm](./video) |
 | **Sheets (Official)** | Local Univer spreadsheets with live Excel formulas, protected hand edits, and `.xlsx` export. | [Spreadsheets with Sheets](./sheets) |
+| **3D Stage (Official)** | Interactive Three.js 3D stage with model import, GLB animations, sub-part interactions, and HD PNG / video export. | [3D Stage with Three.js](./3d) |
 
 Press **Download** first, then enable it; the switch is unavailable until the plugin is installed. Click a row for its description, version, **Check updates** and **Uninstall**.
 

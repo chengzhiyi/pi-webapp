@@ -15,7 +15,7 @@ features:
   - icon:
       src: /icons/shapes.svg
     title: 用交互式插件组装专属个人 Agent
-    details: 按需安装隔离插件，将 Agent 执行能力与真实可编辑画布融为一体——Excalidraw 图表、OpenPencil 界面设计、OpenFilm 视频与 Univer 电子表格，手工修改永不被静默覆盖。
+    details: 按需安装隔离插件，将 Agent 执行能力与真实可编辑画布融为一体——Excalidraw 图表、OpenPencil 界面设计、OpenFilm 视频、Univer 电子表格与 Three.js 3D 舞台，手工修改永不被静默覆盖。
     link: /zh/extensions#official-plugins
     linkText: 官方插件
   - icon:
