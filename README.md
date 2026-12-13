@@ -72,6 +72,20 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](website/en/video.md).
 
+### Sheets: clean CSVs, compute live formulas, and never lose hand-edited cells
+
+**Import CSV/XLSX → edit directly → merge without overwriting.** Let your Agent normalize local `.csv` or `.xlsx` files into multi-tab workbooks with real Excel formulas (`=SUMIF`, `=SUM`, `=IF`, cross-sheet references) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit manually locks automatically, and follow-up Agent updates stop at a conflict banner so you can review and apply only non-conflicting changes before exporting formula-preserving `.xlsx` locally.
+
+[![Fullscreen Sheets editor showing the conflict banner comparing Your value (protected) with Agent proposed and Apply non-conflicting changes button](assets/readme/sheets.png)](assets/readme/sheets.png)
+
+*Real plugin UI with seeded demo data, not a live model transcript. Click the image for full size.*
+
+- **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files on disk without uploading raw spreadsheets to external cloud spreadsheet apps; all bundled assets load offline.
+- **Protected manual edits:** hand-edited cells stay locked with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
+- **Live formulas out:** export `.xlsx` (with live Excel formulas and cached values), `.csv`, or `.pisheet` back to `sheets/` in your workspace.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
+
 ## Built-in workspace tools for engineering
 
 Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files**, **Terminal**, and **Git** panels (plus multi-tab **Web Preview** in the desktop app) for software engineering workflows—so inspecting files, reviewing diffs, and running tests stay right beside your conversation.
@@ -88,7 +102,7 @@ Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files
 | Capability | What you can do |
 | --- | --- |
 | **Live personal Agent** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project folders before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
-| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, and compatible third-party Web plugins). |
+| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, and compatible third-party Web plugins). |
 | **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and explore alternatives with native **`/tree` branch navigation** (bookmark labels, filters, rewind-and-edit, and docked Markdown preview). |
 | **Flexible co-creation layout** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen plugin canvases, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
 | **Local files beside the conversation** | Browse the workspace, search by name or content (`?`), follow file links from chat, **edit and save Markdown/text/code directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
@@ -113,7 +127,7 @@ On headless machines, it prints the local address. Set `PI_WEBAPP_AUTO_OPEN=0` t
 
 1. Open **Settings → Models** to configure a provider and choose a model you have access to.
 2. Select or add a local workspace folder, then start a conversation.
-3. Open **Plugins → Official plugins** to install interactive plugins (**Excalidraw**, **OpenPencil**, **Video**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
+3. Open **Plugins → Official plugins** to install interactive plugins (**Excalidraw**, **OpenPencil**, **Video**, **Sheets**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
 
 Model access is required separately; a local interface does not mean offline inference. Keep token-bearing local URLs private and do not expose the service directly to the public internet.
 
@@ -179,7 +193,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | **Guardrails at the host boundary** | Loopback transport uses token/origin checks; file previews enforce workspace and symlink boundaries. Git writes reject stale state and coordinate known chats sharing the worktree. These checks are not an OS sandbox. |
 | **One UI across entry points** | React + TypeScript power the workbench, Vite/esbuild bundle the app, and Electron provides the desktop shell without a separate conversation UI. |
 
-**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), and video authoring to `@chengzhiyi/pi-video` (OpenFilm), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
+**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), and spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
 
 ### Source map
 
