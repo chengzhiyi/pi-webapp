@@ -14,8 +14,8 @@ const sidebar = (prefix: string, t: Labels) => [
     text: t.gettingStarted,
     items: [
       { text: t.introduction, link: `${prefix}/introduction` },
-      { text: t.quickStart, link: `${prefix}/getting-started` },
       { text: t.desktop, link: `${prefix}/desktop` },
+      { text: t.quickStart, link: `${prefix}/getting-started` },
       { text: t.usePi, link: `${prefix}/use-from-pi` },
     ],
   },
@@ -110,7 +110,8 @@ export default defineConfig({
       description: 'User guide for pi-webapp: an open-source, local-first personal customizable Agent workbench with interactive plugins.',
       themeConfig: {
         nav: [
-          { text: 'Guide', link: '/introduction', activeMatch: '^/(?!reference/|troubleshooting|faq|developers|changelog)' },
+          { text: 'Download', link: '/desktop', activeMatch: '^/desktop' },
+          { text: 'Guide', link: '/introduction', activeMatch: '^/(?!desktop|reference/|troubleshooting|faq|developers|changelog)' },
           { text: 'Reference', link: '/reference/cli', activeMatch: '^/reference/' },
           { text: 'Troubleshooting', link: '/troubleshooting', activeMatch: '^/(troubleshooting|faq)' },
           { text: 'Changelog', link: '/changelog' },
@@ -131,7 +132,8 @@ export default defineConfig({
       description: 'pi-webapp 使用指南：开源、本地优先的个人可定制 Agent 工作台——你负责创意，Agent 负责落地。',
       themeConfig: {
         nav: [
-          { text: '指南', link: '/zh/introduction', activeMatch: '^/zh/(?!reference/|troubleshooting|faq|developers|changelog)' },
+          { text: '下载', link: '/zh/desktop', activeMatch: '^/zh/desktop' },
+          { text: '指南', link: '/zh/introduction', activeMatch: '^/zh/(?!desktop|reference/|troubleshooting|faq|developers|changelog)' },
           { text: '参考', link: '/zh/reference/cli', activeMatch: '^/zh/reference/' },
           { text: '排错', link: '/zh/troubleshooting', activeMatch: '^/zh/(troubleshooting|faq)' },
           { text: '更新日志', link: '/zh/changelog' },

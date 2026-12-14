@@ -1,82 +1,18 @@
-# 桌面版
-
-本页介绍如何安装桌面应用、它和 Web 版有什么不同，以及如何更新和退出。
-
-桌面应用叫 **pi**。它在自己的窗口里显示同一个工作台，并且自带 Node.js 和 Pi，所以你不用另外安装这两样。模型凭据、Git 和 SSH 配置，以及项目自己的工具链，仍然需要你自己准备。
-
-::: warning 测试版
-桌面版以**未签名的测试预发布版**形式发布，面向愿意自己校验下载文件的人。macOS 版本带有 ad-hoc 签名，但没有 Apple 公证，所以 Gatekeeper 可能会拦截；Windows 和 Linux 版本没有签名。如果你不想接受这些，请使用 [Web 启动器](./getting-started)，它提供同一套工作台。
-:::
-
-## 可以下载什么
-
-下方卡片会自动识别你的操作系统并给出推荐下载按钮，优先通过官方直连镜像（Cloudflare R2，无需访问 GitHub）获取最新 `desktop-v…` 预发布版；如果直连镜像暂不可用，会自动切换为 [GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases) 同源直链。不包含 Windows ARM 和 Linux ARM。
+---
+layout: page
+sidebar: false
+title: 下载 pi 桌面版
+description: 下载 pi 桌面应用（macOS Apple 芯片 / Intel、Windows x64、Linux AppImage），自带 Node.js 与 Pi 运行时，开箱即用。
+---
 
 <DesktopDownloads />
 
-| 平台 | 文件 |
-| --- | --- |
-| macOS，Apple 芯片 | `…-mac-arm64.dmg` |
-| macOS，Intel | `…-mac-x64.dmg` |
-| Windows，x64 | `…-win-x64.exe` |
-| Linux，x64 | `…-linux-x86_64.AppImage` |
+<div class="desktop-docs-shell">
+<div class="desktop-docs-inner vp-doc">
 
-请**从同一个版本**里下载安装包和名为 `SHA256SUMS` 的文件。不要使用别人转发给你的安装包，也不要使用源码压缩包。
+## 它和 Web 启动器有什么不同 {#differences}
 
-## 校验下载的文件
-
-把安装包的校验和与 `SHA256SUMS` 里对应的那一行比对。
-
-```bash
-shasum -a 256 ~/Downloads/pi-*-mac-arm64.dmg
-```
-
-Linux 上用 `sha256sum`；PowerShell 里用 `Get-FileHash <文件> -Algorithm SHA256`。如果不一致，请停下，不要安装。校验和只能证明这个文件就是当初发布的那个，不能证明软件本身是安全的。
-
-## 安装 {#install}
-
-::: details macOS
-1. 先退出旧版桌面应用；如果它询问，也一并停止它启动的后台服务。不要删除 `~/.pi`。
-2. 打开 DMG，把 **pi.app** 拖进 **应用程序**。旧的 **Pi Webapp.app** 不会被新名字覆盖，请更新你的 Dock 快捷方式。
-3. 校验应用的签名：
-
-   ```bash
-   codesign --verify --deep --strict --verbose=2 "/Applications/pi.app"
-   ```
-
-   如果这一步失败，请停下。不要为了让报错消失而重新签名。
-
-4. 打开应用。如果 macOS 拦截了它，请到 **系统设置 → 隐私与安全性** 里找 **仍要打开**，但前提是你已经校验了来源、校验和与签名，并决定信任这个测试版。
-5. 如果下载隔离仍然阻止启动，在完成上面的校验后，你可以只对这一个应用移除隔离标记：
-
-   ```bash
-   codesign --verify --deep --strict --verbose=2 "/Applications/pi.app" &&
-   xattr -dr com.apple.quarantine "/Applications/pi.app"
-   ```
-
-   这只会让 macOS 对**这个应用**跳过下载检查，它不是 Apple 的认证。永远不要全局关闭 Gatekeeper 或 SIP。
-:::
-
-::: details Windows
-运行 `.exe` 安装程序。因为它没有签名，Windows 可能提示发布者未知。只有校验和一致时才继续。
-:::
-
-::: details Linux
-让 AppImage 可执行，然后运行：
-
-```bash
-chmod +x pi-*-linux-x86_64.AppImage
-./pi-*-linux-x86_64.AppImage
-```
-
-如果系统不支持 FUSE，请运行 `./pi-*-linux-x86_64.AppImage --appimage-extract-and-run`。
-:::
-
-Arch Linux 用户可以使用 [`packaging/arch`](https://github.com/chengzhiyi/pi-webapp/tree/alpha/packaging/arch) 中维护的 AUR 配方。其中的 README 介绍了如何用 `makepkg` 构建、自动更新，以及如何从手动安装的 AppImage 迁移而不产生重复菜单项。
-
-第一次启动后确认版本：在 macOS 上选 **pi → 关于 pi**。它会显示外壳版本、桌面构建号和正在运行的 pi-webapp 版本。然后按[快速开始 → 连接模型](./getting-started#connect-a-model)继续。
-
-## 它和 Web 启动器有什么不同
+桌面应用叫 **pi**。它在自己的独立窗口里显示同一个工作台，并自带 Node.js 和 Pi，所以你不用另外安装这两样。模型凭据、Git 和 SSH 配置，以及项目自己的工具链，仍然需要你自己准备。
 
 - **数据相同。** 桌面应用使用和 `npx pi-webapp`、Pi 终端相同的 Pi 数据目录（`~/.pi/agent`），所以你的会话、模型和凭据都是共享的。
 - **复用已在运行的服务。** 如果已经有兼容的 pi-webapp 服务在运行（比如由 `npx pi-webapp` 启动的），桌面窗口会连接它，而不是再启动一个。否则它会启动自己的服务。
@@ -158,3 +94,6 @@ Arch Linux 用户可以使用 [`packaging/arch`](https://github.com/chengzhiyi/p
 ## 反馈问题
 
 请附上你的操作系统和芯片、**关于 pi** 里的桌面构建号、你做了什么，以及完整的报错。不要附上访问令牌、`auth.json`、私钥和完整的本地路径。
+
+</div>
+</div>

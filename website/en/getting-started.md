@@ -2,6 +2,10 @@
 
 This page takes you from nothing to a working conversation in about five minutes, using the web launcher.
 
+::: tip Prefer not to configure Node.js?
+You can [download the pi desktop app](./desktop) directly. It bundles Node.js and Pi so you can open the same workbench right away.
+:::
+
 ## 1. Check Node.js
 
 ```bash
