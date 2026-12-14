@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: pi 0.1.62
+  label: Desktop build 21
   text: Sheets & 3D Stage plugins, Markdown previews & model persistence
-  link: /changelog#v0-1-62
+  link: /changelog#build-21
 
 hero:
   name: pi-webapp
