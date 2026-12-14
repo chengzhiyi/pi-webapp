@@ -10,7 +10,7 @@
 
 ## 可以下载什么
 
-下方卡片会自动读取官方直连镜像（Cloudflare R2，无需访问 GitHub）中的最新 `desktop-v…` 预发布版；你也可以随时切换到 [GitHub Releases 页面](https://github.com/chengzhiyi/pi-webapp/releases) 获取同源安装包。不包含 Windows ARM 和 Linux ARM。
+下方卡片会自动识别你的操作系统并给出推荐下载按钮，优先通过官方直连镜像（Cloudflare R2，无需访问 GitHub）获取最新 `desktop-v…` 预发布版；如果直连镜像暂不可用，会自动切换为 [GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases) 同源直链。不包含 Windows ARM 和 Linux ARM。
 
 <DesktopDownloads />
 
