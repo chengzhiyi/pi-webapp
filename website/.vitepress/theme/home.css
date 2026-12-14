@@ -242,7 +242,9 @@
 /* Unified single-row CTA + install bar */
 .home-install {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   margin-top: 22px;
 }
 .home-action-bar {
@@ -256,6 +258,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 7px;
+  max-width: 100%;
   height: 38px;
   padding: 0 16px;
   border-radius: 9px;
@@ -265,6 +269,34 @@
   text-decoration: none;
   white-space: nowrap;
   transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.home-btn svg {
+  flex-shrink: 0;
+}
+.home-download-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--vp-c-text-3);
+}
+.home-download-meta a {
+  color: var(--vp-c-text-2);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 0.16s ease;
+}
+.home-download-meta a:hover {
+  color: var(--hx-accent);
+}
+@media (max-width: 640px) {
+  .home-download-sep {
+    display: none;
+  }
 }
 .home-btn.primary {
   color: var(--hx-btn-fg);

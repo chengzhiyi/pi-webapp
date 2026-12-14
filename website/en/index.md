@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: Desktop build 18
-  text: Web Preview and opening files with system apps
-  link: /changelog#build-18
+  label: Desktop build 21
+  text: Sheets & 3D Stage plugins, Markdown previews & model persistence
+  link: /changelog#build-21
 
 hero:
   name: pi-webapp

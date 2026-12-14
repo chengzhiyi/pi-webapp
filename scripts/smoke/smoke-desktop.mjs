@@ -23,7 +23,7 @@ const executablePath = process.env.PI_WEB_DESKTOP_EXECUTABLE ?? (process.platfor
   : join(root, `desktop-release/linux-unpacked/${appName}`));
 const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir,
   PI_WEB_SENTRY_ENABLED: "false", PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_DESKTOP_UPDATE_CHECK: "manual",
-  ELECTRON_ENABLE_LOGGING: "1", PI_WEBAPP_STARTUP_TRACE: "1",
+  ELECTRON_ENABLE_LOGGING: "1", PI_WEBAPP_STARTUP_TRACE: "1", PI_WEBAPP_DESKTOP_TEST_HOOKS: "1",
   // No npm/global Node/Pi paths: only system shells and utilities remain available.
   PATH: process.platform === "win32" ? `${process.env.SystemRoot}\\System32` : "/usr/bin:/bin",
   ...(process.platform === "win32" ? {} : { SHELL: "/bin/sh" }) };
@@ -210,7 +210,7 @@ try {
   // Only the stop failure and native answers are fixtures. Drive the actual
   // application menu repeatedly to catch a stuck askingQuit gate after recovery.
   const quitRecovery = await electron.evaluate(async ({ app, Menu, dialog, BrowserWindow }, quitLabel) => {
-    const { DesktopBackend } = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`)("./backend.mjs");
+    const { DesktopBackend } = globalThis[Symbol.for("pi-desktop.test-internals")];
     const original = { stop: DesktopBackend.prototype.stop, refresh: DesktopBackend.prototype.refresh, show: dialog.showMessageBox };
     const answers = [0, 2, 0, 0];
     const prompts = [];
@@ -273,7 +273,7 @@ try {
         window.webContents.on("render-process-gone", () => trace("render-process-gone"));
       }
       trace("before-menu");
-      const { DesktopBackend } = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`)("./backend.mjs");
+      const { DesktopBackend } = globalThis[Symbol.for("pi-desktop.test-internals")];
       dialog.showErrorBox = title => process.getBuiltinModule("node:fs").appendFileSync(errorsPath, JSON.stringify(title) + "\n");
       if (mode !== "stop") DesktopBackend.prototype.refresh = async () => { throw new Error("fixture backend health failure"); };
       dialog.showMessageBox = async () => { trace("quit-confirmation"); return { response: mode === "stop" ? 2 : 1 }; };
