@@ -4,6 +4,11 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## Desktop build 21 · pi 0.1.63 · 2026-12-14 {#build-21}
+
+- Bundles the `pi-webapp` service from `0.1.62+`, including the **Sheets** and **3D Stage** official plugin catalog integrations, HTML/SVG/Mermaid markdown code previews, and persisted model and thinking-level defaults.
+- Adds an Electron subframe navigation guard for isolated HTML code preview frames, keeps `desktop/check-pty.cjs` compatibility for older upgraders, and mirrors desktop installers to Cloudflare R2 for faster direct downloads on the [Desktop app](./desktop) page.
+
 ## pi 0.1.62 · 2026-12-14 {#v0-1-62}
 
 Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
