@@ -41,6 +41,7 @@ import { buildId } from "#contracts/build-info.ts";
 import { ToolDiagnostics } from "#platform/telemetry/tool-diagnostics.ts";
 import { assertModelAdmission } from "../models/model-transport.ts";
 import { localFileKey, localFilePlatform } from "#shared/security/local-file-grant.mjs";
+import { findUnrecognizedPiWebappEnvVars, formatUnrecognizedPiWebappEnvWarning } from "#shared/runtime/env-vars.mjs";
 export { verifySentryNodeRelease } from "#platform/telemetry/sentry-verification.ts";
 
 // The installed bundle and source checkout have different directory depths.
@@ -67,6 +68,7 @@ interface SharedState {
   operation?: ErrorCorrelation;
   telemetry?: NodeTelemetry | null;
   autoOpened: boolean;
+  envWarned: boolean;
   tuiCatalog: WebPluginCatalog | null;
   stopPluginWatch: (() => void) | null;
   interactions: WebInteractionHost | null;
@@ -102,6 +104,7 @@ if (!sharedSlot[stateKey]) {
     selected: "tui",
     activeWorkspaceId: null,
     autoOpened: false,
+    envWarned: false,
     tuiCatalog: null,
     stopPluginWatch: null,
     interactions: null,
@@ -125,7 +128,15 @@ shared.tuiStreaming ??= null;
 shared.tuiPrompts ??= new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); });
 shared.tuiPromptSessionId ??= null;
 shared.tuiAgentError ??= false;
+shared.envWarned ??= false;
 let releasePruneScheduled = false;
+
+function warnUnrecognizedEnvVars(ctx: ExtensionContext) {
+  if (shared.envWarned || process.env.PI_WEBAPP_LAUNCHER_NONCE) return;
+  shared.envWarned = true;
+  const warning = formatUnrecognizedPiWebappEnvWarning(findUnrecognizedPiWebappEnvVars(process.env));
+  if (warning) ctx.ui.notify(warning, "warning");
+}
 /** Once per process, after startup settles: old releases are only disk, never needed to serve. */
 function scheduleReleasePrune(updater: SelfUpdater): SelfUpdater {
   if (!releasePruneScheduled) {
@@ -497,6 +508,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   bindChanged();
 
   pi.on("session_start", async (_event, ctx) => {
+    warnUnrecognizedEnvVars(ctx);
     shared.tuiStreaming = null;
     shared.tools?.clear();
     shared.operation = undefined;
@@ -617,6 +629,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.selected = "tui";
     shared.activeWorkspaceId = null;
     shared.autoOpened = false;
+    shared.envWarned = false;
     shared.tuiCatalog = null;
     shared.stopPluginWatch?.();
     shared.stopPluginWatch = null;
@@ -629,6 +642,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   });
 
   const openWeb = async (ctx: ExtensionContext | ExtensionCommandContext): Promise<void> => {
+      warnUnrecognizedEnvVars(ctx);
       shared.telemetry ??= new NodeTelemetry();
       try {
         shared.current = ctx;
