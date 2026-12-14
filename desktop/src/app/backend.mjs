@@ -182,9 +182,44 @@ export class DesktopBackend {
     this.bundled = { version, launcher, piCli };
   }
 
-  /** Display-only: never run by the shell. A backend this desktop did not start is never stopped by it. */
+  /** Display-only: never run by the shell automatically. */
   stopCommand({ force = false } = {}) {
     return formatStopCommand({ node: this.node, launcher: this.bundled.launcher, agentDir: this.agentDir, force });
+  }
+
+  /** Explicitly stop a verified hung external backend after user confirmation.
+   * Uses the bundled launcher's nonce-checked `stop` / `stop --force` CLI and
+   * refuses if another PID replaced launcher.json in the meantime. */
+  async stopExternal({ pid, force = false } = /** @type {{ pid?: number, force?: boolean }} */ ({})) {
+    if (!Number.isInteger(pid) || (pid ?? 0) < 1) throw new Error(t("后台进程标识无效，未停止任何服务。", "Invalid backend PID; no service was stopped."));
+    const current = await this.readState();
+    if (!current || (current.pid && !this.isAlive(current.pid))) return false;
+    if (current.starting || current.pid !== pid || typeof current.nonce !== "string" || !current.nonce) {
+      throw new Error(t("后台服务已变化，未停止新实例；请重新检查。", "The backend service changed, so the new instance was not stopped. Check again."));
+    }
+    const env = { ...this.env, PI_CODING_AGENT_DIR: this.agentDir };
+    for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH", "PI_WEBAPP_RESTART_PORT", "PI_WEBAPP_RESTART_TOKEN", "PI_WEBAPP_LAUNCHER_NONCE"]) delete env[key];
+    const args = [this.bundled.launcher, "stop", ...(force ? ["--force"] : [])];
+    const child = this.spawnProcess(this.node, args, { cwd: this.cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timeoutMs = force ? 20_000 : 45_000;
+    let output = "";
+    const collect = chunk => { output = `${output}${chunk}`.slice(-4096); };
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+    const code = await new Promise((resolveExit, rejectExit) => {
+      const timer = setTimeout(() => {
+        try { child.kill("SIGTERM"); } catch {}
+        rejectExit(new Error(t("停止后台超时，服务可能已卡住。", "Timed out stopping the backend; the service may be hung.")));
+      }, timeoutMs);
+      child.once("error", error => { clearTimeout(timer); rejectExit(error); });
+      child.once("exit", status => { clearTimeout(timer); resolveExit(status ?? 1); });
+    });
+    if (code !== 0) {
+      const redacted = output.replace(/https?:\/\/[^\s"'<>]+/g, "[URL]").trim();
+      const line = redacted.split(/\r?\n/).filter(Boolean).at(-1);
+      throw new Error(line || t("停止后台失败，请重试或使用强制停止。", "Failed to stop the backend. Retry or use force stop."));
+    }
+    return true;
   }
 
   async readState() {
@@ -316,27 +351,38 @@ export class DesktopBackend {
     if (existing) { this.state = existing; return existing; }
     const intent = await readHandoffIntent(this.agentDir);
     const selected = await readDesktopRelease(this.agentDir, this.bundled.version);
-    if (intent) {
+    if (intent && !intent.completed && !intent.cancelled) {
       localAddress(intent.url);
-      if (!intent.completed && !intent.cancelled) {
-        const receipt = await readHandoff(this.agentDir);
-        if (receipt?.nonce !== intent.nonce || receipt.requestId !== intent.requestId || receipt.pid !== intent.pid
-            || receipt.phase !== "stopped" || this.isAlive(intent.pid))
-          throw new Error(t("旧启动器交接结果尚未确认，未启动第二个后台。请检查交接收据和日志；原数据已保留。", "The previous launcher handoff has not been confirmed, so a second backend was not started. Check the handoff receipt and logs; the original data is preserved."));
-        if ((selected ?? this.bundled).version !== intent.version) throw new Error(t("中断交接的业务包选择已变化，未自动切换版本；请检查恢复记录", "The app package selection changed while the handoff was interrupted. The version was not switched automatically; check the recovery record."));
-      }
+      const receipt = await readHandoff(this.agentDir);
+      if (receipt?.nonce !== intent.nonce || receipt.requestId !== intent.requestId || receipt.pid !== intent.pid
+          || receipt.phase !== "stopped" || this.isAlive(intent.pid))
+        throw new Error(t("旧启动器交接结果尚未确认，未启动第二个后台。请检查交接收据和日志；原数据已保留。", "The previous launcher handoff has not been confirmed, so a second backend was not started. Check the handoff receipt and logs; the original data is preserved."));
+      if ((selected ?? this.bundled).version !== intent.version) throw new Error(t("中断交接的业务包选择已变化，未自动切换版本；请检查恢复记录", "The app package selection changed while the handoff was interrupted. The version was not switched automatically; check the recovery record."));
       Object.assign(this, selected ?? this.bundled);
       const successor = await this.launch({ previousUrl: intent.url });
       if (!this.owned || successor.pid !== this.child?.pid || successor.url !== intent.url) throw new Error(t("交接恢复遇到其他启动器，未认领该实例", "Another launcher was found during handoff recovery; its instance was not claimed"));
-      if (!intent.completed && !intent.cancelled) {
-        await this.validateHandoffSuccessor(successor, intent.url);
-        await writeHandoffIntent(this.agentDir, { ...intent, completed: true });
-      }
+      await this.validateHandoffSuccessor(successor, intent.url);
+      await writeHandoffIntent(this.agentDir, { ...intent, completed: true });
       return successor;
     }
+    // A settled intent preserves the known origin on later ordinary startups as best effort.
+    // If the old port is busy (e.g. EADDRINUSE after reboot), fall back to a fresh port;
+    // if a selected business package fails to start, roll back to previous or bundled.
+    let preferredUrl;
+    if (intent) {
+      try { preferredUrl = localAddress(intent.url).href; } catch { /* Ignore invalid settled intent URL. */ }
+    }
     Object.assign(this, selected ?? this.bundled);
-    try { return await this.launch(); }
-    catch (error) {
+    try {
+      if (preferredUrl) {
+        try { return await this.launch({ previousUrl: preferredUrl }); }
+        catch {
+          const raced = await this.existing().catch(() => null);
+          if (raced) { this.state = raced; return raced; }
+        }
+      }
+      return await this.launch();
+    } catch (error) {
       if (!selected) throw error;
       await rollbackDesktopRelease(this.agentDir, selected.launcher);
       return this.connect(); // At most the previous selection, then the bundled fallback.

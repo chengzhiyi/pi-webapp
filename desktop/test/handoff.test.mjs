@@ -315,3 +315,59 @@ for (const completed of [true, false]) test(`a ${completed ? "completed" : "canc
   assert.equal(f.launches[0].options.env.PI_WEBAPP_RESTART_PORT, "12345");
   assert.equal(f.launches[0].options.env.PI_WEBAPP_RESTART_TOKEN, token);
 });
+
+test("a settled native intent falls back to a fresh port when the old port cannot bind", async t => {
+  const f = await fixture(t);
+  await recoveryIntent(f, { intent: { completed: true }, missingReceipt: true });
+  const freshAddress = `http://127.0.0.1:23456/#${"b".repeat(32)}`;
+  f.onSpawn = async child => {
+    const env = f.launches.at(-1).options.env;
+    if (env.PI_WEBAPP_RESTART_PORT) {
+      child.emit("message", { type: "error", message: "端口 12345 已被占用（EADDRINUSE）" });
+      return;
+    }
+    const successor = { ...oldState, pid: child.pid, nonce: "fresh-port-owner", desktopReleaseChannels: true, url: freshAddress };
+    await writeFile(f.statePath, JSON.stringify(successor));
+    child.emit("message", { type: "ready", url: freshAddress });
+  };
+  const result = await f.backend.connect();
+  assert.equal(result.url, freshAddress);
+  assert.equal(f.backend.owned, true);
+  assert.equal(f.launches.length, 2);
+  assert.equal(f.launches[0].options.env.PI_WEBAPP_RESTART_PORT, "12345");
+  assert.equal(f.launches[1].options.env.PI_WEBAPP_RESTART_PORT, undefined);
+});
+
+test("a settled native intent rolls back a broken selected package to the bundled runtime", async t => {
+  const f = await fixture(t);
+  await recoveryIntent(f, { intent: { completed: true }, missingReceipt: true });
+  const bundledLauncher = f.backend.bundled.launcher;
+  f.onSpawn = async child => {
+    const launched = f.launches.at(-1).args[0];
+    if (launched !== bundledLauncher) {
+      child.emit("exit", 1);
+      return;
+    }
+    const successor = { ...oldState, pid: child.pid, nonce: "bundled-owner", version: f.backend.bundled.version, desktopReleaseChannels: true, url: address };
+    await writeFile(f.statePath, JSON.stringify(successor));
+    child.emit("message", { type: "ready", url: address });
+  };
+  const result = await f.backend.connect();
+  assert.equal(result.version, f.backend.bundled.version);
+  assert.equal(f.backend.owned, true);
+  await assert.rejects(readFile(join(f.root, "pi-web", "desktop-update.json")), { code: "ENOENT" });
+});
+
+test("a settled native intent attaches to a racing launcher instead of failing handoff recovery", async t => {
+  const f = await fixture(t);
+  await recoveryIntent(f, { intent: { completed: true }, missingReceipt: true });
+  const winner = { ...oldState, pid: 34567, nonce: "racing-owner", desktopReleaseChannels: true };
+  f.setOtherAlive(winner.pid);
+  f.onSpawn = async child => {
+    await writeFile(f.statePath, JSON.stringify(winner));
+    child.emit("message", { type: "error", message: "pi-webapp 已在启动或运行" });
+  };
+  const result = await f.backend.connect();
+  assert.equal(result.pid, winner.pid);
+  assert.equal(f.backend.owned, false);
+});
