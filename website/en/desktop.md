@@ -10,7 +10,7 @@ Desktop builds are published as **unsigned test pre-releases**. They are meant f
 
 ## What you can download
 
-The panel below loads the latest `desktop-v…` pre-release directly from our CDN mirror (accessible without reaching GitHub); you can also download the identical verified artifacts from the [GitHub Releases page](https://github.com/chengzhiyi/pi-webapp/releases). Windows ARM and Linux ARM are not included.
+The panel below detects your operating system for a one-click download and prefers our Cloudflare R2 CDN mirror (accessible without reaching GitHub) for the latest `desktop-v…` pre-release; if the mirror is unavailable, it automatically falls back to direct [GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases) links for the identical verified artifacts. Windows ARM and Linux ARM are not included.
 
 <DesktopDownloads />
 
