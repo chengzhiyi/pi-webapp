@@ -55,14 +55,15 @@ if (side === "all" || side === "node") {
   } finally { await stripMaps(resolve(root, "dist")).catch(() => {}); }
 }
 if (side === "all" || side === "desktop") {
+  await rm(resolve(root, "desktop/dist"), { recursive: true, force: true });
   await esbuild({
-    entryPoints: { main: resolve(root, "desktop/src/main.mjs") },
+    entryPoints: [resolve(root, "desktop/src/main.mjs")],
     bundle: true,
     platform: "node",
     format: "esm",
     target: "node22",
     external: ["electron"],
-    outdir: resolve(root, "desktop/dist"),
+    outfile: resolve(root, "desktop/dist/main.mjs"),
   });
 }
 console.log(`Built ${info.release}; private source maps: .sentry-artifacts/${info.buildId}`);
