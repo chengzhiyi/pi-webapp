@@ -336,3 +336,33 @@ test("the copyable stop command is quoted for its shell and targets the same age
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /pi-webapp 未运行/);
 });
+
+test("stopExternal validates the exact PID before invoking bundled stop and rejects replacements", async t => {
+  const spawns = [];
+  const backend = await fixture(t, {
+    spawnProcess: (...args) => {
+      spawns.push(args);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    },
+  });
+  // No live state -> no-op.
+  assert.equal(await backend.stopExternal({ pid: 123 }), false);
+  assert.equal(spawns.length, 0);
+
+  // Replacement PID -> refuses without spawning.
+  await save(backend, { ...state, pid: 999 });
+  await assert.rejects(backend.stopExternal({ pid: 123 }), /已变化/);
+  assert.equal(spawns.length, 0);
+
+  // Exact matching PID -> invokes bundled launcher with stop / stop --force.
+  await save(backend, { ...state, pid: 123 });
+  assert.equal(await backend.stopExternal({ pid: 123, force: true }), true);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0][0], process.execPath);
+  assert.deepEqual(spawns[0][1], [backend.bundled.launcher, "stop", "--force"]);
+});

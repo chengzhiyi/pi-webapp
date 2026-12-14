@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allowMainWindowRedirect, allowSubframeNavigation, DesktopBackend, externalAddress, localAddress, sameDocument } from "./app/backend.mjs";
-import { connectBackend } from "./app/connect.mjs";
+import { confirmStartupReset, connectBackend } from "./app/connect.mjs";
+import { resetUpgradeState } from "./updater/reset-upgrade.mjs";
 import { DesktopUpdater } from "./updater/updater.mjs";
 import { ProjectDesktopUpdate } from "./updater/update-project.mjs";
 import { configureLocalExport } from "./app/downloads.mjs";
@@ -297,10 +298,27 @@ else {
       launcher: join(packageRoot, "bin", "pi-webapp.mjs"), cwd: homedir(),
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir,
         PI_WEBAPP_DESKTOP_VERSION: app.getVersion(), PI_WEBAPP_DESKTOP_BUILD: String(release.buildNumber) } });
-    const state = await connectBackend(backend, {
+    const connectOptions = {
       showMessageBox: options => dialog.showMessageBox(options), openExternal: url => shell.openExternal(url),
-      checkDesktopUpdates: () => updater.run(), copyText: text => clipboard.writeText(text), isInstalling: () => quitting || updater.nativeAttempted,
-    });
+      checkDesktopUpdates: () => updater.run(), copyText: text => clipboard.writeText(text),
+      stopHungBackend: options => backend.stopExternal(options),
+      isInstalling: () => quitting || updater.nativeAttempted,
+    };
+    let state;
+    for (let retriedReset = false; ; ) {
+      try { state = await connectBackend(backend, connectOptions); break; }
+      catch (error) {
+        const shouldReset = await confirmStartupReset({ appName, backend, error, allowReset: !retriedReset,
+          showMessageBox: options => dialog.showMessageBox(options) });
+        if (!shouldReset) { startup = false; quitting = true; app.exit(1); return; }
+        const live = await backend.readState().catch(() => null);
+        if (live?.pid && backend.isAlive(live.pid)) throw new Error(t("另一个后台仍在运行，未清理升级状态；请先停止它再重试。", "Another backend is still running, so update state was not reset. Stop it first and retry."));
+        await resetUpgradeState(backend.agentDir);
+        backend.owned = false; backend.state = undefined;
+        Object.assign(backend, backend.bundled);
+        retriedReset = true;
+      }
+    }
     if (!state) { if (!quitting) { startup = false; quitting = true; app.exit(0); } return; }
     backendUrl = localAddress(state.url).href;
     startup = false;
