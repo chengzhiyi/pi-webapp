@@ -27,3 +27,11 @@ test("the shared version helper is independently importable from the packaged de
   assert.match(prepare, /import \{ applyRuntimePackageIdentity \} from "\.\/desktop-runtime-package\.mjs"/);
   assert.match(prepare, /applyRuntimePackageIdentity\(manifest, pkg\)/); // Values are exercised by runtime-package.test.mjs.
 });
+
+test("desktop build outputs the exact main entry declared by desktop/package.json and builder.cjs", async () => {
+  const desktopPkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(desktopPkg.main, "dist/main.mjs");
+  assert.ok(builder.files.includes(desktopPkg.main));
+  const buildScript = await readFile(new URL("../../scripts/build/build.mjs", import.meta.url), "utf8");
+  assert.match(buildScript, /outfile:\s*resolve\(root,\s*"desktop\/dist\/main\.mjs"\)/);
+});

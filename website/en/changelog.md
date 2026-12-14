@@ -4,16 +4,65 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
-## Unreleased
+## Desktop build 21 · pi 0.1.64 · 2026-12-14 {#build-21}
 
-- With pi-webapp installed as a Pi package, set a fixed listening port for `/web` or automatic startup. See [Fixed ports and Docker](./use-from-pi#fixed-ports-and-docker).
-- Open multiple **Web Preview** tabs in the desktop workbench, and keep using the same chat while browsing in fullscreen.
-- The `/` menu in Web workspaces now shows the Pi extension commands registered in the current session. Select a command from the menu or type it directly; commands that require terminal UI still need the terminal.
+- Bundles the `pi-webapp` service from `0.1.62+`, including the **Sheets** and **3D Stage** official plugin catalog integrations, HTML/SVG/Mermaid markdown code previews, and persisted model and thinking-level defaults.
+- Adds an Electron subframe navigation guard for isolated HTML code preview frames, keeps `desktop/check-pty.cjs` compatibility for older upgraders, and mirrors desktop installers to Cloudflare R2 for faster direct downloads on the [Desktop app](./desktop) page.
+
+## pi 0.1.62 · 2026-12-14 {#v0-1-62}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
+
+### Highlights
+
+- **Sheets plugin (optional).** Install `@chengzhiyi/pi-sheets` from **Plugins → Official plugins** to turn local `.csv` or `.xlsx` files into multi-sheet Univer workbooks with live Excel formulas, automatic protection of hand-edited cells with conflict review, and `.xlsx`/`.csv`/`.pisheet` export. See [Spreadsheets with Sheets](./sheets).
+- **3D Stage plugin (optional).** Install `@chengzhiyi/pi-3d` from **Plugins → Official plugins** to build interactive Three.js 3D scenes, import `.glb`/`.gltf`/`.obj`/`.stl` models, play embedded GLB animations, pose or click sub-parts, lock manual camera and object transforms, and export HD PNGs, `.glb`, or video clips for OpenFilm. See [3D Stage with Three.js](./3d).
+- **HTML, SVG, and Mermaid previews in chat.** Render Mermaid diagrams, SVG images (with zoom and download), and HTML previews inside an isolated zero-network sandbox directly from markdown code blocks.
+
+### Improvements and fixes
+
+- Remember the selected model and thinking level across new chats, history switches, restarts, and blank TUI/SDK switches.
+- Preserve conversation auto-follow across layout shrinks and scroll anchoring.
+- Restore the `desktop/check-pty.cjs` shim for clean upgrades from `<= 0.1.61`.
+
+### For plugin developers
+
+- Decouple host plugin internals with declarative UI views and external plugin registry support.
+
+## Desktop build 20 · pi 0.1.60 · 2026-12-07 {#build-20}
+
+- On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It keeps the previous build for rollback and requires an installer with the project's update key.
+
+## pi 0.1.59 · 2026-12-04 {#v0-1-59}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
+
+### Highlights
+
+- **Video workspace (optional).** Ask Pi to create a video with OpenFilm, adjust it in Studio, and let Pi continue without losing your edits. The separately published **Video** plugin is installed from **Plugins → Official plugins** once available. It requires `ffmpeg` and downloads OpenFilm and its browser (about 130 MB) on first use.
+- **Multiple Web Preview tabs.** In a compatible desktop build, conversation links open in separate preview tabs by default, each with its own history. In fullscreen, use **Chat** to return to the current conversation without closing the page or losing your draft. See [Preview a website](./desktop#web-preview).
+- **Choose the project before you send.** In a new chat, use the project name below the message box to switch workspaces or browse for another directory when available. See [Choose a project directory](./sessions#choose-project-directory).
+
+### Improvements and fixes
+
+- The `/` menu in Web workspaces shows the Pi extension commands registered in the current session. Select a command or type it directly; commands that require terminal UI still need the terminal. Skills and extension commands now use the same style of badge in the message box.
+- With pi-webapp installed as a Pi package, set a fixed listening port for `/web` or automatic startup. If the configured port is invalid or occupied, the Web service won't start, but Pi keeps running. See [Fixed ports and Docker](./use-from-pi#fixed-ports-and-docker).
+
+## pi 0.1.58 · 2026-11-28 {#v0-1-58}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer; see [Desktop build 18](#build-18) for the separate test installer.
+
+### Highlights
+
+- **Subagent tasks under their parent chat.** Expand the parent in the session list or search by task name to see the saved task's status, result, and trajectory. The task history is read-only, and you can jump back to the parent chat. See [View subagent tasks](./sessions#view-subagent-tasks).
+- **Check for updates and manage the service from the CLI.** Use `pi-webapp update --check` to check for a stable update without installing it. Use `logs`, `doctor`, and `restart` to inspect logs, diagnose startup issues, or restart a supported background service. See the [CLI reference](./reference/cli).
+
+### Improvements and fixes
+
 - If closing a plugin tab fails to save, the tab stays open and can still respond to later save requests from plugin updates or uninstall.
 - The workbench **Start** tab uses compact cards grouped by tool type. Cards reflow when you resize or split the pane, and **Web Preview** appears only where the desktop preview is available.
 - From a browser opened by the local Pi launcher, use the file **Open** menu to open workspace files in system apps or reveal them in the file manager on macOS and Windows.
 - Open conversation navigation from the sidebar toggle without leaving the fullscreen workspace.
-- On Apple Silicon, a project-signed desktop test build can **automatically update on normal quit** when you opt in. It leaves a rollback copy and doesn't bypass macOS security. The option requires a test installer with the project's update key.
 
 ### For plugin developers
 

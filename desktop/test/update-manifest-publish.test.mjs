@@ -142,7 +142,7 @@ test("partial, malformed, mismatched and preexisting signature configurations fa
 });
 
 test("only protected publication references the manifest signing secret", async () => {
-  const workflow = await readFile(new URL("../../.github/workflows/desktop-release.yml", import.meta.url), "utf8");
+  const workflow = (await readFile(new URL("../../.github/workflows/desktop-release.yml", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
   const publish = workflow.indexOf("\n  publish:");
   assert.ok(publish > 0);
   assert.doesNotMatch(workflow.slice(0, publish), /PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY/);

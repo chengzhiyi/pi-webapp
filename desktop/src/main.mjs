@@ -248,6 +248,9 @@ function installMenu() {
 
 if (!locked) app.quit();
 else {
+  if (process.env.PI_WEBAPP_DESKTOP_TEST_HOOKS === "1") {
+    globalThis[Symbol.for("pi-desktop.test-internals")] = { DesktopBackend };
+  }
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
   app.on("before-quit", event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });

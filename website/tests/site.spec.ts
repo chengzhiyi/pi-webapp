@@ -152,7 +152,7 @@ test('home page: install command, screenshot tabs and the Chinese home', async (
   await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/video-studio\.png$/);
 });
 
-test('desktop download panel renders latest R2 manifest and falls back cleanly', async ({ page }) => {
+test('desktop download panel renders R2 manifest, GitHub API fallback, and static build fallback', async ({ page }) => {
   await page.route('https://dl.emath.top/latest/desktop-release.json', (route) =>
     route.fulfill({
       status: 200,
@@ -170,29 +170,100 @@ test('desktop download panel renders latest R2 manifest and falls back cleanly',
             asset: { name: 'pi-0.1.60-desktop.20-mac-arm64.dmg', bytes: 228464176, sha256: 'a'.repeat(64) },
           },
           {
+            target: 'mac-x64',
+            platform: 'darwin',
+            arch: 'x64',
+            asset: { name: 'pi-0.1.60-desktop.20-mac-x64.dmg', bytes: 230000000, sha256: 'c'.repeat(64) },
+          },
+          {
             target: 'win-x64',
             platform: 'win32',
             arch: 'x64',
             asset: { name: 'pi-0.1.60-desktop.20-win-x64.exe', bytes: 187413070, sha256: 'b'.repeat(64) },
+          },
+          {
+            target: 'linux-x64',
+            platform: 'linux',
+            arch: 'x64',
+            asset: { name: 'pi-0.1.60-desktop.20-linux-x86_64.AppImage', bytes: 195000000, sha256: 'd'.repeat(64) },
           },
         ],
       }),
     }),
   );
 
+  // Home page exposes an OS-detected direct download button pointing at the R2 mirror.
+  await page.goto('./zh/');
+  await expect(page.locator('.home-btn-download')).toHaveAttribute(
+    'href',
+    /^https:\/\/dl\.emath\.top\/releases\/desktop-v0\.1\.60-b20\/pi-0\.1\.60-desktop\.20-/,
+  );
+  await expect(page.locator('.home-download-meta a')).toHaveAttribute('href', /\/zh\/desktop$/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
   await page.goto('./zh/desktop');
   await expect(page.locator('.desktop-dl-version')).toHaveText('pi v0.1.60 · desktop 20');
-  await expect(page.locator('.desktop-dl-card')).toHaveCount(2);
+  await expect(page.locator('.desktop-dl-hero a.primary')).toHaveAttribute(
+    'href',
+    /^https:\/\/dl\.emath\.top\/releases\/desktop-v0\.1\.60-b20\/pi-0\.1\.60-desktop\.20-/,
+  );
+  await expect(page.locator('.desktop-dl-card')).toHaveCount(4);
   await expect(page.locator('.desktop-dl-card a.primary').first()).toHaveAttribute(
     'href',
     'https://dl.emath.top/releases/desktop-v0.1.60-b20/pi-0.1.60-desktop.20-mac-arm64.dmg',
   );
 
+  // When R2 mirror fails, falls back to GitHub Releases API and keeps direct download links.
   await page.unroute('https://dl.emath.top/latest/desktop-release.json');
   await page.route('https://dl.emath.top/latest/desktop-release.json', (route) => route.abort('failed'));
+  await page.route('https://api.github.com/repos/chengzhiyi/pi-webapp/releases?per_page=10', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          tag_name: 'desktop-v0.1.65-b22',
+          draft: false,
+          prerelease: true,
+          assets: [
+            { name: 'pi-0.1.65-desktop.22-mac-arm64.dmg', size: 229000000 },
+            { name: 'pi-0.1.65-desktop.22-mac-x64.dmg', size: 231000000 },
+            { name: 'pi-0.1.65-desktop.22-win-x64.exe', size: 188000000 },
+            { name: 'pi-0.1.65-desktop.22-linux-x86_64.AppImage', size: 196000000 },
+          ],
+        },
+      ]),
+    }),
+  );
+
   await page.goto('./desktop');
-  await expect(page.locator('.desktop-dl-fallback')).toBeVisible();
-  await expect(page.locator('.desktop-dl-fallback a.primary')).toHaveAttribute(
+  await expect(page.locator('.desktop-dl-version')).toHaveText('pi v0.1.65 · desktop 22');
+  await expect(page.locator('.desktop-dl-notice')).toBeVisible();
+  await expect(page.locator('.desktop-dl-hero a.primary')).toHaveAttribute(
+    'href',
+    /^https:\/\/github\.com\/chengzhiyi\/pi-webapp\/releases\/download\/desktop-v0\.1\.65-b22\/pi-0\.1\.65-desktop\.22-/,
+  );
+  await expect(page.locator('.desktop-dl-card a.primary').first()).toHaveAttribute(
+    'href',
+    'https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.65-b22/pi-0.1.65-desktop.22-mac-arm64.dmg',
+  );
+
+  // When both R2 and GitHub API fail, build-time metadata still keeps one-click installer downloads working.
+  await page.unroute('https://api.github.com/repos/chengzhiyi/pi-webapp/releases?per_page=10');
+  await page.route('https://api.github.com/repos/chengzhiyi/pi-webapp/releases?per_page=10', (route) => route.abort('failed'));
+
+  await page.goto('./desktop');
+  await expect(page.locator('.desktop-dl-notice')).toBeVisible();
+  await expect(page.locator('.desktop-dl-card')).toHaveCount(4);
+  await expect(page.locator('.desktop-dl-hero a.primary')).toHaveAttribute(
+    'href',
+    /^https:\/\/github\.com\/chengzhiyi\/pi-webapp\/releases\/download\/desktop-v\d+\.\d+\.\d+-b\d+\/pi-/,
+  );
+  await expect(page.locator('.desktop-dl-card a.primary').first()).toHaveAttribute(
+    'href',
+    /^https:\/\/github\.com\/chengzhiyi\/pi-webapp\/releases\/download\/desktop-v\d+\.\d+\.\d+-b\d+\/pi-.*-mac-arm64\.dmg$/,
+  );
+  await expect(page.locator('.desktop-dl-notice a')).toHaveAttribute(
     'href',
     'https://github.com/chengzhiyi/pi-webapp/releases',
   );
