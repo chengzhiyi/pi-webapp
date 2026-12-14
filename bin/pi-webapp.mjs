@@ -16,6 +16,7 @@ import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollback
 
 import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../shared/release/launcher-handoff.mjs";
 import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
+import { findUnrecognizedPiWebappEnvVars, formatUnrecognizedPiWebappEnvWarning } from "../shared/runtime/env-vars.mjs";
 
 const minimum = [0, 87, 1];
 const packageVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -548,7 +549,16 @@ async function managedLauncher() {
   } catch { return null; }
 }
 
+let envWarned = false;
+function warnUnrecognizedEnvVars() {
+  if (envWarned || runtimeKind === "desktop") return;
+  envWarned = true;
+  const warning = formatUnrecognizedPiWebappEnvWarning(findUnrecognizedPiWebappEnvVars(process.env));
+  if (warning) console.warn(warning);
+}
+
 async function start(args, { cwd = process.cwd(), requireNew = false } = {}) {
+  warnUnrecognizedEnvVars();
   const { host, port, piArgs, foreground, noOpen } = parseStartArgs(args);
   const existing = await activeState();
   if (existing) {

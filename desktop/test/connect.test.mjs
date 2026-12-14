@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { DesktopConnectionError } from "../src/app/backend.mjs";
-import { connectBackend } from "../src/app/connect.mjs";
+import { confirmStartupReset, connectBackend } from "../src/app/connect.mjs";
 import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const address = `http://127.0.0.1:12345/#${"c".repeat(32)}`;
@@ -127,4 +127,85 @@ test("check again stays non-destructive for a hung backend and the copy button n
       return { response: options.cancelId };
     }, openExternal: noStop, copyText });
   }
+});
+
+test("hung backend recovery offers explicit secondary-confirmed stop and force escalation", async () => {
+  const stopCalls = [];
+  // Non-health-failed errors never offer the stop button.
+  await connectBackend({ connect: async () => { throw incompatible(); }, stop: noStop }, {
+    showMessageBox: async options => {
+      assert.ok(!options.buttons.includes("停止卡住的后台并重试…"));
+      return { response: options.cancelId };
+    },
+    openExternal: noStop,
+    stopHungBackend: async call => { stopCalls.push(call); },
+  });
+  assert.deepEqual(stopCalls, []);
+
+  // Cancel in the secondary confirmation leaves the backend untouched.
+  let step = 0;
+  await connectBackend({ connect: async () => { throw hung(); }, stop: noStop }, {
+    showMessageBox: async options => {
+      step++;
+      if (step === 1) {
+        assert.ok(options.buttons.includes("停止卡住的后台并重试…"));
+        return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
+      }
+      if (step === 2) {
+        assert.deepEqual(options.buttons, ["取消", "正常停止", "强制停止"]);
+        assert.equal(options.defaultId, 0);
+        return { response: 0 };
+      }
+      return { response: options.cancelId };
+    },
+    openExternal: noStop,
+    stopHungBackend: async call => { stopCalls.push(call); },
+  });
+  assert.deepEqual(stopCalls, []);
+
+  // Normal stop failure offers force-stop escalation, then reconnects cleanly.
+  let attempts = 0;
+  const recovered = { pid: 999 };
+  const prompts = [];
+  const result = await connectBackend({ connect: async () => { if (++attempts === 1) throw hung(); return recovered; }, stop: noStop }, {
+    showMessageBox: async options => {
+      prompts.push(options);
+      if (prompts.length === 1) return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
+      if (prompts.length === 2) return { response: 1 }; // 正常停止
+      assert.deepEqual(options.buttons, ["返回", "强制停止"]);
+      return { response: 1 }; // 强制停止
+    },
+    openExternal: noStop,
+    stopHungBackend: async call => {
+      stopCalls.push(call);
+      if (!call.force) throw new Error("停止后台超时，服务可能已卡住。");
+    },
+  });
+  assert.equal(result, recovered);
+  assert.equal(attempts, 2);
+  assert.deepEqual(stopCalls, [{ pid: 4242, force: false }, { pid: 4242, force: true }]);
+});
+
+test("confirmStartupReset offers reset escape hatch only when runtime exists and retry is allowed", async () => {
+  const prompts = [];
+  const backend = { agentDir: "/tmp/agent", bundled: { version: "0.1.64" }, logPath: "/tmp/agent/pi-web/launcher.log" };
+  assert.equal(await confirmStartupReset({
+    appName: "pi", backend, error: new Error("broken state"),
+    showMessageBox: async options => { prompts.push(options); return { response: 0 }; },
+  }), true);
+  assert.deepEqual(prompts[0].buttons, ["清理升级状态并重试", "退出"]);
+  assert.equal(prompts[0].defaultId, 1);
+
+  assert.equal(await confirmStartupReset({
+    appName: "pi", backend, error: new Error("still failing"), allowReset: false,
+    showMessageBox: async options => { prompts.push(options); return { response: 0 }; },
+  }), false);
+  assert.deepEqual(prompts[1].buttons, ["退出"]);
+
+  const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
+  assert.equal(await confirmStartupReset({
+    appName: "pi", backend: undefined, error: missing,
+    showMessageBox: async options => { prompts.push(options); return { response: 0 }; },
+  }), false);
+  assert.deepEqual(prompts[2].buttons, ["退出"]);
 });
