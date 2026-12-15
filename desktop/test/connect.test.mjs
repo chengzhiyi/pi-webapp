@@ -184,6 +184,23 @@ test("hung backend recovery offers explicit secondary-confirmed stop and force e
   assert.equal(result, recovered);
   assert.equal(attempts, 2);
   assert.deepEqual(stopCalls, [{ pid: 4242, force: false }, { pid: 4242, force: true }]);
+
+  // An io-stalled health failure surfaces force-stop guidance in the confirmation dialog.
+  const ioStalled = () => Object.assign(new DesktopConnectionError("health-failed", "文件 I/O 已无响应", undefined, "io-stalled"), {
+    backend: { version: "0.1.65", runtimeKind: "desktop", pid: 4242, cwd: "/work", stoppable: true },
+  });
+  const ioPrompts = [];
+  await connectBackend({ connect: async () => { throw ioStalled(); }, stop: noStop }, {
+    showMessageBox: async options => {
+      ioPrompts.push(options);
+      if (ioPrompts.length === 1) return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
+      if (ioPrompts.length === 2) return { response: 0 }; // 取消
+      return { response: options.cancelId };
+    },
+    openExternal: noStop,
+    stopHungBackend: async () => {},
+  });
+  assert.match(ioPrompts[1].detail, /文件 I\/O 已卡死/);
 });
 
 test("confirmStartupReset offers reset escape hatch only when runtime exists and retry is allowed", async () => {

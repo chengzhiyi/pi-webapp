@@ -174,7 +174,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   const pluginRoots = (process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS ?? "").split(delimiter).filter(Boolean).map((root) => resolve(root));
   const piPrefix = piCli ? [resolve(piCli)] : [];
   const child = spawn(pi, [...piPrefix, "--mode", "rpc", "-e", extension, ...pluginRoots.flatMap((root) => ["-e", root]), ...piArgs], {
-    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || "16", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr?.pipe(process.stderr, { end: false });
   let ready = false;
@@ -190,12 +190,14 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   let runningUrl = null;
   let buffer = "";
   let killTimer;
+  let hardKillTimer;
   let stopReason;
   let forceStopRequested = false;
   let stopCommand;
   let stopPreflightTimer;
   let stopPreflightId;
   let stopCheckRunning = false;
+  let stopCheckQueued = false;
   let stopEpoch = 0;
   const instanceId = randomUUID();
   const startedAt = performance.now();
@@ -218,11 +220,23 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     // A handoff is not permission to kill a stalled process. The new desktop
     // must wait for this supervisor and its child to exit naturally.
     if (handoffRequest || reason === "cli_restart" || (foreground && !forceStopRequested && reason.startsWith("signal_"))) return;
+    clearTimeout(killTimer);
+    clearTimeout(hardKillTimer);
+    const termDelayMs = forceStopRequested ? 1500 : 5000;
     killTimer = setTimeout(() => {
+      if (closed) return;
       forceStopRequested = true;
       lifecycle("pi_force_stop", { reason, signal: "SIGTERM" });
       child.kill("SIGTERM");
-    }, 5000);
+      // A wedged child (e.g. stalled fs/promises inside session_shutdown) can
+      // swallow SIGTERM indefinitely. Escalate to SIGKILL on its process tree.
+      hardKillTimer = setTimeout(() => {
+        if (closed || !child.pid) return;
+        lifecycle("pi_force_stop", { reason, signal: "SIGKILL" });
+        void killTree(child.pid);
+      }, 3000);
+      hardKillTimer.unref();
+    }, termDelayMs);
     killTimer.unref();
   };
   const refuseShutdown = () => {
@@ -237,7 +251,17 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
       .catch(() => {}).finally(() => { stopping = false; });
   };
   const shutdown = (reason, force = false) => {
-    if (stopping) return;
+    if (stopping) {
+      // Allow an explicit `stop --force` to break through a wedged preflight or graceful stop.
+      if (!force || forceStopRequested || handoffRequest) return;
+      clearTimeout(stopPreflightTimer);
+      stopPreflightId = undefined;
+      forceStopRequested = true;
+      stopReason = reason;
+      lifecycle("launcher_stop_forced", { reason, escalated: true });
+      finishShutdown(reason);
+      return;
+    }
     stopping = true;
     stopEpoch++;
     stopReason = reason;
@@ -261,14 +285,20 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     shutdown("startup_failure");
   };
   const startupTimer = setTimeout(() => fail(`Pi 启动超时。日志：${logPath}`), 60000);
-  const stopTimer = setInterval(async () => {
-    if (stopping || stopCheckRunning) return;
+  const checkMarkers = async () => {
+    if (closed) return;
+    if (stopping && (forceStopRequested || handoffRequest)) return;
+    if (stopCheckRunning) { stopCheckQueued = true; return; }
     stopCheckRunning = true;
     const epoch = stopEpoch;
     try {
       try {
         const request = (await readFile(stopPath, "utf8")).trim();
-        if (epoch !== stopEpoch || stopping) return;
+        if (stopping) {
+          if (!forceStopRequested && !handoffRequest && request === `${nonce} force`) shutdown("stop_request", true);
+          return;
+        }
+        if (epoch !== stopEpoch) return;
         if (request === nonce) shutdown("stop_request");
         else if (request === `${nonce} force`) shutdown("stop_request", true);
         else if (request === `${nonce} restart`) shutdown("cli_restart");
@@ -311,8 +341,21 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
           shutdown("restart_request");
         }
       } catch { /* No valid restart request. */ }
-    } finally { stopCheckRunning = false; }
-  }, 400);
+    } finally {
+      stopCheckRunning = false;
+      if (stopCheckQueued) { stopCheckQueued = false; void checkMarkers(); }
+    }
+  };
+  let markerWatcher;
+  try {
+    markerWatcher = watch(dirname(stopPath), (_event, file) => {
+      const name = file ? String(file) : "";
+      if (!name || name === "launcher.stop" || name === "launcher.restart" || name === "launcher-handoff.json") void checkMarkers();
+    });
+    markerWatcher.on("error", () => {});
+    markerWatcher.unref?.();
+  } catch { /* Fall back to interval polling alone if watching is unavailable. */ }
+  const stopTimer = setInterval(() => void checkMarkers(), 1500);
   const onTerminate = () => shutdown("signal_sigterm");
   const onInterrupt = () => shutdown("signal_sigint");
   process.on("SIGTERM", onTerminate);
@@ -434,8 +477,10 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   clearTimeout(stopPreflightTimer);
   clearTimeout(devReloadTimer);
   for (const watcher of devWatchers) watcher.close();
+  markerWatcher?.close();
   clearInterval(stopTimer);
   clearTimeout(killTimer);
+  clearTimeout(hardKillTimer);
   if (claimed) {
     try {
       if (JSON.parse(await readFile(statePath, "utf8")).nonce === nonce) {

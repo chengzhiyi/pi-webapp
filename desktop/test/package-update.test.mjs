@@ -199,3 +199,41 @@ test("invalid, older, external and mismatched selections never replace the bundl
   await rollbackDesktopRelease(backend.agentDir, "not-the-selected-launcher");
   assert.ok(await readFile(desktopUpdatePath(backend.agentDir)));
 });
+
+test("stop --force escalates a wedged normal stop and falls back to SIGKILL when child ignores SIGTERM", { skip: process.platform === "win32" }, async t => {
+  const backend = await fixture(t);
+  // Fake Pi that advertises web-prepare-stop (so normal stop waits for receipt),
+  // never answers it, ignores stdin EOF, and ignores SIGTERM.
+  const wedgedPi = fakePi
+    .replace(
+      "commands:[{name:'web',source:'extension',sourceInfo:{path:extension}}]",
+      "commands:[{name:'web',source:'extension',sourceInfo:{path:extension}},{name:'web-prepare-stop',source:'extension',sourceInfo:{path:extension}}]",
+    )
+    .replace(
+      "else server.listen(",
+      "else if (request.message === '/web') server.listen(",
+    )
+    .replace(
+      "process.stdin.on('end', () => server.close(() => process.exit(0)));",
+      "process.stdin.on('end', () => {}); process.on('SIGTERM', () => {});",
+    );
+  await writeFile(backend.piCli, wedgedPi);
+  const first = await backend.connect();
+  const stopPath = join(backend.agentDir, "pi-web", "launcher.stop");
+  // Trigger a normal stop that will wedge waiting for web-prepare-stop receipt.
+  await writeFile(stopPath, first.nonce, { mode: 0o600 });
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const log = await readFile(backend.logPath, "utf8").catch(() => "");
+    if (log.includes('"event":"launcher_stop_requested"')) break;
+    await delay(50);
+  }
+  assert.equal(alive(first.pid), true, "normal stop stays pending while preflight is wedged");
+  // Now escalate with `${nonce} force` while `stopping` is already true.
+  await writeFile(stopPath, `${first.nonce} force`, { mode: 0o600 });
+  for (let attempt = 0; alive(first.pid) && attempt < 200; attempt++) await delay(50);
+  assert.equal(alive(first.pid), false, "escalated force stop must terminate wedged supervisor and child via SIGKILL");
+  assert.equal(alive(first.piPid), false, "wedged child ignoring SIGTERM must be killed");
+  const events = (await readFile(backend.logPath, "utf8")).split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.event === "launcher_stop_forced" && e.escalated === true), "supervisor must log escalated force stop");
+  assert.ok(events.some(e => e.event === "pi_force_stop" && e.signal === "SIGKILL"), "supervisor must escalate SIGTERM to SIGKILL");
+});

@@ -116,7 +116,7 @@ export class DesktopConnectionError extends Error {
     super(message);
     this.name = "DesktopConnectionError";
     this.code = code;
-    if (reason) this.reason = reason; // health-failed only: timeout | unreachable | failed | invalid
+    if (reason) this.reason = reason; // health-failed only: timeout | unreachable | failed | invalid | io-stalled
     // Only validated loopback URLs may be offered as a browser recovery action.
     this.browserUrl = browserUrl ? localAddress(browserUrl).href : undefined;
   }
@@ -247,7 +247,16 @@ export class DesktopBackend {
         throw new DesktopConnectionError("authentication-failed", t("已有本地服务的认证失败。请从原 Web 入口检查服务；未停止或修改该服务。", "Authentication with the existing local service failed. Check the service from its original web entry point; it was not stopped or modified."));
       }
       if (!response.ok) {
-        await response.body?.cancel();
+        if (path === "/api/update/version" && response.status === 503 && response.headers?.get?.("content-type")?.includes("application/json")) {
+          const body = await response.json().catch(() => null);
+          if (body?.code === "io_stalled") {
+            throw new DesktopConnectionError("health-failed", body.idle === true
+              ? t("已有本地服务的文件 I/O 已无响应（当前无运行中的聊天任务），通常需要停止后重新启动；未自动停止或修改该服务。", "The existing local service has stalled file I/O (no active chat task) and usually needs to be stopped and restarted; it was not stopped or modified automatically.")
+              : t("已有本地服务的文件 I/O 已无响应，后台可能已卡死；未自动停止或修改该服务。", "The existing local service has stalled file I/O and may be hung; it was not stopped or modified automatically."), undefined, "io-stalled");
+          }
+        } else {
+          await response.body?.cancel();
+        }
         if (path !== "/api/update/version" && [404, 405].includes(response.status)) {
           throw new DesktopConnectionError("legacy-incompatible", t("已有旧版服务缺少桌面所需的会话/事件接口。可在浏览器继续使用；不会停止或升级该服务。", "The existing older service does not provide the session/event interfaces required by the desktop app. You can continue in the browser; the service will not be stopped or upgraded."), url.href);
         }
