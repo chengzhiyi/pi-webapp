@@ -9,14 +9,14 @@ const href = (path: string) => withBase(`${p.value}${path}`);
 
 const ways = computed(() => zh.value
   ? [
-      { name: 'Web 启动器', code: 'npx pi-webapp', text: '大多数人的选择。后台服务，关掉终端和标签页都不会停。', link: '/getting-started', cta: '快速开始' },
-      { name: '在 Pi 终端里', code: '/web', text: '已经在用 Pi 的终端界面？在浏览器里看同一个会话。', link: '/use-from-pi', cta: '了解如何使用' },
-      { name: '桌面应用', code: 'pi.app', text: '自带 Node.js 和 Pi 的独立窗口，无需另外安装。', link: '/desktop', cta: '下载与安装' },
+      { name: '桌面应用', code: 'pi.app', text: '开箱即用，自带 Node.js 与 Pi 运行时，独立窗口运行并内置网页预览。', link: '/desktop', cta: '下载桌面版' },
+      { name: 'Web 启动器', code: 'npx pi-webapp', text: '一条命令在浏览器启动，后台常驻服务，关掉终端和标签页都不会停。', link: '/getting-started', cta: '快速开始' },
+      { name: '在 Pi 终端里', code: '/web', text: '已经在用 Pi 的终端界面？在浏览器里直接查看同一个会话。', link: '/use-from-pi', cta: '了解如何使用' },
     ]
   : [
-      { name: 'Web launcher', code: 'npx pi-webapp', text: 'The default choice. A background service that keeps running when you close the terminal or the tab.', link: '/getting-started', cta: 'Quick start' },
+      { name: 'Desktop app', code: 'pi.app', text: 'Ready out of the box with Node.js and Pi bundled, in its own window with Web Preview.', link: '/desktop', cta: 'Download desktop' },
+      { name: 'Web launcher', code: 'npx pi-webapp', text: 'One command in your terminal. Runs as a background service even when you close the tab.', link: '/getting-started', cta: 'Quick start' },
       { name: 'Inside Pi', code: '/web', text: 'Already in Pi’s terminal interface? Get a browser view of the same session.', link: '/use-from-pi', cta: 'How it works' },
-      { name: 'Desktop app', code: 'pi.app', text: 'Its own window with Node.js and Pi bundled, nothing else to install.', link: '/desktop', cta: 'Download and install' },
     ]);
 
 const facts = computed(() => zh.value

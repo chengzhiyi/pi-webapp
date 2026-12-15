@@ -1,82 +1,18 @@
-# Desktop app
-
-This page covers installing the desktop app, what is different from the web version, and how to update and quit it.
-
-The desktop app is called **pi**. It shows the same workbench in its own window and bundles Node.js and Pi, so you don't install either. You still bring your own model credentials, Git and SSH setup, and project toolchains.
-
-::: warning Test builds
-Desktop builds are published as **unsigned test pre-releases**. They are meant for people who are comfortable verifying a download. macOS builds carry an ad-hoc signature but no Apple notarization, so Gatekeeper may block them. Windows and Linux builds are unsigned. If you'd rather not accept that, use the [web launcher](./getting-started), which provides the shared workbench.
-:::
-
-## What you can download
-
-The panel below detects your operating system for a one-click download and prefers our Cloudflare R2 CDN mirror (accessible without reaching GitHub) for the latest `desktop-v…` pre-release; if the mirror is unavailable, it automatically falls back to direct [GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases) links for the identical verified artifacts. Windows ARM and Linux ARM are not included.
+---
+layout: page
+sidebar: false
+title: Download pi for desktop
+description: Download the pi desktop app for macOS (Apple Silicon and Intel), Windows x64, and Linux AppImage with Node.js and Pi bundled.
+---
 
 <DesktopDownloads />
 
-| Platform | File |
-| --- | --- |
-| macOS, Apple Silicon | `…-mac-arm64.dmg` |
-| macOS, Intel | `…-mac-x64.dmg` |
-| Windows, x64 | `…-win-x64.exe` |
-| Linux, x64 | `…-linux-x86_64.AppImage` |
+<div class="desktop-docs-shell">
+<div class="desktop-docs-inner vp-doc">
 
-Download the installer and the file named `SHA256SUMS` **from the same release**. Don't use an installer someone forwarded to you or a source ZIP.
+## How it differs from the web launcher {#differences}
 
-## Verify the download
-
-Compare your installer's checksum with its line in `SHA256SUMS`.
-
-```bash
-shasum -a 256 ~/Downloads/pi-*-mac-arm64.dmg
-```
-
-On Linux use `sha256sum`. In PowerShell use `Get-FileHash <file> -Algorithm SHA256`. If it doesn't match, stop and don't install it. The checksum proves the file is the one that was published; it doesn't prove the software is safe.
-
-## Install {#install}
-
-::: details macOS
-1. Quit any older copy of the desktop app first, and stop the backend it started if it asks. Don't delete `~/.pi`.
-2. Open the DMG and drag **pi.app** into **Applications**. An older **Pi Webapp.app** isn't replaced by the new name, so update your Dock shortcut.
-3. Verify the app's signature:
-
-   ```bash
-   codesign --verify --deep --strict --verbose=2 "/Applications/pi.app"
-   ```
-
-   If this fails, stop. Don't re-sign the app to make the error go away.
-
-4. Open the app. If macOS blocks it, check **System Settings → Privacy & Security** for **Open Anyway**, but only after you've verified the source, checksum and signature and decided to trust this test build.
-5. If the download quarantine still prevents launch, you can remove it from this one app after the checks above:
-
-   ```bash
-   codesign --verify --deep --strict --verbose=2 "/Applications/pi.app" &&
-   xattr -dr com.apple.quarantine "/Applications/pi.app"
-   ```
-
-   This skips macOS's download check for **that app only**. It is not Apple certification. Never disable Gatekeeper or SIP globally.
-:::
-
-::: details Windows
-Run the `.exe` installer. Because it is unsigned, Windows may warn that the publisher is unknown. Continue only if the checksum matched.
-:::
-
-::: details Linux
-Make the AppImage executable and run it:
-
-```bash
-chmod +x pi-*-linux-x86_64.AppImage
-./pi-*-linux-x86_64.AppImage
-```
-
-If your system has no FUSE support, run `./pi-*-linux-x86_64.AppImage --appimage-extract-and-run`.
-:::
-
-On Arch Linux, an AUR recipe is maintained in [`packaging/arch`](https://github.com/chengzhiyi/pi-webapp/tree/alpha/packaging/arch). Its README covers building with `makepkg`, automated updates, and moving from a manually installed AppImage without duplicate menu entries.
-
-After the first start, confirm the version: on macOS choose **pi → 关于 pi** (About pi). It shows the shell version, the desktop build number and the running pi-webapp version. Then follow [Quick start → Connect a model](./getting-started#_3-connect-a-model).
-
-## How it differs from the web launcher
+The desktop app is called **pi**. It shows the same workbench in its own window and bundles Node.js and Pi, so you don't install either. You still bring your own model credentials, Git and SSH setup, and project toolchains.
 
 - **Same data.** The desktop app uses the same Pi data folder (`~/.pi/agent`) as `npx pi-webapp` and the Pi terminal, so your sessions, models and credentials are all shared.
 - **Reuses a running service.** If a compatible pi-webapp service is already running (started by `npx pi-webapp`, for example), the desktop window connects to it instead of starting a second one. Otherwise it starts its own.
@@ -158,3 +94,6 @@ A shared service started by an older desktop keeps that desktop's capabilities. 
 ## Report a problem
 
 Include your OS and chip, the desktop build number from **关于 pi**, what you did, and the exact error. Leave out access tokens, `auth.json`, private keys and full local paths.
+
+</div>
+</div>
