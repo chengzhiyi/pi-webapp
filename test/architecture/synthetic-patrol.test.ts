@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
+  discoverPrimaryCssAsset,
   runWithRetry,
   sanitizeDiagnostics,
   verifyColdInstallHttp,
@@ -107,11 +110,14 @@ test("cold-install HTTP verifier validates core shell, assets, auth boundary, an
         headers: { "Content-Type": "text/javascript; charset=utf-8" },
       });
     }
-    if (url.pathname === "/assets/style.css") {
+    if (url.pathname === "/assets/bootstrap.css") {
       return new Response("body { color: inherit; }" + " ".repeat(120), {
         status: 200,
         headers: { "Content-Type": "text/css; charset=utf-8" },
       });
+    }
+    if (url.pathname.startsWith("/assets/")) {
+      return new Response("not found", { status: 404 });
     }
     if (requireAuth && headers.get("authorization") !== `Bearer ${token}`) {
       return new Response(JSON.stringify({ error: "unauthorized" }), {
@@ -142,9 +148,16 @@ test("cold-install HTTP verifier validates core shell, assets, auth boundary, an
 
   const checks = await verifyColdInstallHttp({ origin, token, expectedVersion: "0.1.58", fetchImpl });
   assert.equal(checks.indexHtml.status, 200);
+  assert.equal(checks.styleCss.path, "/assets/bootstrap.css");
+  assert.equal(checks.styleCss.status, 200);
   assert.equal(checks.unauthenticatedAuthGate.status, 401);
   assert.equal(checks.healthVersion.current, "0.1.58");
   assert.equal(checks.workspacesApi.workspaceCount, 1);
+
+  await assert.rejects(
+    () => verifyColdInstallHttp({ origin, token, expectedVersion: "0.1.58", cssPath: "/assets/missing.css", fetchImpl }),
+    /GET \/assets\/missing\.css failed \(HTTP 404/,
+  );
 
   versionOverride = "0.1.57";
   await assert.rejects(
@@ -163,6 +176,33 @@ test("cold-install HTTP verifier validates core shell, assets, auth boundary, an
     () => verifyColdInstallHttp({ origin: "https://example.com", token, fetchImpl }),
     /Expected loopback HTTP origin/,
   );
+});
+
+test("discoverPrimaryCssAsset resolves split CSS from Vite manifest with legacy fallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-webapp-patrol-css-"));
+  try {
+    const manifestDir = join(root, "manifest-build");
+    await mkdir(join(manifestDir, ".vite"), { recursive: true });
+    await writeFile(
+      join(manifestDir, ".vite", "manifest.json"),
+      JSON.stringify({
+        "../../src/plugins/builtin/git/client/plugin.tsx": { file: "assets/plugin.js", css: ["assets/plugin.css"] },
+        "../../src/client/app/bootstrap.tsx": { file: "assets/bootstrap-abc.js", name: "bootstrap", css: ["assets/bootstrap.css"] },
+      }),
+    );
+    assert.equal(await discoverPrimaryCssAsset(manifestDir), "/assets/bootstrap.css");
+
+    const legacyDir = join(root, "legacy-build");
+    await mkdir(join(legacyDir, "assets"), { recursive: true });
+    await writeFile(join(legacyDir, "assets", "style.css"), "body {}");
+    assert.equal(await discoverPrimaryCssAsset(legacyDir), "/assets/style.css");
+
+    const emptyDir = join(root, "empty-build");
+    await mkdir(join(emptyDir, "assets"), { recursive: true });
+    await assert.rejects(() => discoverPrimaryCssAsset(emptyDir), /No built CSS asset found/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("runWithRetry retries once on transient failure and sanitizeDiagnostics strips tokens", async () => {

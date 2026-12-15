@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_SPEC = "pi-webapp@latest";
+const DEFAULT_CSS_PATH = "/assets/bootstrap.css";
+const SAFE_CSS_ASSET = /^assets\/(?:[\w-]+\/)*[\w.-]+\.css$/;
 const DEFAULT_RETRIES = 1;
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 const DEFAULT_INSTALL_TIMEOUT_MS = 180_000;
@@ -67,8 +69,43 @@ function runCommand(file, args, { cwd, env, timeoutMs = DEFAULT_CLI_TIMEOUT_MS }
   });
 }
 
+/** Discover the primary built CSS asset path from Vite's manifest (with legacy assets/ fallback). */
+export async function discoverPrimaryCssAsset(webDistDir) {
+  try {
+    const manifest = JSON.parse(await readFile(join(webDistDir, ".vite", "manifest.json"), "utf8"));
+    if (manifest && typeof manifest === "object") {
+      const entries = Object.values(manifest).filter(entry => entry && typeof entry === "object");
+      const prioritized = [
+        ...entries.filter(entry => entry.isEntry === true || entry.name === "bootstrap"),
+        ...entries.filter(entry => entry.isEntry !== true && entry.name !== "bootstrap"),
+      ];
+      for (const entry of prioritized) {
+        if (!Array.isArray(entry.css)) continue;
+        for (const css of entry.css) {
+          if (typeof css === "string" && SAFE_CSS_ASSET.test(css)) return `/${css}`;
+        }
+      }
+    }
+  } catch { /* Fall back to scanning web/dist/assets for legacy builds without a manifest. */ }
+
+  const names = (await readdir(join(webDistDir, "assets")).catch(() => []))
+    .filter(name => /^[\w.-]+\.css$/.test(name))
+    .sort();
+  if (names.includes("bootstrap.css")) return "/assets/bootstrap.css";
+  if (names.includes("style.css")) return "/assets/style.css";
+  if (names.length > 0) return `/assets/${names[0]}`;
+  throw new Error(`No built CSS asset found in ${webDistDir}`);
+}
+
 /** Verify core page assets, auth boundary, health endpoint, and API routes on a running instance. */
-export async function verifyColdInstallHttp({ origin, token, expectedVersion, fetchImpl = fetch, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS }) {
+export async function verifyColdInstallHttp({
+  origin,
+  token,
+  expectedVersion,
+  cssPath = DEFAULT_CSS_PATH,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+}) {
   const base = new URL(origin);
   if (base.protocol !== "http:" || base.hostname !== "127.0.0.1") {
     throw new Error(`Expected loopback HTTP origin, received ${base.origin}`);
@@ -99,9 +136,10 @@ export async function verifyColdInstallHttp({ origin, token, expectedVersion, fe
   if (appJs.status !== 200 || appJs.text.length < 100) throw new Error(`GET /assets/app.js failed (HTTP ${appJs.status}, ${appJs.text.length} bytes)`);
   checks.appJs = { status: appJs.status, bytes: appJs.text.length };
 
-  const styleCss = await request("/assets/style.css");
-  if (styleCss.status !== 200 || styleCss.text.length < 100) throw new Error(`GET /assets/style.css failed (HTTP ${styleCss.status}, ${styleCss.text.length} bytes)`);
-  checks.styleCss = { status: styleCss.status, bytes: styleCss.text.length };
+  const styleCss = await request(cssPath);
+  if (styleCss.status !== 200 || styleCss.text.length < 100) throw new Error(`GET ${cssPath} failed (HTTP ${styleCss.status}, ${styleCss.text.length} bytes)`);
+  if (!styleCss.contentType.toLowerCase().includes("text/css")) throw new Error(`GET ${cssPath} returned unexpected content-type: ${styleCss.contentType}`);
+  checks.styleCss = { path: cssPath, status: styleCss.status, bytes: styleCss.text.length };
 
   const unauthVersion = await request("/api/update/version");
   if (unauthVersion.status !== 401) throw new Error(`Unauthenticated GET /api/update/version returned HTTP ${unauthVersion.status}, expected 401`);
@@ -213,10 +251,12 @@ async function runSingleColdInstallAttempt({ spec, baseTempDir }) {
     const launcherState = JSON.parse(await readFile(statePath, "utf8"));
     const parsedUrl = new URL(launcherState.url);
     token = parsedUrl.hash.slice(1);
+    const cssPath = await discoverPrimaryCssAsset(join(pkgRoot, "web", "dist"));
     const httpChecks = await verifyColdInstallHttp({
       origin: parsedUrl.origin,
       token,
       expectedVersion: installedVersion,
+      cssPath,
     });
 
     const stop = await runCommand(process.execPath, [cliPath, "stop"], { cwd: workDir, env: cliEnv });
