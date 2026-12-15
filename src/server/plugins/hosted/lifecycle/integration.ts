@@ -489,7 +489,7 @@ export class HostedPluginIntegration {
       // Host-run toolchain jobs and services (e.g. the host's own OpenFilm Studio) end with the host.
       await this.options.capabilities?.jobs?.dispose();
       for (const view of this.views.values()) view.dispose();
-    }, true).then(() => this.devWatcher?.idle()).catch(error => {
+    }, true).then(() => this.devWatcher?.idle(2000)).catch(error => {
       for (const view of this.views.values()) view.allowImmediateReopen(false);
       this.closing = false; this.stopping = undefined; this.adapter.thaw(); this.devWatcher?.start();
       throw error;

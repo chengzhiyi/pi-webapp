@@ -57,6 +57,7 @@ export async function connectBackend(backend, { showMessageBox, openExternal, ch
         const confirm = await showMessageBox({ type: "warning", title: t("停止卡住的后台？", "Stop the Hung Backend?"),
           message: t("确认停止当前无响应的后台服务？", "Stop the unresponsive background service?"),
           detail: [...identityLines(error.backend),
+            ...(error.reason === "io-stalled" ? [t("检测到该后台的文件 I/O 已卡死，正常停止大概率会超时；如无未保存的插件编辑，建议直接选择「强制停止」。", "This backend's file I/O appears stalled, so a normal stop will likely time out. If you have no unsaved plugin edits, choose Force Stop directly.")] : []),
             t("停止将结束该后台上仍在运行的聊天任务和终端。\n• 正常停止：会尝试等待插件保存确认，若服务已卡死可能超时。\n• 强制停止：直接结束卡住的后台进程树，未保存的插件编辑可能丢失。",
               "Stopping ends any running chat tasks and terminals on that backend.\n• Stop Normally: waits for plugin save confirmations, which may time out if the service is hung.\n• Force Stop: ends the hung backend process tree directly; unsaved plugin edits may be lost.")].join("\n\n"),
           buttons: [t("取消", "Cancel"), t("正常停止", "Stop Normally"), t("强制停止", "Force Stop")],

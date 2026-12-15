@@ -331,3 +331,22 @@ test("a dev root without package.json is named a parent folder only when it hold
   assert.match(stale, /the folder is not a package \(is the right branch checked out\?\)/);
   assert.doesNotMatch(stale, /parent/);
 });
+
+test("HostedDevWatcher.idle(timeoutMs) bounds waiting on a stalled dev poll", async t => {
+  const root = await tmp(t);
+  const dir = await pluginDir(root);
+  const sources = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: dir } });
+  const watcher = new HostedDevWatcher({
+    sources,
+    pollMs: 50,
+    switcher: { update: () => new Promise(() => {}) },
+    log: () => {},
+  });
+  await watcher.tick(); // seed first seen signature
+  const stalledTick = watcher.tick(); // enters never-resolving update
+  void stalledTick.catch(() => {});
+  watcher.stop();
+  const started = Date.now();
+  await watcher.idle(60);
+  assert.ok(Date.now() - started < 1000, "bounded idle() must not hang shutdown forever");
+});

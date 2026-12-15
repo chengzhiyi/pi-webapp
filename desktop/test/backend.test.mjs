@@ -291,6 +291,20 @@ test("health failures say whether the backend timed out or was unreachable, and 
   // A stalled body hits the same 5s signal and is a timeout, not "invalid data".
   backend.fetchRequest = async () => ({ ok: true, json: async () => { throw new DOMException("aborted", "TimeoutError"); } });
   await assert.rejects(backend.connect(), { code: "health-failed", reason: "timeout" });
+
+  // A 503 io_stalled response from /api/update/version surfaces a distinct io-stalled health failure.
+  backend.fetchRequest = async () => ({
+    ok: false, status: 503,
+    headers: new Headers({ "content-type": "application/json; charset=utf-8" }),
+    json: async () => ({ error: "本地文件 I/O 无响应", code: "io_stalled", idle: true }),
+  });
+  for (const [locale, text] of [["zh", "文件 I/O 已无响应"], ["en", "stalled file I/O"]]) {
+    setDesktopLocale(locale);
+    try {
+      await assert.rejects(backend.connect(), error => error.code === "health-failed" && error.reason === "io-stalled"
+        && error.message.includes(text) && !error.message.includes(token) && error.backend?.stoppable === true);
+    } finally { setDesktopLocale("zh"); }
+  }
   assert.equal(JSON.parse(await readFile(backend.statePath, "utf8")).pid, 123, "launcher.json is left untouched");
   await assert.rejects(readFile(backend.stopPath), { code: "ENOENT" });
 

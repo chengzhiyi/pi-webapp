@@ -164,7 +164,7 @@ async function listen(server: Server, requestedPort: number, listenHost: string)
   return address.port;
 }
 
-export async function startBridge(host: BridgeHost, webRoot: string, telemetry = new NodeTelemetry(), options: { pluginSettingsFile?: string; localFileGrant?: { platform: FileActionPlatform; key: Buffer } } = {}): Promise<Bridge> {
+export async function startBridge(host: BridgeHost, webRoot: string, telemetry = new NodeTelemetry(), options: { pluginSettingsFile?: string; localFileGrant?: { platform: FileActionPlatform; key: Buffer }; versionCheckTimeoutMs?: number } = {}): Promise<Bridge> {
   const listenHost = process.env.PI_WEBAPP_LISTEN_HOST || "127.0.0.1";
   const portSetting = process.env.PI_WEBAPP_LISTEN_PORT ?? "";
   const fixedPort = portSetting ? Number(portSetting) : undefined;
@@ -322,8 +322,33 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         json(res, 200, telemetry.config.browser); return;
       }
       if (req.method === "GET" && path === "/api/update/version") {
-        try { json(res, 200, { current: await host.selfUpdate?.runningVersion() ?? null, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) }); }
+        const versionTimeoutMs = options.versionCheckTimeoutMs ?? 3000;
+        const timeoutSentinel = Symbol("io_stalled");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          let current: string | null | typeof timeoutSentinel = null;
+          if (host.selfUpdate) {
+            const pending = host.selfUpdate.runningVersion();
+            void pending.catch(() => {});
+            current = await Promise.race([
+              pending,
+              new Promise<typeof timeoutSentinel>((resolveTimeout) => {
+                timer = setTimeout(() => resolveTimeout(timeoutSentinel), versionTimeoutMs);
+                timer.unref?.();
+              }),
+            ]);
+          }
+          if (current === timeoutSentinel) {
+            const idle = (() => { try { return meta().idle; } catch { return undefined; } })();
+            console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "bridge_health_io_stalled", level: "error", pid: process.pid, timeoutMs: versionTimeoutMs, idle }));
+            telemetry.breadcrumb("health_io_stalled", { ...correlation, route: path, timeoutMs: versionTimeoutMs, idle });
+            json(res, 503, { error: "本地文件 I/O 无响应，后台可能已卡死", code: "io_stalled", idle });
+            return;
+          }
+          json(res, 200, { current, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) });
+        }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "无法读取版本"); }
+        finally { clearTimeout(timer); }
         return;
       }
       if (req.method === "GET" && path === "/api/update") {

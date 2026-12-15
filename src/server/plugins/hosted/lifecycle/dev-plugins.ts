@@ -174,24 +174,37 @@ export class HostedDevWatcher {
   private current: Promise<void> = Promise.resolve();
   private running = false;
   private stopped = false;
+  private idleTicks = 0;
   private lastStatus = "";
   private lastNotices = "";
   constructor(options: HostedDevWatcherOptions) { this.options = options; }
   start(): void {
     if (this.running) return;
-    this.running = true; this.stopped = false;
+    this.running = true; this.stopped = false; this.idleTicks = 0;
     for (const notice of this.options.sources.notices()) this.log(`${notice.level}: ${notice.message}`);
     const loop = () => {
       this.current = this.tick().catch(error => { if (this.running) this.log(`poll failed: ${failure(error).message}`); })
-        .finally(() => { if (this.running) { this.timer = setTimeout(loop, this.options.pollMs ?? 700); this.timer.unref?.(); } });
+        .finally(() => {
+          if (!this.running) return;
+          const delayMs = this.options.pollMs ?? (this.idleTicks < 5 ? 700 : this.idleTicks < 10 ? 1500 : 3000);
+          this.timer = setTimeout(loop, delayMs);
+          this.timer.unref?.();
+        });
     };
     loop();
   }
   stop(): void { this.running = false; this.stopped = true; clearTimeout(this.timer); }
   /** Forget what was last applied for a plugin so the next poll re-evaluates it (cheap when nothing changed). */
-  invalidate(id: string): void { const state = this.roots.get(id); if (state) state.applied = undefined; }
-  /** Resolves when the poll that was running at stop() has finished (it may still be inside a switch). */
-  idle(): Promise<void> { return this.current; }
+  invalidate(id: string): void { const state = this.roots.get(id); if (state) state.applied = undefined; this.idleTicks = 0; }
+  /** Resolves when the poll that was running at stop() has finished (bounded when `timeoutMs` is given so a stalled FS scan cannot block shutdown). */
+  idle(timeoutMs?: number): Promise<void> {
+    if (timeoutMs === undefined) return this.current;
+    return new Promise<void>(resolveIdle => {
+      const timer = setTimeout(resolveIdle, timeoutMs);
+      timer.unref?.();
+      void this.current.finally(() => { clearTimeout(timer); resolveIdle(); });
+    });
+  }
   info(): HostedDevInfo {
     return {
       notices: this.options.sources.notices().map(n => ({ level: n.level, ...(n.pluginId ? { pluginId: n.pluginId } : {}), message: n.message })),
@@ -203,19 +216,24 @@ export class HostedDevWatcher {
   async tick(): Promise<void> {
     this.options.sources.refresh();
     const live = this.options.sources.roots;
-    for (const id of [...this.roots.keys()]) if (!live.has(id)) this.roots.delete(id);
+    let active = false;
+    for (const id of [...this.roots.keys()]) if (!live.has(id)) { this.roots.delete(id); active = true; }
     for (const [id, root] of live) {
+      if (this.stopped) break;
       let state = this.roots.get(id);
-      if (!state || state.root !== root) { state = { root, state: "waiting-build", at: new Date().toISOString() }; this.roots.set(id, state); }
-      const signature = await devSignature(root);
-      if (signature === null) { this.set(id, state, "waiting-build", { message: "dist/ or package.json is missing; waiting for a build" }); state.seen = undefined; continue; }
-      if (signature !== state.seen) { state.seen = signature; continue; }
+      if (!state || state.root !== root) { state = { root, state: "waiting-build", at: new Date().toISOString() }; this.roots.set(id, state); active = true; }
+      const signature = await devSignature(root, () => this.stopped);
+      if (this.stopped) break;
+      if (signature === null) { this.set(id, state, "waiting-build", { message: "dist/ or package.json is missing; waiting for a build" }); state.seen = undefined; active = true; continue; }
+      if (signature !== state.seen) { state.seen = signature; active = true; continue; }
       if (this.stopped) continue;
       // Dev switches reopen editors, so a parked (pending) build only ever waited on in-flight work, such
       // as an editor mid-save: apply it again on each poll instead of waiting for a click that never comes.
-      if (signature === state.applied) { if (state.retry && this.options.switcher.retry) await this.apply(id, state, signature, true); continue; }
+      if (signature === state.applied) { if (state.retry && this.options.switcher.retry) { active = true; await this.apply(id, state, signature, true); } continue; }
+      active = true;
       await this.apply(id, state, signature);
     }
+    this.idleTicks = active ? 0 : this.idleTicks + 1;
     await this.publish();
   }
   private set(id: string, state: WatchedRoot, next: RootState, detail: { message?: string; code?: string; version?: string } = {}) {
@@ -262,18 +280,21 @@ export class HostedDevWatcher {
   }
 }
 /** Cheap change detector over package.json and dist/: null while either is absent (mid-build or never built). */
-export async function devSignature(root: string): Promise<string | null> {
+export async function devSignature(root: string, shouldStop?: () => boolean): Promise<string | null> {
   const parts: string[] = [];
   const stat = async (path: string, label: string) => { const info = await lstat(path); parts.push(`${label}:${info.size}:${info.mtimeMs}:${info.ino}`); };
   try {
+    if (shouldStop?.()) return null;
     await stat(join(root, "package.json"), "package.json");
     const walk = async (directory: string, label: string, depth: number): Promise<void> => {
-      if (depth > 16 || parts.length > 8192) return;
+      if (shouldStop?.() || depth > 16 || parts.length > 8192) return;
       for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (shouldStop?.()) return;
         if (entry.isDirectory()) await walk(join(directory, entry.name), `${label}/${entry.name}`, depth + 1); else await stat(join(directory, entry.name), `${label}/${entry.name}`);
       }
     };
     await walk(join(root, "dist"), "dist", 0);
+    if (shouldStop?.()) return null;
     if (!parts.some(p => p.startsWith("dist/resources.json:"))) return null; // build.mjs writes the manifest last
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
   return parts.join("|");

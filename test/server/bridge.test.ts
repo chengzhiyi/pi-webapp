@@ -304,6 +304,27 @@ test("update endpoints require authorization and restart only after a validated 
   } finally { await bridge.close(); }
 });
 
+test("/api/update/version reports 503 io_stalled when version disk read stalls", async () => {
+  const bridge = await startBridge({
+    ...capabilities, snapshot: () => ({ ...fixture(), idle: true }), send() {}, abort() {}, async newSession() {},
+    selfUpdate: {
+      async check() { return { current: "0.1.0", latest: "0.1.0", available: false, canRestart: false }; },
+      runningVersion() { return new Promise(() => {}); },
+      async prepare() { return { version: "0.1.0", launcher: "/validated/launcher.mjs" }; },
+      async requestRestart() {},
+    },
+  }, webRoot, undefined, { versionCheckTimeoutMs: 40 });
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}` };
+    const response = await fetch(`${url.origin}/api/update/version`, { headers });
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.code, "io_stalled");
+    assert.equal(body.idle, true);
+  } finally { await bridge.close(); }
+});
+
 test("supervised restart preserves the browser port and token", async () => {
   const host = { ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} };
   const first = await startBridge(host, webRoot);
