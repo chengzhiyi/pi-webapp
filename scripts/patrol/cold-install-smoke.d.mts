@@ -8,7 +8,7 @@ export interface RetryResult<T> {
 export interface ColdInstallHttpChecks {
   indexHtml: { status: number; bytes: number };
   appJs: { status: number; bytes: number };
-  styleCss: { status: number; bytes: number };
+  styleCss: { path: string; status: number; bytes: number };
   unauthenticatedAuthGate: { status: number };
   healthVersion: { status: number; current: string | null };
   sessionApi: { status: number };
@@ -33,10 +33,12 @@ export function runWithRetry<T>(
   fn: (attempt: number) => Promise<T>,
   options?: { retries?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> },
 ): Promise<RetryResult<T>>;
+export function discoverPrimaryCssAsset(webDistDir: string): Promise<string>;
 export function verifyColdInstallHttp(options: {
   origin: string;
   token: string;
   expectedVersion?: string;
+  cssPath?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<ColdInstallHttpChecks>;

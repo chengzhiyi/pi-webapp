@@ -692,6 +692,10 @@ test("plugin review decisions require authentication, origin and matching sessio
     assert.equal(grammar.status, 200);
     assert.match(grammar.headers.get("content-type") ?? "", /javascript/);
     assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/style.css`)).status, 404);
+    const bootstrapCss = await fetch(`${url.origin}/assets/bootstrap.css`);
+    assert.equal(bootstrapCss.status, 200);
+    assert.match(bootstrapCss.headers.get("content-type") ?? "", /text\/css/);
     assert.equal((await fetch(`${url.origin}/assets/KaTeX_Main-Regular.woff2`)).status, 200);
   } finally { await bridge.close(); }
 });

@@ -49,3 +49,59 @@
 .vp-doc .expected-output {
   margin-top: -8px;
 }
+
+/* Make the top-navbar Download link unmistakably scannable across every page. */
+.VPNavBarMenu a[href$="/desktop"] {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  height: 30px;
+  margin-right: 6px;
+  padding: 0 12px;
+  border-radius: 999px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.VPNavBarMenu a[href$="/desktop"]:hover,
+.VPNavBarMenu a[href$="/desktop"].active {
+  color: #ffffff;
+  background: var(--vp-c-brand-1);
+}
+
+.dark .VPNavBarMenu a[href$="/desktop"]:hover,
+.dark .VPNavBarMenu a[href$="/desktop"].active {
+  color: #070a14;
+}
+
+/* Structured documentation shell below the full-width download showcase on /desktop */
+.desktop-docs-shell {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 8px 24px 96px;
+}
+
+.desktop-docs-inner {
+  max-width: 820px;
+  margin: 0 auto;
+  padding-top: 36px;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.desktop-docs-inner h2:first-child {
+  margin-top: 0;
+  border-top: 0;
+  padding-top: 0;
+}
+
+.desktop-docs-inner img {
+  border-radius: 12px;
+  box-shadow: 0 24px 64px -28px rgba(15, 23, 42, 0.35);
+}
+
+.dark .desktop-docs-inner img {
+  box-shadow: 0 28px 72px -28px rgba(0, 0, 0, 0.85);
+}

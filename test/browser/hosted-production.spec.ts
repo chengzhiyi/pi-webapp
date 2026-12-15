@@ -158,11 +158,22 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
       const expandRight = page.getByRole("button", { name: "Expand right sidebar", exact: true });
       if (await expandRight.isVisible()) await expandRight.click();
       // The host refuses to close a view with an action in flight ("View action still
-      // in flight"); close only once every view has settled, as a user would retry.
-      await expect.poll(() => [...(integration as any).views.values()].every((coordinator: any) => [...coordinator.views.values()].every((view: any) => !view.activeActions && !view.busy)), { timeout: 10_000 }).toBe(true);
-      await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
-      await page.locator(`[data-dockkit-tab-close="${tabId}"]`).click();
-      await expect(page.locator('iframe[title="Excalidraw editor"]')).toHaveCount(0);
+      // in flight"); returning to the session triggers an async visibility update in the
+      // editor, so retry closing once views settle, as a user would.
+      const editorFrame = page.locator('iframe[title="Excalidraw editor"]');
+      await expect.poll(async () => {
+        if (await editorFrame.count() === 0) return true;
+        const idle = [...(integration as any).views.values()].every((coordinator: any) => [...coordinator.views.values()].every((view: any) => !view.activeActions && !view.busy));
+        if (!idle) return false;
+        const closeBtn = page.locator(`[data-dockkit-tab-close="${tabId}"]`);
+        if (await closeBtn.count()) {
+          await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
+          await closeBtn.click();
+          await editorFrame.waitFor({ state: "detached", timeout: 1_500 }).catch(() => {});
+        }
+        return await editorFrame.count() === 0;
+      }, { timeout: 10_000 }).toBe(true);
+      await expect(editorFrame).toHaveCount(0);
       // The retained controller/tool realms acknowledge the normal switch barrier.
       await showManager();
       await manager.getByRole("button", { name: "Apply pending update", exact: true }).click();

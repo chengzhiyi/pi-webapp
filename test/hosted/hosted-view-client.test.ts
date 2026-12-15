@@ -111,6 +111,45 @@ test("a retained editor can acknowledge a server freeze after its local close fa
   assert.deepEqual(writes, ["register", "ack", "close"]);
 });
 
+test("a retained editor restores and resumes polling after a rejected local close request", { timeout: 2_000 }, async t => {
+  const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation); else Reflect.deleteProperty(globalThis, "location");
+  });
+  let rejectFirstClose = true;
+  const writes: string[] = [], calls: string[] = [];
+  let polledAfterReject!: () => void;
+  const resumedPolling = new Promise<void>(resolve => { polledAfterReject = resolve; });
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string);
+    writes.push(input.operation);
+    if (input.operation === "close" && rejectFirstClose) {
+      rejectFirstClose = false;
+      return Response.json({ error: "View action still in flight" }, { status: 409 });
+    }
+    return Response.json({ viewToken: "retained-close-retry", commands: [] });
+  }) as typeof fetch;
+  const poller = new HostedViewPoller(5, async views => {
+    if (!rejectFirstClose) polledAfterReject();
+    return { replies: views.map(() => ({ reply: { viewToken: "retained-close-retry", commands: [] } })) };
+  });
+  const adapter = {
+    frame: { isConnected: true },
+    call: async (method: string) => { calls.push(method); return { checkpoint: "v1" }; },
+  } as unknown as FrameAdapter;
+  const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 1, mountId: "editor" }, adapter,
+    { kind: "editor", sessionId: "session", locale: "en", theme: "light" }, assert.fail, error => assert.fail(String(error)), poller);
+  await client.start(); client.connecting(); client.listen();
+  await assert.rejects(client.close(), /View action still in flight/);
+  await resumedPolling;
+  assert.deepEqual(calls, ["freeze", "restore"]);
+  await client.close();
+  assert.deepEqual(calls, ["freeze", "restore", "freeze"]);
+  assert.deepEqual(writes, ["register", "change", "close", "change", "close"]);
+});
+
 test("controller close retires its control capability without requiring an editor frame flush", async t => {
   const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });

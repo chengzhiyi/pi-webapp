@@ -192,7 +192,7 @@ test('desktop download panel renders R2 manifest, GitHub API fallback, and stati
     }),
   );
 
-  // Home page exposes an OS-detected direct download button pointing at the R2 mirror.
+  // Home page exposes an OS-detected direct download button and top-nav Download entry.
   await page.goto('./zh/');
   await expect(page.locator('.home-btn-download')).toHaveAttribute(
     'href',
@@ -212,6 +212,7 @@ test('desktop download panel renders R2 manifest, GitHub API fallback, and stati
     'href',
     'https://dl.emath.top/releases/desktop-v0.1.60-b20/pi-0.1.60-desktop.20-mac-arm64.dmg',
   );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   // When R2 mirror fails, falls back to GitHub Releases API and keeps direct download links.
   await page.unroute('https://dl.emath.top/latest/desktop-release.json');
