@@ -108,13 +108,29 @@ export class HostedViewClient {
       this.abort.abort();
       // Use independent requests after aborting in-flight status updates. A frozen view is
       // already checkpointed. Its old-generation capability may CLOSE, but not CHANGE.
-      if (this.mount.kind !== "controller" && !this.frameStarted) {
-        await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "cancel-initialization" });
-      } else {
-        if (this.localCloseCheckpoint) {
-          await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "change", dirty: false, busy: false });
+      try {
+        if (this.mount.kind !== "controller" && !this.frameStarted) {
+          await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "cancel-initialization" });
+        } else {
+          if (this.localCloseCheckpoint) {
+            await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "change", dirty: false, busy: false });
+          }
+          await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "close" });
         }
-        await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "close" });
+      } catch (error) {
+        if (this.localCloseCheckpoint && this.adapter.frame?.isConnected) {
+          // A rejected local close (e.g. transient "View action still in flight") leaves
+          // the tab open; restore the local freeze and resume polling so the view stays live.
+          try {
+            await this.adapter.call("restore", this.snapshot);
+            this.frozen = false;
+            this.localCloseCheckpoint = false;
+            this.abort = new AbortController();
+            this.stopped = false;
+            this.listen();
+          } catch { /* Keep localCloseCheckpoint so explicit retry() can restore later. */ }
+        }
+        throw error;
       }
       this.closed = true;
       forgetView(this.token);
