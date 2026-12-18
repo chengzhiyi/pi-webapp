@@ -16,6 +16,8 @@ const encode = (event: BridgeEvent) => `${JSON.stringify(event)}\n`;
 export class EventSubscribers {
   private readonly streams = new Set<Stream>();
 
+  get size(): number { return this.streams.size; }
+
   add(stream: Stream, snapshot: Extract<BridgeEvent, { type: "snapshot" }>): void {
     this.streams.add(stream);
     stream.once("close", () => this.streams.delete(stream));

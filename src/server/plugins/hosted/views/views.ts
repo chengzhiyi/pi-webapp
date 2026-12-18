@@ -43,6 +43,17 @@ export class HostedViewCoordinator {
   /** True when nothing but in-flight work blocks a switch: a busy (saving) view or a running controller action. */
   private blockedOnlyByWork = () => [...this.views.values()].every(view => view.kind === "controller" || view.frozen || this.immediate || !["editor", "workspace"].includes(view.kind));
   private authoringViews() { return [...this.views.values()].filter(view => view.kind !== "controller"); }
+  /** True when any open hosted editor/workspace, dirty/busy view, or active controller action exists. */
+  hasActiveViews(): boolean {
+    for (const view of this.views.values()) {
+      if (view.kind === "controller") {
+        if ((view.activeActions ?? 0) > 0) return true;
+      } else if (view.dirty || view.busy || (view.activeActions ?? 0) > 0 || ["editor", "workspace"].includes(view.kind)) {
+        return true;
+      }
+    }
+    return false;
+  }
   /** Lets an owner see views that may never acknowledge a barrier, so each can be discarded explicitly. */
   pendingViews(ownerId: string) {
     return this.authoringViews().filter(view => view.scope.ownerId === ownerId)

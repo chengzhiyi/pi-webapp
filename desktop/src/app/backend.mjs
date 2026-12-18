@@ -62,7 +62,7 @@ export function runtimeEnvironment(base, { node, npmCli, piCli }) {
   // Never inherit a dev launcher/restart request or Electron's special Node mode.
   const env = { ...base };
   for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH", "PI_WEBAPP_RESTART_PORT", "PI_WEBAPP_RESTART_TOKEN",
-    "PI_WEBAPP_LAUNCHER_NONCE", "PI_WEBAPP_PLUGIN_DEV_ROOTS"]) delete env[key];
+    "PI_WEBAPP_LAUNCHER_NONCE", "PI_WEBAPP_PLUGIN_DEV_ROOTS", "PI_WEBAPP_WATCHDOG_RESTART_HISTORY"]) delete env[key];
   const pathKey = Object.keys(env).find(key => key.toLowerCase() === "path") ?? "PATH";
   env[pathKey] = `${dirname(node)}${delimiter}${env[pathKey] ?? ""}`;
   return { ...env, PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_RUNTIME: "desktop", PI_WEBAPP_DESKTOP_PACKAGE_UPDATES: "1", PI_WEBAPP_DESKTOP_RELEASE_CHANNELS: "1", PI_WEBAPP_PI_CLI: piCli,
@@ -188,20 +188,50 @@ export class DesktopBackend {
   }
 
   /** Explicitly stop a verified hung external backend after user confirmation.
-   * Uses the bundled launcher's nonce-checked `stop` / `stop --force` CLI and
-   * refuses if another PID replaced launcher.json in the meantime. */
-  async stopExternal({ pid, force = false } = /** @type {{ pid?: number, force?: boolean }} */ ({})) {
+   * Gives a short graceful budget when appropriate, then automatically escalates
+   * to the bundled launcher's nonce-checked `stop --force` (which falls back to
+   * killing the process tree), refusing if another PID replaced launcher.json. */
+  async stopExternal({ pid, force, reason, gracefulTimeoutMs = 4000 } = /** @type {{ pid?: number, force?: boolean, reason?: string, gracefulTimeoutMs?: number }} */ ({})) {
     if (!Number.isInteger(pid) || (pid ?? 0) < 1) throw new Error(t("后台进程标识无效，未停止任何服务。", "Invalid backend PID; no service was stopped."));
     const current = await this.readState();
-    if (!current || (current.pid && !this.isAlive(current.pid))) return false;
+    if (!current || (current.pid && !this.isAlive(current.pid))) {
+      if (current?.pid === pid && !this.isAlive(pid)) {
+        await unlink(this.statePath).catch(() => {});
+        await unlink(this.stopPath).catch(() => {});
+      }
+      return false;
+    }
     if (current.starting || current.pid !== pid || typeof current.nonce !== "string" || !current.nonce) {
       throw new Error(t("后台服务已变化，未停止新实例；请重新检查。", "The backend service changed, so the new instance was not stopped. Check again."));
     }
+    const existingStop = await readFile(this.stopPath, "utf8").then(value => value.trim()).catch(() => "");
+    const alreadyStopping = existingStop === current.nonce || existingStop === `${current.nonce} force`;
+    const skipGraceful = force === true || alreadyStopping || reason === "io-stalled" || reason === "unreachable";
+    if (!skipGraceful && force !== false && gracefulTimeoutMs > 0) {
+      await writeFile(this.stopPath, current.nonce, { mode: 0o600 }).catch(() => {});
+      const deadline = Date.now() + gracefulTimeoutMs;
+      while (Date.now() < deadline) {
+        const outcome = await observeStopOutcome(async () => {
+          const next = await this.readState();
+          if (next?.starting) return current;
+          return next && this.isAlive(next.pid) ? next : null;
+        }, this.stopPath, current.nonce);
+        if (outcome === "stopped") return true;
+        if (outcome === "refused") break;
+        await delay(100);
+      }
+      const rechecked = await this.readState();
+      if (!rechecked || !this.isAlive(rechecked.pid)) return true;
+      if (rechecked.pid !== pid || rechecked.nonce !== current.nonce) {
+        throw new Error(t("后台服务已变化，未停止新实例；请重新检查。", "The backend service changed, so the new instance was not stopped. Check again."));
+      }
+    }
+    const useForce = force !== false;
     const env = { ...this.env, PI_CODING_AGENT_DIR: this.agentDir };
     for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH", "PI_WEBAPP_RESTART_PORT", "PI_WEBAPP_RESTART_TOKEN", "PI_WEBAPP_LAUNCHER_NONCE"]) delete env[key];
-    const args = [this.bundled.launcher, "stop", ...(force ? ["--force"] : [])];
+    const args = [this.bundled.launcher, "stop", ...(useForce ? ["--force"] : [])];
     const child = this.spawnProcess(this.node, args, { cwd: this.cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const timeoutMs = force ? 20_000 : 45_000;
+    const timeoutMs = useForce ? 20_000 : 45_000;
     let output = "";
     const collect = chunk => { output = `${output}${chunk}`.slice(-4096); };
     child.stdout?.on("data", collect);
@@ -546,6 +576,27 @@ export class DesktopBackend {
     if (current.runtimeKind !== "desktop" || this.state.runtimeKind !== "desktop"
         || current.desktopProtocolVersion !== desktopProtocolVersion || this.state.desktopProtocolVersion !== desktopProtocolVersion) return;
     this.state = await this.validate(current);
+  }
+
+  /** Returns true only when this desktop owns the backend and the backend positively
+   * reports zero active chats, terminals, hosted editors, logins, updates, and at most
+   * this desktop window connected. Never throws or blocks quit for long. */
+  async checkIdleForQuit({ timeoutMs = 1000 } = {}) {
+    if (!this.owned || !this.state?.url) return false;
+    let url;
+    try {
+      await this.refresh().catch(() => {});
+      url = localAddress(this.state.url);
+    } catch { return false; }
+    try {
+      const response = await this.fetchRequest(`${url.origin}/api/runtime/activity`, {
+        method: "GET", headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+        signal: AbortSignal.timeout(timeoutMs), redirect: "error",
+      });
+      if (!response.ok) { await response.body?.cancel?.().catch(() => {}); return false; }
+      const body = await response.json();
+      return body?.idle === true && (typeof body.subscriberCount !== "number" || body.subscriberCount <= 1);
+    } catch { return false; }
   }
 
   /** force: the user confirmed skipping plugin save confirmations (unsaved plugin edits may be lost). */
