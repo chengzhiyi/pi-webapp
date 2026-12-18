@@ -3,9 +3,9 @@ layout: home
 title: pi-webapp user guide
 
 release:
-  label: Desktop build 21
-  text: Sheets & 3D Stage plugins, Markdown previews & model persistence
-  link: /changelog#build-21
+  label: Desktop build 22
+  text: One-click hung recovery, launcher watchdog self-healing & idle-quit cleanup
+  link: /changelog#build-22
 
 hero:
   name: pi-webapp
