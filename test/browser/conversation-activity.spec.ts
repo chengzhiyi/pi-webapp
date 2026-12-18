@@ -165,6 +165,13 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     await expect(card.locator(".pi-model-error-message")).toHaveText("Model failed");
     await expect(card.locator(".pi-model-error-meta")).toHaveText("HTTP 400 · invalid_request_error");
     await expect(card.locator(".pi-model-error-request")).toHaveText("req_fixture");
+    const errorFit = await card.evaluate(element => {
+      const parent = element.parentElement!;
+      const cardRect = element.getBoundingClientRect();
+      const parentRect = parent.getBoundingClientRect();
+      return { cardRight: Math.round(cardRect.right), parentRight: Math.round(parentRect.right) };
+    });
+    expect(errorFit.cardRight).toBeLessThanOrEqual(errorFit.parentRight);
     if (process.env.PI_ERROR_SCREENSHOT) await card.screenshot({ path: `${process.env.PI_ERROR_SCREENSHOT}-${width}.png` });
     // The transcript card already reports this failure; no toast repeats it.
     await expect(toasts.getByRole("alert").filter({ hasText: "Model failed" })).toHaveCount(0);
