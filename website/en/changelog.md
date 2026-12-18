@@ -4,6 +4,12 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## Desktop build 22 · pi 0.1.68 · 2026-12-18 {#build-22}
+
+- **One-click recovery for unresponsive backends.** When startup encounters a hung or I/O-stalled local service, the desktop app shows a single-step **Restart Backend & Open** dialog (no terminal commands or multi-step prompts) that cleanly escalates to force cleanup and reopens immediately.
+- **Automatic background self-healing and idle-quit cleanup.** The launcher now runs a health watchdog that detects stalled idle Pi processes and restarts them on the same loopback address; desktop quit automatically stops completely idle owned backends so empty daemons do not linger across sleep/wake cycles, and macOS sleep/resume refreshes backend tracking.
+- **Runtime hardening & branding refresh.** Bundles `0.1.67+` runtime fixes (`UV_THREADPOOL_SIZE=16`, bounded dev plugin watcher shutdown, `io_stalled` health detection, `stop --force` escalation with `SIGKILL` fallback) and the unified U2 Monolith Ink Porcelain icon set.
+
 ## Desktop build 21 · pi 0.1.64 · 2026-12-14 {#build-21}
 
 - Bundles the `pi-webapp` service from `0.1.62+`, including the **Sheets** and **3D Stage** official plugin catalog integrations, HTML/SVG/Mermaid markdown code previews, and persisted model and thinking-level defaults.
