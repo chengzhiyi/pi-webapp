@@ -373,10 +373,51 @@ test("stopExternal validates the exact PID before invoking bundled stop and reje
   await assert.rejects(backend.stopExternal({ pid: 123 }), /已变化/);
   assert.equal(spawns.length, 0);
 
-  // Exact matching PID -> invokes bundled launcher with stop / stop --force.
+  // Exact matching PID -> invokes bundled launcher with stop --force directly for io-stalled or force: true.
   await save(backend, { ...state, pid: 123 });
   assert.equal(await backend.stopExternal({ pid: 123, force: true }), true);
   assert.equal(spawns.length, 1);
   assert.equal(spawns[0][0], process.execPath);
   assert.deepEqual(spawns[0][1], [backend.bundled.launcher, "stop", "--force"]);
+
+  assert.equal(await backend.stopExternal({ pid: 123, reason: "io-stalled" }), true);
+  assert.equal(spawns.length, 2);
+  assert.deepEqual(spawns[1][1], [backend.bundled.launcher, "stop", "--force"]);
+
+  // Timeout with no prior stop marker tries short graceful stop first, then escalates to stop --force.
+  assert.equal(await backend.stopExternal({ pid: 123, reason: "timeout", gracefulTimeoutMs: 120 }), true);
+  assert.equal(spawns.length, 3);
+  assert.deepEqual(spawns[2][1], [backend.bundled.launcher, "stop", "--force"]);
+  assert.equal((await readFile(backend.stopPath, "utf8")).trim(), state.nonce);
+
+  // Dead PID cleans up stale launcher.json and launcher.stop without spawning.
+  backend.isAlive = () => false;
+  assert.equal(await backend.stopExternal({ pid: 123 }), false);
+  assert.equal(await backend.readState(), null);
+  await assert.rejects(readFile(backend.stopPath), { code: "ENOENT" });
+  assert.equal(spawns.length, 3);
+});
+
+test("checkIdleForQuit returns true only for owned backends reporting idle with at most one subscriber", async t => {
+  const backend = await fixture(t);
+  backend.state = state;
+  backend.owned = true;
+  backend.fetchRequest = async url => {
+    assert.equal(url, "http://127.0.0.1:12345/api/runtime/activity");
+    return { ok: true, json: async () => ({ idle: true, subscriberCount: 1 }) };
+  };
+  assert.equal(await backend.checkIdleForQuit(), true);
+
+  backend.fetchRequest = async () => ({ ok: true, json: async () => ({ idle: true, subscriberCount: 2 }) });
+  assert.equal(await backend.checkIdleForQuit(), false, "extra browser tab must block silent idle quit");
+
+  backend.fetchRequest = async () => ({ ok: true, json: async () => ({ idle: false, subscriberCount: 1 }) });
+  assert.equal(await backend.checkIdleForQuit(), false);
+
+  backend.fetchRequest = async () => ({ ok: false, status: 404, body: { cancel: async () => {} } });
+  assert.equal(await backend.checkIdleForQuit(), false);
+
+  backend.owned = false;
+  backend.fetchRequest = async () => { throw new Error("must not probe unowned backend"); };
+  assert.equal(await backend.checkIdleForQuit(), false);
 });

@@ -129,12 +129,12 @@ test("check again stays non-destructive for a hung backend and the copy button n
   }
 });
 
-test("hung backend recovery offers explicit secondary-confirmed stop and force escalation", async () => {
+test("hung backend recovery offers single-step restart as primary action without terminal commands", async () => {
   const stopCalls = [];
-  // Non-health-failed errors never offer the stop button.
+  // Non-health-failed errors never offer the restart button.
   await connectBackend({ connect: async () => { throw incompatible(); }, stop: noStop }, {
     showMessageBox: async options => {
-      assert.ok(!options.buttons.includes("停止卡住的后台并重试…"));
+      assert.ok(!options.buttons.includes("重启后台并打开"));
       return { response: options.cancelId };
     },
     openExternal: noStop,
@@ -142,65 +142,78 @@ test("hung backend recovery offers explicit secondary-confirmed stop and force e
   });
   assert.deepEqual(stopCalls, []);
 
-  // Cancel in the secondary confirmation leaves the backend untouched.
-  let step = 0;
-  await connectBackend({ connect: async () => { throw hung(); }, stop: noStop }, {
+  // Cancelling/quitting from the single-step dialog leaves the backend untouched.
+  await connectBackend({ connect: async () => { throw hung(); }, stop: noStop, stopCommand: () => command }, {
     showMessageBox: async options => {
-      step++;
-      if (step === 1) {
-        assert.ok(options.buttons.includes("停止卡住的后台并重试…"));
-        return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
-      }
-      if (step === 2) {
-        assert.deepEqual(options.buttons, ["取消", "正常停止", "强制停止"]);
-        assert.equal(options.defaultId, 0);
-        return { response: 0 };
-      }
+      assert.deepEqual(options.buttons, ["重启后台并打开", "重试连接", "退出"]);
+      assert.equal(options.defaultId, 0);
+      assert.equal(options.cancelId, 2);
+      assert.ok(!options.detail.includes(command), "single-step dialog must hide terminal commands");
+      assert.ok(!options.detail.includes("--force"), "single-step dialog must hide CLI flags");
+      assert.match(options.detail, /终端（npm）/);
       return { response: options.cancelId };
     },
     openExternal: noStop,
+    copyText: () => { throw new Error("copy must not be offered when one-click restart is available"); },
     stopHungBackend: async call => { stopCalls.push(call); },
   });
   assert.deepEqual(stopCalls, []);
 
-  // Normal stop failure offers force-stop escalation, then reconnects cleanly.
+  // One click on "重启后台并打开" invokes stopHungBackend directly (no 2nd confirmation) and reconnects.
   let attempts = 0;
   const recovered = { pid: 999 };
   const prompts = [];
   const result = await connectBackend({ connect: async () => { if (++attempts === 1) throw hung(); return recovered; }, stop: noStop }, {
     showMessageBox: async options => {
       prompts.push(options);
-      if (prompts.length === 1) return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
-      if (prompts.length === 2) return { response: 1 }; // 正常停止
-      assert.deepEqual(options.buttons, ["返回", "强制停止"]);
-      return { response: 1 }; // 强制停止
+      return { response: 0 };
     },
     openExternal: noStop,
-    stopHungBackend: async call => {
-      stopCalls.push(call);
-      if (!call.force) throw new Error("停止后台超时，服务可能已卡住。");
-    },
+    stopHungBackend: async call => { stopCalls.push(call); },
   });
   assert.equal(result, recovered);
   assert.equal(attempts, 2);
-  assert.deepEqual(stopCalls, [{ pid: 4242, force: false }, { pid: 4242, force: true }]);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(stopCalls, [{ pid: 4242, reason: "timeout" }]);
 
-  // An io-stalled health failure surfaces force-stop guidance in the confirmation dialog.
+  // An io-stalled desktop failure passes reason="io-stalled" and reports error cleanly if restart fails.
   const ioStalled = () => Object.assign(new DesktopConnectionError("health-failed", "文件 I/O 已无响应", undefined, "io-stalled"), {
     backend: { version: "0.1.65", runtimeKind: "desktop", pid: 4242, cwd: "/work", stoppable: true },
   });
   const ioPrompts = [];
+  const ioCalls = [];
   await connectBackend({ connect: async () => { throw ioStalled(); }, stop: noStop }, {
     showMessageBox: async options => {
       ioPrompts.push(options);
-      if (ioPrompts.length === 1) return { response: options.buttons.indexOf("停止卡住的后台并重试…") };
-      if (ioPrompts.length === 2) return { response: 0 }; // 取消
+      if (ioPrompts.length === 1) return { response: 0 }; // 重启后台并打开
+      if (ioPrompts.length === 2) return { response: 0 }; // error OK
       return { response: options.cancelId };
     },
     openExternal: noStop,
-    stopHungBackend: async () => {},
+    stopHungBackend: async call => {
+      ioCalls.push(call);
+      throw new Error("停止后台超时");
+    },
   });
-  assert.match(ioPrompts[1].detail, /文件 I\/O 已卡死/);
+  assert.deepEqual(ioCalls, [{ pid: 4242, reason: "io-stalled" }]);
+  assert.match(ioPrompts[0].message, /文件 I\/O 已无响应/);
+  assert.ok(!ioPrompts[0].detail.includes("终端（npm）"));
+  assert.equal(ioPrompts[1].title, "未能重启后台");
+  assert.match(ioPrompts[1].message, /停止后台超时/);
+
+  // English locale single-step copy.
+  setDesktopLocale("en");
+  try {
+    await connectBackend({ connect: async () => { throw hung("en"); }, stop: noStop }, {
+      showMessageBox: async options => {
+        assert.deepEqual(options.buttons, ["Restart Backend & Open", "Retry", "Quit"]);
+        assert.equal(options.defaultId, 0);
+        return { response: options.cancelId };
+      },
+      openExternal: noStop,
+      stopHungBackend: async () => {},
+    });
+  } finally { setDesktopLocale("zh"); }
 });
 
 test("confirmStartupReset offers reset escape hatch only when runtime exists and retry is allowed", async () => {

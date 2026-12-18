@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, session } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, session } from "electron";
 import { access, readFile } from "node:fs/promises";
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -325,6 +325,9 @@ else {
     if (!state) { if (!quitting) { startup = false; quitting = true; app.exit(0); } return; }
     backendUrl = localAddress(state.url).href;
     startup = false;
+    powerMonitor.on("resume", () => {
+      if (!quitting && !startup && backend) void backend.refresh().catch(() => {});
+    });
     installMenu();
     showWindow();
     if (process.env.PI_WEBAPP_DESKTOP_UPDATE_CHECK !== "manual") {

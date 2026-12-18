@@ -1,17 +1,26 @@
 import { localize as t } from "./locale.mjs";
 
 /** A desktop-only exit must not depend on the backend's health or its ability to
- * flush plugin views. Only an explicitly confirmed stop may touch the service.
+ * flush plugin views. When an owned backend positively reports that it is completely
+ * idle with no other clients, stop it cleanly on quit so empty daemons do not linger
+ * across days of sleep/wake cycles; otherwise ask the user explicitly.
  */
 export async function confirmDesktopQuit({ appName, backend, updater, showMessageBox }) {
   await updater?.assertQuitSafe(); // Native-staged updates may install on normal exit.
   if (backend?.owned) {
-    const answer = await showMessageBox({ type: "warning", title: t(`退出 ${appName}`, `Quit ${appName}`),
-      message: t("是否同时停止后台服务？", "Stop the background service too?"),
-      detail: t("停止服务将结束所有聊天的运行任务和终端，也会断开正在使用该服务的浏览器。继续后台运行后，可重新打开桌面应用或使用 pi-webapp stop 停止。", "Stopping the service ends running tasks and terminals in every chat and disconnects browsers using it. If you keep it running, reopen the desktop app later or use pi-webapp stop to stop it."),
-      buttons: [t("取消", "Cancel"), t("仅关窗口，后台继续", "Close Window, Keep Service Running"), t("停止服务并退出", "Stop Service and Quit")], defaultId: 0, cancelId: 0, noLink: true });
-    if (answer.response !== 1 && answer.response !== 2) return false;
-    if (answer.response === 2) {
+    const idleForQuit = typeof backend.checkIdleForQuit === "function"
+      ? await backend.checkIdleForQuit().catch(() => false)
+      : false;
+    let shouldStop = idleForQuit;
+    if (!idleForQuit) {
+      const answer = await showMessageBox({ type: "warning", title: t(`退出 ${appName}`, `Quit ${appName}`),
+        message: t("是否同时停止后台服务？", "Stop the background service too?"),
+        detail: t("停止服务将结束所有聊天的运行任务和终端，也会断开正在使用该服务的浏览器。继续后台运行后，可重新打开桌面应用或使用 pi-webapp stop 停止。", "Stopping the service ends running tasks and terminals in every chat and disconnects browsers using it. If you keep it running, reopen the desktop app later or use pi-webapp stop to stop it."),
+        buttons: [t("取消", "Cancel"), t("仅关窗口，后台继续", "Close Window, Keep Service Running"), t("停止服务并退出", "Stop Service and Quit")], defaultId: 0, cancelId: 0, noLink: true });
+      if (answer.response !== 1 && answer.response !== 2) return false;
+      shouldStop = answer.response === 2;
+    }
+    if (shouldStop) {
       try { await backend.stop(); }
       catch (error) {
         const recovery = await showMessageBox({ type: "warning", title: t("后台尚未停止", "Background service has not stopped"),
