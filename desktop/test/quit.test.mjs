@@ -63,3 +63,28 @@ test("desktop-only recovery never bypasses staged native update protection", asy
   f.backend.stop = async () => { throw new Error("save refused"); };
   await assert.rejects(confirmDesktopQuit(f.options), /bundled backend still live/);
 });
+
+test("idle owned backend stops automatically on quit without showing a confirmation dialog", async () => {
+  const f = fixture([]);
+  f.backend.checkIdleForQuit = async () => true;
+  assert.equal(await confirmDesktopQuit(f.options), true);
+  assert.equal(f.stops, 1);
+  assert.equal(f.prompts.length, 0);
+});
+
+test("failed auto-stop during idle quit falls back to the explicit recovery dialog", async () => {
+  const f = fixture([1]);
+  f.backend.checkIdleForQuit = async () => true;
+  f.backend.stop = async () => { throw new Error("停止已取消：插件保存未完成"); };
+  assert.equal(await confirmDesktopQuit(f.options), true);
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.prompts[0].buttons[1], "仅退出桌面");
+});
+
+test("busy owned backend still asks whether to keep running or stop on quit", async () => {
+  const f = fixture([1]);
+  f.backend.checkIdleForQuit = async () => false;
+  assert.equal(await confirmDesktopQuit(f.options), true);
+  assert.equal(f.stops, 0);
+  assert.equal(f.prompts.length, 1);
+});

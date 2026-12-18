@@ -174,7 +174,7 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   const pluginRoots = (process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS ?? "").split(delimiter).filter(Boolean).map((root) => resolve(root));
   const piPrefix = piCli ? [resolve(piCli)] : [];
   const child = spawn(pi, [...piPrefix, "--mode", "rpc", "-e", extension, ...pluginRoots.flatMap((root) => ["-e", root]), ...piArgs], {
-    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || "16", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr?.pipe(process.stderr, { end: false });
   let ready = false;
@@ -190,12 +190,14 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   let runningUrl = null;
   let buffer = "";
   let killTimer;
+  let hardKillTimer;
   let stopReason;
   let forceStopRequested = false;
   let stopCommand;
   let stopPreflightTimer;
   let stopPreflightId;
   let stopCheckRunning = false;
+  let stopCheckQueued = false;
   let stopEpoch = 0;
   const instanceId = randomUUID();
   const startedAt = performance.now();
@@ -213,16 +215,103 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   let devReloadTimer;
   let devReloadCount = 0;
   let devReloadCommand;
+  const parseEnvInt = (name, fallback, min = 0) => {
+    const raw = process.env[name];
+    if (raw === undefined || raw === "") return fallback;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= min ? parsed : fallback;
+  };
+  const watchdogIntervalMs = foreground ? 0 : parseEnvInt("PI_WEBAPP_WATCHDOG_INTERVAL_MS", 60_000, 0);
+  const watchdogThreshold = parseEnvInt("PI_WEBAPP_WATCHDOG_THRESHOLD", 3, 1);
+  const watchdogProbeTimeoutMs = parseEnvInt("PI_WEBAPP_WATCHDOG_PROBE_TIMEOUT_MS", 5_000, 100);
+  let watchdogTimer;
+  let watchdogRunning = false;
+  let watchdogFailures = 0;
+  const probeWatchdog = async () => {
+    if (closed || stopping || !ready || !runningUrl || watchdogRunning) return;
+    watchdogRunning = true;
+    try {
+      const url = new URL(runningUrl);
+      const headers = { Authorization: `Bearer ${url.hash.slice(1)}` };
+      let reason = "unhealthy";
+      let idleConfirmed = false;
+      try {
+        const response = await fetch(`${url.origin}/api/update/version`, { method: "GET", headers, signal: AbortSignal.timeout(watchdogProbeTimeoutMs), redirect: "error" });
+        if (response.ok) {
+          await response.body?.cancel().catch(() => {});
+          watchdogFailures = 0;
+          return;
+        }
+        if (response.status === 503 && response.headers.get("content-type")?.includes("application/json")) {
+          const body = await response.json().catch(() => null);
+          if (body?.code === "io_stalled") {
+            reason = "io_stalled";
+            idleConfirmed = body.idle === true;
+          }
+        } else {
+          await response.body?.cancel().catch(() => {});
+        }
+      } catch (error) {
+        reason = error?.name === "TimeoutError" ? "timeout" : "unreachable";
+        // For timeouts without a 503 io_stalled body, probe the pure in-memory activity
+        // endpoint to verify the host is genuinely idle before ever considering self-heal.
+        if (reason === "timeout") {
+          try {
+            const activity = await fetch(`${url.origin}/api/runtime/activity`, { method: "GET", headers, signal: AbortSignal.timeout(1500), redirect: "error" });
+            if (activity.ok) {
+              const info = await activity.json().catch(() => null);
+              idleConfirmed = info?.idle === true;
+            } else {
+              await activity.body?.cancel().catch(() => {});
+            }
+          } catch { /* Cannot confirm idle; never kill blindly. */ }
+        }
+      }
+      if (closed || stopping) return;
+      watchdogFailures++;
+      lifecycle("launcher_watchdog_unhealthy", { reason, failures: watchdogFailures, idle: idleConfirmed });
+      if (watchdogFailures < watchdogThreshold) return;
+      if (!idleConfirmed) {
+        lifecycle("launcher_watchdog_deferred", { reason, failures: watchdogFailures });
+        return;
+      }
+      const now = Date.now();
+      const recent = (process.env.PI_WEBAPP_WATCHDOG_RESTART_HISTORY ?? "")
+        .split(",").map(Number).filter(ts => Number.isFinite(ts) && now - ts < 5 * 60_000);
+      if (recent.length >= 3) {
+        lifecycle("launcher_watchdog_exhausted", { reason, recentRestarts: recent.length });
+        clearInterval(watchdogTimer);
+        return;
+      }
+      lifecycle("launcher_watchdog_restarting", { reason, failures: watchdogFailures });
+      restartRequest = { nonce, launcher, watchdog: true, watchdogHistory: [...recent, now].join(",") };
+      shutdown("watchdog_restart", true);
+    } finally {
+      watchdogRunning = false;
+    }
+  };
   const finishShutdown = (reason) => {
     child.stdin?.end();
     // A handoff is not permission to kill a stalled process. The new desktop
     // must wait for this supervisor and its child to exit naturally.
     if (handoffRequest || reason === "cli_restart" || (foreground && !forceStopRequested && reason.startsWith("signal_"))) return;
+    clearTimeout(killTimer);
+    clearTimeout(hardKillTimer);
+    const termDelayMs = forceStopRequested ? 1500 : 5000;
     killTimer = setTimeout(() => {
+      if (closed) return;
       forceStopRequested = true;
       lifecycle("pi_force_stop", { reason, signal: "SIGTERM" });
       child.kill("SIGTERM");
-    }, 5000);
+      // A wedged child (e.g. stalled fs/promises inside session_shutdown) can
+      // swallow SIGTERM indefinitely. Escalate to SIGKILL on its process tree.
+      hardKillTimer = setTimeout(() => {
+        if (closed || !child.pid) return;
+        lifecycle("pi_force_stop", { reason, signal: "SIGKILL" });
+        void killTree(child.pid);
+      }, 3000);
+      hardKillTimer.unref();
+    }, termDelayMs);
     killTimer.unref();
   };
   const refuseShutdown = () => {
@@ -237,8 +326,19 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
       .catch(() => {}).finally(() => { stopping = false; });
   };
   const shutdown = (reason, force = false) => {
-    if (stopping) return;
+    if (stopping) {
+      // Allow an explicit `stop --force` to break through a wedged preflight or graceful stop.
+      if (!force || forceStopRequested || handoffRequest) return;
+      clearTimeout(stopPreflightTimer);
+      stopPreflightId = undefined;
+      forceStopRequested = true;
+      stopReason = reason;
+      lifecycle("launcher_stop_forced", { reason, escalated: true });
+      finishShutdown(reason);
+      return;
+    }
     stopping = true;
+    clearInterval(watchdogTimer);
     stopEpoch++;
     stopReason = reason;
     lifecycle("launcher_stop_requested", { reason });
@@ -261,14 +361,20 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
     shutdown("startup_failure");
   };
   const startupTimer = setTimeout(() => fail(`Pi 启动超时。日志：${logPath}`), 60000);
-  const stopTimer = setInterval(async () => {
-    if (stopping || stopCheckRunning) return;
+  const checkMarkers = async () => {
+    if (closed) return;
+    if (stopping && (forceStopRequested || handoffRequest)) return;
+    if (stopCheckRunning) { stopCheckQueued = true; return; }
     stopCheckRunning = true;
     const epoch = stopEpoch;
     try {
       try {
         const request = (await readFile(stopPath, "utf8")).trim();
-        if (epoch !== stopEpoch || stopping) return;
+        if (stopping) {
+          if (!forceStopRequested && !handoffRequest && request === `${nonce} force`) shutdown("stop_request", true);
+          return;
+        }
+        if (epoch !== stopEpoch) return;
         if (request === nonce) shutdown("stop_request");
         else if (request === `${nonce} force`) shutdown("stop_request", true);
         else if (request === `${nonce} restart`) shutdown("cli_restart");
@@ -311,8 +417,21 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
           shutdown("restart_request");
         }
       } catch { /* No valid restart request. */ }
-    } finally { stopCheckRunning = false; }
-  }, 400);
+    } finally {
+      stopCheckRunning = false;
+      if (stopCheckQueued) { stopCheckQueued = false; void checkMarkers(); }
+    }
+  };
+  let markerWatcher;
+  try {
+    markerWatcher = watch(dirname(stopPath), (_event, file) => {
+      const name = file ? String(file) : "";
+      if (!name || name === "launcher.stop" || name === "launcher.restart" || name === "launcher-handoff.json") void checkMarkers();
+    });
+    markerWatcher.on("error", () => {});
+    markerWatcher.unref?.();
+  } catch { /* Fall back to interval polling alone if watching is unavailable. */ }
+  const stopTimer = setInterval(() => void checkMarkers(), 1500);
   const onTerminate = () => shutdown("signal_sigterm");
   const onInterrupt = () => shutdown("signal_sigint");
   process.on("SIGTERM", onTerminate);
@@ -394,6 +513,10 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
           clearTimeout(startupTimer);
           lifecycle("launcher_ready", { port: Number(url.port || "80") });
           report({ type: "ready", pid: process.pid, url: url.href });
+          if (watchdogIntervalMs > 0) {
+            watchdogTimer = setInterval(() => void probeWatchdog(), watchdogIntervalMs);
+            watchdogTimer.unref?.();
+          }
           for (const root of pluginRoots) {
             try {
               devWatchers.push(watch(join(root, "dist"), (_event, file) => {
@@ -434,8 +557,11 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   clearTimeout(stopPreflightTimer);
   clearTimeout(devReloadTimer);
   for (const watcher of devWatchers) watcher.close();
+  markerWatcher?.close();
   clearInterval(stopTimer);
+  clearInterval(watchdogTimer);
   clearTimeout(killTimer);
+  clearTimeout(hardKillTimer);
   if (claimed) {
     try {
       if (JSON.parse(await readFile(statePath, "utf8")).nonce === nonce) {
@@ -462,10 +588,10 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   }
   try { if ([nonce, `${nonce} force`, `${nonce} restart`].includes((await readFile(stopPath, "utf8")).trim())) await unlink(stopPath); } catch { /* Already removed. */ }
   if (restartRequest && runningUrl) {
-    await unlink(restartPath).catch(() => {});
+    if (!restartRequest.watchdog) await unlink(restartPath).catch(() => {});
     const oldUrl = new URL(runningUrl);
     const fd = openSync(logPath, "a", 0o600);
-    const restartEnv = { ...process.env, PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_RESTART_PORT: oldUrl.port || "80", PI_WEBAPP_RESTART_TOKEN: oldUrl.hash.slice(1) };
+    const restartEnv = { ...process.env, PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_RESTART_PORT: oldUrl.port || "80", PI_WEBAPP_RESTART_TOKEN: oldUrl.hash.slice(1), ...(restartRequest.watchdogHistory ? { PI_WEBAPP_WATCHDOG_RESTART_HISTORY: restartRequest.watchdogHistory } : {}) };
     try {
       const runLauncher = async (path) => {
         const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
@@ -477,7 +603,9 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
         });
       };
       if (restartRequest.candidate) await upgradeInto(restartRequest.candidate, runLauncher);
-      else if (await runLauncher(restartRequest.launcher) !== 0) {
+      else if (restartRequest.watchdog) {
+        if (await runLauncher(launcher) !== 0) console.error(`pi-webapp: 看门狗自愈重启失败。日志：${logPath}`);
+      } else if (await runLauncher(restartRequest.launcher) !== 0) {
         await clearManagedLauncher(restartRequest.launcher);
         console.error("pi-webapp: 新版启动失败，正在恢复旧版服务");
         if (await runLauncher(launcher) !== 0) console.error(`pi-webapp: 旧版恢复失败。日志：${logPath}`);
@@ -675,6 +803,7 @@ async function stop(force = false, expectedNonce) {
     if (force && outcome === "pending" && attempt === 49) {
       console.error("pi-webapp: 服务 5 秒内没有响应强制停止，正在直接结束后台进程及其子进程。");
       await killTree(state.pid);
+      if (Number.isInteger(state.piPid) && state.piPid > 0 && alive(state.piPid)) await killTree(state.piPid);
       await unlink(stopPath).catch(() => {});
       for (let wait = 0; wait < 50 && alive(state.pid); wait++) await new Promise((resolveWait) => setTimeout(resolveWait, 100));
       if (alive(state.pid)) throw new Error(`无法结束后台进程 PID：${state.pid}`);

@@ -199,3 +199,119 @@ test("invalid, older, external and mismatched selections never replace the bundl
   await rollbackDesktopRelease(backend.agentDir, "not-the-selected-launcher");
   assert.ok(await readFile(desktopUpdatePath(backend.agentDir)));
 });
+
+test("stop --force escalates a wedged normal stop and falls back to SIGKILL when child ignores SIGTERM", { skip: process.platform === "win32" }, async t => {
+  const backend = await fixture(t);
+  // Fake Pi that advertises web-prepare-stop (so normal stop waits for receipt),
+  // never answers it, ignores stdin EOF, and ignores SIGTERM.
+  const wedgedPi = fakePi
+    .replace(
+      "commands:[{name:'web',source:'extension',sourceInfo:{path:extension}}]",
+      "commands:[{name:'web',source:'extension',sourceInfo:{path:extension}},{name:'web-prepare-stop',source:'extension',sourceInfo:{path:extension}}]",
+    )
+    .replace(
+      "else server.listen(",
+      "else if (request.message === '/web') server.listen(",
+    )
+    .replace(
+      "process.stdin.on('end', () => server.close(() => process.exit(0)));",
+      "process.stdin.on('end', () => {}); process.on('SIGTERM', () => {});",
+    );
+  await writeFile(backend.piCli, wedgedPi);
+  const first = await backend.connect();
+  const stopPath = join(backend.agentDir, "pi-web", "launcher.stop");
+  // Trigger a normal stop that will wedge waiting for web-prepare-stop receipt.
+  await writeFile(stopPath, first.nonce, { mode: 0o600 });
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const log = await readFile(backend.logPath, "utf8").catch(() => "");
+    if (log.includes('"event":"launcher_stop_requested"')) break;
+    await delay(50);
+  }
+  assert.equal(alive(first.pid), true, "normal stop stays pending while preflight is wedged");
+  // Now escalate with `${nonce} force` while `stopping` is already true.
+  await writeFile(stopPath, `${first.nonce} force`, { mode: 0o600 });
+  for (let attempt = 0; alive(first.pid) && attempt < 200; attempt++) await delay(50);
+  assert.equal(alive(first.pid), false, "escalated force stop must terminate wedged supervisor and child via SIGKILL");
+  assert.equal(alive(first.piPid), false, "wedged child ignoring SIGTERM must be killed");
+  const events = (await readFile(backend.logPath, "utf8")).split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.event === "launcher_stop_forced" && e.escalated === true), "supervisor must log escalated force stop");
+  assert.ok(events.some(e => e.event === "pi_force_stop" && e.signal === "SIGKILL"), "supervisor must escalate SIGTERM to SIGKILL");
+});
+
+test("launcher watchdog auto-restarts an idle io_stalled Pi preserving URL and token", { skip: process.platform === "win32" }, async t => {
+  const backend = await fixture(t);
+  const marker = join(backend.agentDir, "watchdog-stall-once.flag");
+  await writeFile(marker, "stall");
+  backend.env.PI_WEBAPP_WATCHDOG_INTERVAL_MS = "100";
+  backend.env.PI_WEBAPP_WATCHDOG_THRESHOLD = "2";
+  backend.env.PI_WEBAPP_WATCHDOG_PROBE_TIMEOUT_MS = "1000";
+  // First Pi answers /api/update/version once for initial desktop validate(), then simulates io_stalled (idle: true).
+  // After watchdog restarts it, the marker is gone and the successor serves 200 OK on the same port and token.
+  const stallingPi = fakePi
+    .replace(
+      "import { readFileSync } from 'node:fs';",
+      "import { existsSync, readFileSync, unlinkSync } from 'node:fs';",
+    )
+    .replace(
+      "const token = process.env.PI_WEBAPP_RESTART_TOKEN || 'a'.repeat(32);",
+      `const token = process.env.PI_WEBAPP_RESTART_TOKEN || 'a'.repeat(32);
+const marker = ${JSON.stringify(marker)};
+let versionHits = 0;
+const shouldStall = existsSync(marker);
+if (shouldStall) try { unlinkSync(marker); } catch {}`,
+    )
+    .replace(
+      "res.end(JSON.stringify({current, desktopProtocolVersion: 1}));",
+      `versionHits++;
+  if (shouldStall && versionHits >= 2) {
+    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: '本地文件 I/O 无响应', code: 'io_stalled', idle: true, subscriberCount: 0 }));
+    return;
+  }
+  res.end(JSON.stringify({current, desktopProtocolVersion: 1}));`,
+    );
+  await writeFile(backend.piCli, stallingPi);
+  const first = await backend.connect();
+  const next = await successor(backend, first, first.version);
+  assert.equal(next.url, first.url, "watchdog self-heal must preserve loopback port and token");
+  assert.notEqual(next.pid, first.pid);
+  await backend.refresh();
+  assert.equal(backend.state.nonce, next.nonce);
+  const events = (await readFile(backend.logPath, "utf8")).split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.event === "launcher_watchdog_restarting" && e.reason === "io_stalled"));
+});
+
+test("launcher watchdog defers self-heal when io_stalled backend is busy (idle: false)", { skip: process.platform === "win32" }, async t => {
+  const backend = await fixture(t);
+  backend.env.PI_WEBAPP_WATCHDOG_INTERVAL_MS = "100";
+  backend.env.PI_WEBAPP_WATCHDOG_THRESHOLD = "2";
+  backend.env.PI_WEBAPP_WATCHDOG_PROBE_TIMEOUT_MS = "1000";
+  const busyStallingPi = fakePi
+    .replace(
+      "const token = process.env.PI_WEBAPP_RESTART_TOKEN || 'a'.repeat(32);",
+      "const token = process.env.PI_WEBAPP_RESTART_TOKEN || 'a'.repeat(32); let versionHits = 0;",
+    )
+    .replace(
+      "res.end(JSON.stringify({current, desktopProtocolVersion: 1}));",
+      `versionHits++;
+  if (versionHits >= 2) {
+    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: '本地文件 I/O 无响应', code: 'io_stalled', idle: false, subscriberCount: 1 }));
+    return;
+  }
+  res.end(JSON.stringify({current, desktopProtocolVersion: 1}));`,
+    );
+  await writeFile(backend.piCli, busyStallingPi);
+  const first = await backend.connect();
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const log = await readFile(backend.logPath, "utf8").catch(() => "");
+    if (log.includes('"event":"launcher_watchdog_deferred"')) break;
+    await delay(50);
+  }
+  const current = await backend.readState();
+  assert.equal(current?.pid, first.pid, "watchdog must never auto-restart a busy backend");
+  assert.equal(alive(first.pid), true);
+  const events = (await readFile(backend.logPath, "utf8")).split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.event === "launcher_watchdog_deferred"));
+  assert.ok(!events.some(e => e.event === "launcher_watchdog_restarting"));
+});
