@@ -18,22 +18,11 @@ import { HostedPluginIcon } from "../ui/PluginIcon.tsx";
 import { hostedPluginArtwork } from "../ui/LauncherArtwork.tsx";
 import { HostedDeclarativeViewRenderer } from "../views/DeclarativeView.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
+import { createHostedViewFailureTracker } from "./view-failures.ts";
 
-// A host outage fails a plugin's controller, panels and tool cards together, so
-// failed frames of one plugin share one app toast; Reconnect retries all of them.
-const failedViews = new Map<string, Map<object, () => void>>();
-function viewFailed(card: HostedPluginCard, owner: object, locale: "zh" | "en", cause: unknown, retry: () => void) {
-  const views = failedViews.get(card.pluginId) ?? new Map<object, () => void>();
-  failedViews.set(card.pluginId, views); views.set(owner, retry);
-  const zh = locale === "zh";
-  showToast({ key: `hosted-view:${card.pluginId}`, message: zh ? `${card.name} 连接中断` : `${card.name} lost its connection`,
-    detail: cause instanceof Error ? cause.message : String(cause), detailLabel: zh ? "诊断信息" : "Diagnostics",
-    action: { label: zh ? "重新连接" : "Reconnect", onClick: () => { const pending = [...views.values()]; views.clear(); for (const run of pending) run(); } } });
-}
-function viewRecovered(pluginId: string, owner: object) {
-  const views = failedViews.get(pluginId);
-  if (views?.delete(owner) && !views.size) dismissToast(`hosted-view:${pluginId}`);
-}
+const viewFailures = createHostedViewFailureTracker({ show: showToast, dismiss: dismissToast });
+const viewFailed = viewFailures.failed;
+const viewRecovered = viewFailures.recovered;
 
 interface HostedCallbacks { current: { openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> } }
 
