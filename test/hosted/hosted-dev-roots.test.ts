@@ -103,7 +103,7 @@ test("diagnostics explain every kind of bad dev configuration", async t => {
   assert.equal(sources.notices().length, 5, messages.join("\n"));
   assert.match(messages[0]!, /missing: directory does not exist/);
   assert.match(messages[1]!, /package\.json not found/); assert.match(messages[2]!, /not valid JSON/);
-  assert.match(messages[3]!, /@x\/y is not an official plugin \(official: @chengzhiyi\/pi-excalidraw, @chengzhiyi\/pi-pencil, @chengzhiyi\/pi-video, @chengzhiyi\/pi-sheets, @chengzhiyi\/pi-3d\)\. Describe it in package\.json "piWebappCatalog"/); assert.match(messages[4]!, /not a valid hosted v2 manifest/);
+  assert.match(messages[3]!, /@x\/y is not an official plugin \(official: @chengzhiyi\/pi-excalidraw, @chengzhiyi\/pi-pencil, @chengzhiyi\/pi-video, @chengzhiyi\/pi-sheets, @chengzhiyi\/pi-3d, @chengzhiyi\/pi-docs, @chengzhiyi\/pi-canvas\)\. Describe it in package\.json "piWebappCatalog"/); assert.match(messages[4]!, /not a valid hosted v2 manifest/);
   assert.deepEqual([...sources.roots], [[DEV_ID, good]]); assert.equal(sources.enabled, true);
   assert.deepEqual(sources.catalog.map(p => [p.id, p.name, p.official]), [[DEV_ID, "Tasks", false]], "self-described, never labelled official");
   assert.deepEqual(sources.policies.get(DEV_ID)?.actions, ["get"]);
@@ -235,7 +235,24 @@ test("watcher applies a change once its files settle, never twice, and reports f
   const settled = retries.length; await watcher.tick(); await watcher.tick(); assert.equal(retries.length, settled, "nothing more to retry once it switched");
   // A barrier that is not just in-flight work (an editor open outside immediate mode) is still reported, once.
   behavior = "barrier"; await touch("barrier"); await watcher.tick(); await watcher.tick(); const refused = updates.length;
-  assert.equal(watcher.info().sources[0]!.state, "error"); await watcher.tick(); await watcher.tick(); assert.equal(updates.length, refused);
+  source = watcher.info().sources[0]!;
+  assert.equal(source.state, "error");
+  assert.equal(source.code, "view_barrier");
+  assert.doesNotMatch(source.message!, /Fix and save again/, "view_barrier is not a source/config error");
+  await watcher.tick(); await watcher.tick(); assert.equal(updates.length, refused);
+  // Once views are cleared, invalidateIfBlocked lets the watcher retry the same build without editing files.
+  behavior = "ok";
+  watcher.invalidateIfBlocked(DEV_ID);
+  await watcher.tick();
+  assert.equal(updates.length, refused + 1);
+  assert.equal(watcher.info().sources[0]!.state, "synced");
+  // Non-barrier build errors are NOT invalidated by invalidateIfBlocked.
+  behavior = "fail"; await touch("broken-again"); await watcher.tick(); await watcher.tick();
+  const brokenCalls = updates.length;
+  assert.equal(watcher.info().sources[0]!.code, "invalid_package");
+  watcher.invalidateIfBlocked(DEV_ID);
+  await watcher.tick();
+  assert.equal(updates.length, brokenCalls, "build errors still wait for a file change");
   behavior = "uninstalled"; await touch("seven"); await watcher.tick(); await watcher.tick();
   assert.equal(watcher.info().sources[0]!.state, "not-installed");
   assert.ok(logs.some(l => /synced/.test(l)) && logs.some(l => /error/.test(l)));

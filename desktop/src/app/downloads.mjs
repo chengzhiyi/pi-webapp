@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { sameDocument } from "./backend.mjs";
 import { localize as t } from "./locale.mjs";
 
-/** Safe non-executable local export types allowed for blob downloads from the trusted document. */
+/** Safe local export types allowed for blob downloads from the trusted document. */
 const ALLOWED_EXPORT_MIMES = {
   png: ["image/png"],
   jpg: ["image/jpeg"],
@@ -13,10 +13,12 @@ const ALLOWED_EXPORT_MIMES = {
   pisheet: ["application/json"],
   pi3d: ["application/json"],
   pidoc: ["application/json"],
+  canvas: ["application/json"],
   json: ["application/json"],
   csv: ["text/csv"],
   txt: ["text/plain"],
   md: ["text/markdown"],
+  html: ["text/html"],
   pdf: ["application/pdf"],
   fig: ["application/octet-stream"],
   glb: ["model/gltf-binary"],
@@ -25,6 +27,12 @@ const ALLOWED_EXPORT_MIMES = {
   xlsx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   wav: ["audio/wav"],
   mp3: ["audio/mpeg"],
+  ogg: ["audio/ogg"],
+  m4a: ["audio/mp4", "audio/x-m4a"],
+  vtt: ["text/vtt"],
+  srt: ["application/x-subrip", "text/plain"],
+  ass: ["text/plain", "text/x-ssa"],
+  zip: ["application/zip"],
 };
 
 /** Only local export blobs from the app's current trusted document may download.

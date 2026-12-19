@@ -51,7 +51,8 @@ export interface HostedManagerOptions {
 }
 export interface ManagedHostedPlugin {
   id: string; name: string; description: { zh: string; en: string }; official: boolean; external?: boolean;
-  installed: boolean; installedVersions: string[]; version: string | null; activeVersion: string | null;
+  source: "official" | "dev" | "external";
+  installed: boolean; installedVersions: string[]; version: string | null; activeVersion: string | null; runningVersion: string | null;
   enabled: boolean; phase: string; generation: number | null; pendingVersion: string | null;
   updatePolicy: UpdatePolicy; pinnedVersion?: string; updateDiagnostic?: UpdateDiagnostic; availableVersion: string | null; error?: ReturnType<typeof failure>;
   digest?: string; frontendMode?: "iframe" | "declarative"; document?: string; controller?: string; assetBase?: string; workspaceAssetPrefix?: string;
@@ -289,8 +290,9 @@ export class HostedPluginManager {
       return {
         id: plugin.id, name: plugin.name, description: plugin.description, official: plugin.official !== false,
         ...(plugin.external ? { external: true } : {}),
+        source: this.isDevPlugin(plugin.id) ? "dev" as const : plugin.external ? "external" as const : "official" as const,
         installed: !!versions.length, installedVersions: versions, version: versions[0] ?? null,
-        activeVersion: active?.version ?? null, enabled: active?.enabled ?? false,
+        activeVersion: active?.version ?? null, runningVersion: s.runningVersion, enabled: active?.enabled ?? false,
         phase: s.phase, generation: s.generation, pendingVersion: s.pendingVersion,
         updatePolicy: policies[plugin.id]?.updatePolicy ?? "notify", pinnedVersion: policies[plugin.id]?.pinnedVersion,
         updateDiagnostic: diagnostics[plugin.id], availableVersion: this.available.get(plugin.id)?.version ?? (diagnostics[plugin.id]?.status === "available" ? diagnostics[plugin.id]!.version ?? null : null),
@@ -313,7 +315,7 @@ export class HostedPluginManager {
   get tools(): Array<{ pluginId: string; generation: number; descriptors: HostedToolDescriptor[] }> {
     return [...this.supervisors].flatMap(([pluginId, s]) => s.phase === "active" && s.generation !== null ? [{ pluginId, generation: s.generation, descriptors: s.tools }] : []);
   }
-  async manage(id: string, operation: "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry", version?: string, signal?: AbortSignal): Promise<unknown> {
+  async manage(id: string, operation: "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "rollback" | "refresh", version?: string, signal?: AbortSignal): Promise<unknown> {
     return this.serialize(id, async () => {
       const s = this.supervisor(id), installed = (await this.installer.inventory()).versions[id] ?? [];
       const latest = installed.map(v => v.version).sort((a, b) => compareVersions(b, a))[0];
@@ -341,8 +343,57 @@ export class HostedPluginManager {
         case "retry": {
           const pending = s.pendingVersion;
           const result = await this.lifecycle(id, () => s.retryPending());
-          if (pending && !result.pending) this.packages.set(id, await this.installer.load(id, pending));
+          if (pending && !result.pending) {
+            this.packages.set(id, await this.installer.load(id, pending));
+            await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
+          }
           return result;
+        }
+        case "rollback": {
+          const sorted = installed.map(v => v.version).sort((a, b) => compareVersions(b, a));
+          if (!sorted.length) throw new HostedPluginError("not_installed", "Install the plugin first");
+          const active = await s.broker.active();
+          const current = s.runningVersion ?? (active?.enabled ? active.version : null) ?? sorted[0] ?? null;
+          let chosen = version;
+          if (chosen) {
+            if (!sorted.includes(chosen)) throw new HostedPluginError("not_installed", `Plugin version ${chosen} is not installed`);
+          } else {
+            const previous = await s.broker.previous().catch(() => null);
+            if (previous?.version && previous.version !== current && sorted.includes(previous.version)) chosen = previous.version;
+            else chosen = sorted.find(v => v !== current);
+          }
+          if (!chosen) throw new HostedPluginError("no_rollback_version", "No previous installed version is available to roll back to", { status: 409 });
+          if (active?.enabled && active.version === chosen && s.runningVersion === chosen && !s.pendingVersion) return { unchanged: true, version: chosen };
+          const pkg = await this.installer.load(id, chosen);
+          const result = await this.lifecycle(id, () => s.replace(pkg));
+          if (!result.pending) this.packages.set(id, pkg);
+          return result;
+        }
+        case "refresh": {
+          this.available.delete(id);
+          this.errors.delete(id);
+          const dev = this.devSource(id);
+          if (dev) {
+            await this.installer.clearDevCache(id);
+            if (!latest) return { refreshed: true, installed: false, dev: true };
+            const pkg = await dev(signal), active = await s.broker.active();
+            await this.recordDevSync(id, pkg.version);
+            if (!active?.enabled) return { refreshed: true, installed: true, enabled: false, version: pkg.version };
+            if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) return { refreshed: true, unchanged: true, version: pkg.version };
+            const result = await this.lifecycle(id, () => s.replace(pkg));
+            if (!result.pending) this.packages.set(id, pkg);
+            return { refreshed: true, ...result };
+          }
+          if (s.pendingVersion) {
+            const pending = s.pendingVersion;
+            const result = await this.lifecycle(id, () => s.retryPending());
+            if (!result.pending) {
+              this.packages.set(id, await this.installer.load(id, pending));
+              await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
+            }
+            return { refreshed: true, ...result };
+          }
+          return { refreshed: true, version: s.runningVersion ?? latest ?? null };
         }
         case "disable": await this.lifecycle(id, () => s.disable()); this.packages.delete(id); return { enabled: false };
         case "update": {
@@ -379,7 +430,7 @@ export class HostedPluginManager {
         }
         throw error;
       });
-      if (["install", "enable", "retry", "update"].includes(operation)) await this.collectSettled(id);
+      if (["install", "enable", "retry", "update", "rollback", "refresh"].includes(operation)) await this.collectSettled(id);
       return result;
     });
   }

@@ -23,14 +23,15 @@ function ExitFullscreenGlyph(): ReactNode {
   )
 }
 
-/** The panel's two controls, placed by the kit at the top-right pane's strip end. */
-export function PanelChrome({ sessionId, fullscreen, focus = false, actions, t, shortcuts, toggleFullscreen }: { sessionId: string; fullscreen: boolean; focus?: boolean; actions: { toggleExpanded(sessionId: string): void }; t: (key: string) => string; shortcuts: { id: string; aria: string; keys: readonly string[] }[]; toggleFullscreen(): void }): ReactNode {
+/** The panel's controls, placed by the kit at the top-right pane's strip end. */
+export function PanelChrome({ sessionId, fullscreen, focus = false, actions, t, shortcuts, toggleFullscreen, badge }: { sessionId: string; fullscreen: boolean; focus?: boolean; actions: { toggleExpanded(sessionId: string): void }; t: (key: string) => string; shortcuts: { id: string; aria: string; keys: readonly string[] }[]; toggleFullscreen(): void; badge?: ReactNode }): ReactNode {
   const next: DockMode = fullscreen ? 'push' : 'fullscreen'
   const modeLabel = focus ? t('chrome.exitFocus') : fullscreen ? t('chrome.exitFullscreen') : t('chrome.toFullscreen')
   const mode = shortcuts.find(entry => entry.id === 'pane.fullscreen.toggle')
   const toggle = shortcuts.find(entry => entry.id === 'sidebar.right.toggle')
   return (
     <>
+      {badge}
       <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
         <button
           type="button"

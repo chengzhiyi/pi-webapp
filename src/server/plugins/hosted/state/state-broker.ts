@@ -54,6 +54,7 @@ export class HostedStateBroker {
     return rule;
   }
   active(): Promise<ActiveHostedPlugin | null> { return readJson<ActiveHostedPlugin>(join(this.root, "active.json")).then(validateActive); }
+  previous(): Promise<ActiveHostedPlugin | null> { return readJson<ActiveHostedPlugin>(join(this.root, "previous.json")).then(validateActive); }
   async recover(): Promise<{ active: ActiveHostedPlugin | null; recovered: "none" | "committed" | "not_committed" }> {
     return withStorageLock(this.root, async () => {
       const active = await this.active();

@@ -299,6 +299,17 @@ export class HostedPluginInstaller {
       } finally { await rm(staging, { recursive: true, force: true }); }
     }, 10_000);
   }
+  /** Clear the cached dev content-hash entry for `id` so the next dev sync snapshots fresh from disk. */
+  async clearDevCache(id: string): Promise<void> {
+    officialPlugin(id, this.catalog);
+    await withStorageLock(this.root, async () => {
+      const sourcesPath = join(this.root, "dev-sources.json");
+      const sources = await readJson<Record<string, { contentHash: string; version: string }>>(sourcesPath);
+      if (!sources || !Object.hasOwn(sources, id)) return;
+      delete sources[id];
+      await atomicJson(sourcesPath, sources);
+    }, 10_000);
+  }
   async load(id: string, version: string): Promise<HostedPackage> {
     const plugin = officialPlugin(id, this.catalog);
     return withStorageLock(this.root, async () => {

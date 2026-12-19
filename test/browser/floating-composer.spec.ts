@@ -165,12 +165,9 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     expect(moved.x - panelBox.x).toBeCloseTo(12, 0);
     const inMoved = await panel.evaluate(element => getComputedStyle(element).getPropertyValue("--pi-floating-composer-inset"));
     expect(inMoved.trim()).toBe("");
-    // The place survives a reload.
+    // The place survives a reload (open panel & fullscreen state also persist across reload).
     await page.reload();
-    await page.getByRole("button", { name: "Open right sidebar" }).click();
-    const guideFiles = panel.getByRole("button", { name: "Workspace files", exact: true });
-    if (await guideFiles.isVisible()) await guideFiles.click();
-    await panel.getByRole("button", { name: "Fullscreen", exact: true }).click();
+    await expect(floating).toBeVisible();
     await expect(floating).toHaveAttribute("data-edge", "top");
     // Double-click resets to the bottom centre.
     await page.getByRole("region", { name: "Ask Pi" }).getByRole("button", { name: /Move composer/ }).dblclick();

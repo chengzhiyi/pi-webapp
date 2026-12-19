@@ -179,8 +179,13 @@ test("parseByteRange and workspaceAssetMime enforce RFC 9110 single ranges and n
   assert.equal(workspaceAssetMime({ extension: ".glb", binary: true, maxBytes: 1024 }), "model/gltf-binary");
   assert.equal(workspaceAssetMime({ extension: ".png", binary: true, maxBytes: 1024 }), "image/png");
   assert.equal(workspaceAssetMime({ extension: ".wav", binary: true, maxBytes: 1024 }), "audio/wav");
+  assert.equal(workspaceAssetMime({ extension: ".m4a", binary: true, maxBytes: 1024 }), "audio/mp4");
   assert.equal(workspaceAssetMime({ extension: ".mp4", binary: true, maxBytes: 1024 }), "video/mp4");
+  assert.equal(workspaceAssetMime({ extension: ".vtt", binary: false, maxBytes: 1024 }), "text/vtt; charset=utf-8");
+  assert.equal(workspaceAssetMime({ extension: ".srt", binary: false, maxBytes: 1024 }), "text/plain; charset=utf-8");
+  assert.equal(workspaceAssetMime({ extension: ".ass", binary: false, maxBytes: 1024 }), "text/plain; charset=utf-8");
   assert.equal(workspaceAssetMime({ extension: ".pi3d", binary: false, maxBytes: 1024 }), "application/json");
+  assert.equal(workspaceAssetMime({ extension: ".canvas", binary: false, maxBytes: 1024 }), "application/json");
   assert.equal(workspaceAssetMime({ extension: ".csv", binary: false, maxBytes: 1024 }), "text/csv; charset=utf-8");
   assert.equal(workspaceAssetMime({ extension: ".md", binary: false, maxBytes: 1024 }), "text/plain; charset=utf-8");
   assert.equal(workspaceAssetMime({ extension: ".fig", binary: true, maxBytes: 1024 }), "application/octet-stream");
@@ -192,13 +197,13 @@ test("parseByteRange and workspaceAssetMime enforce RFC 9110 single ranges and n
   }
 });
 
-test("official @chengzhiyi/pi-3d 0.1.3 manifest stays compatible with browser.media policy enabled", () => {
+test("official @chengzhiyi/pi-3d catalog aligns browser.media capability and policy", () => {
   const official3d = OFFICIAL_PLUGINS.find(p => p.id === "@chengzhiyi/pi-3d")!;
   const policy3d = DEFAULT_POLICIES.get("@chengzhiyi/pi-3d")!;
   assert.equal(policy3d.browser?.media, true);
-  assert.ok(!official3d.requiredCapabilities.includes("browser.media"), "0.1.3 manifests do not require browser.media");
-  const pkg013 = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images"], "scene3d_read");
-  assert.equal(compatibleRelease(pkg013.release, official3d, "0.1.68"), true);
+  assert.ok(official3d.requiredCapabilities.includes("browser.media"), "browser.media is required in the synced catalog");
+  const pkgWithMedia = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"], "scene3d_read");
+  assert.equal(compatibleRelease(pkgWithMedia.release, official3d, "0.1.68"), true);
 });
 
 test("workspace asset streaming enforces capability tokens, session scopes, Range requests, CSP media-src, and path/size/link security", async t => {

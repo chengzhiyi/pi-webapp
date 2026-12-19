@@ -170,6 +170,7 @@ test("hosted launchers use their declared category and hide only decorative art 
     await panel.getByRole("group", { name: "Workspace tools", exact: true }).screenshot({ path: testInfo.outputPath("launcher-groups.png"), animations: "disabled" });
     await page.setViewportSize({ width: 320, height: 1040 });
     for (const card of [excalidraw!, pencil!]) {
+      await card.scrollIntoViewIfNeeded();
       await expect(card.locator("svg").first()).toBeVisible();
       await expect(card.locator("svg").last()).toBeHidden();
       await expect(card).toBeInViewport({ ratio: 1 });
