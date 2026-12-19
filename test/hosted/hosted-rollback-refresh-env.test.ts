@@ -260,7 +260,82 @@ test("hosted lifecycle exposes runningVersion, installedVersions, source, viewBa
   assert.equal(card.version, "0.1.0");
   assert.deepEqual(card.installedVersions, ["0.2.0", "0.1.0"]);
 
-  // Explicit rollback with targetVersion -> 0.2.0
+  // Failed update due to view_barrier followed by discarding the view and calling retry clears the stale failed diagnostic
+  const stuckReg = await integration.handlers.views({
+    pluginId: ID,
+    sessionId: "sess-1",
+    generation: card.generation!,
+    mountId: "ed-stuck",
+    operation: "register",
+    kind: "editor",
+  }) as { viewToken: string };
+  await integration.handlers.views({
+    pluginId: ID,
+    sessionId: "sess-1",
+    generation: card.generation!,
+    mountId: "ed-stuck",
+    operation: "change",
+    viewToken: stuckReg.viewToken,
+    dirty: false,
+    busy: false,
+  });
+  // Park v0.2.0 first, then fail an immediate reopen update via negative freeze ACK
+  catalog = await integration.manage({ pluginId: ID, operation: "update" });
+  assert.equal(catalog.plugins.find(p => p.pluginId === ID)!.pendingVersion, "0.2.0");
+  const failingUpdate = integration.manage({ pluginId: ID, operation: "update", reopenEditors: true });
+  const freezeCmd = await (async () => {
+    for (let i = 0; i < 40; i++) {
+      const reply = await integration.handlers.views({
+        pluginId: ID,
+        sessionId: "sess-1",
+        generation: card.generation!,
+        mountId: "ed-stuck",
+        operation: "poll",
+        viewToken: stuckReg.viewToken,
+        after: 0,
+        immediate: true,
+      }) as { commands: Array<{ id: number; type: string }> };
+      const cmd = reply.commands.find(c => c.type === "freeze");
+      if (cmd) return cmd;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    throw new Error("Expected freeze command");
+  })();
+  await integration.handlers.views({
+    pluginId: ID,
+    sessionId: "sess-1",
+    generation: card.generation!,
+    mountId: "ed-stuck",
+    operation: "ack",
+    viewToken: stuckReg.viewToken,
+    commandId: freezeCmd.id,
+    ok: false,
+    error: "Editor busy",
+  });
+  await assert.rejects(failingUpdate, { code: "view_barrier" });
+  const failedCard = (await integration.inventory()).plugins.find(p => p.pluginId === ID)!;
+  assert.equal(failedCard.updateDiagnostic?.status, "failed");
+  assert.equal(failedCard.updateDiagnostic?.code, "view_barrier");
+
+  await integration.handlers.views({
+    pluginId: ID,
+    sessionId: "sess-1",
+    generation: card.generation!,
+    mountId: "ed-stuck",
+    operation: "discard",
+    viewToken: stuckReg.viewToken,
+    confirmation: "discard-unconfirmed-edits",
+  });
+  catalog = await integration.manage({ pluginId: ID, operation: "retry" });
+  card = catalog.plugins.find(p => p.pluginId === ID)!;
+  assert.equal(card.runningVersion, "0.2.0");
+  assert.equal(card.pendingVersion, undefined);
+  assert.equal(card.viewBarrierPending, false);
+  assert.equal(card.updateDiagnostic?.status, "up-to-date", "applying a pending update clears the prior failed view_barrier diagnostic");
+
+  // Explicit rollback back to 0.1.0 then targetVersion -> 0.2.0
+  catalog = await hostedApi(integration.handlers, "/api/hosted-plugins/manage", { pluginId: ID, operation: "rollback" }) as HostedPluginCatalog;
+  assert.equal(catalog.plugins.find(p => p.pluginId === ID)!.runningVersion, "0.1.0");
   catalog = await hostedApi(integration.handlers, "/api/hosted-plugins/manage", { pluginId: ID, operation: "rollback", targetVersion: "0.2.0" }) as HostedPluginCatalog;
   card = catalog.plugins.find(p => p.pluginId === ID)!;
   assert.equal(card.runningVersion, "0.2.0");

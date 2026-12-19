@@ -343,7 +343,10 @@ export class HostedPluginManager {
         case "retry": {
           const pending = s.pendingVersion;
           const result = await this.lifecycle(id, () => s.retryPending());
-          if (pending && !result.pending) this.packages.set(id, await this.installer.load(id, pending));
+          if (pending && !result.pending) {
+            this.packages.set(id, await this.installer.load(id, pending));
+            await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
+          }
           return result;
         }
         case "rollback": {
@@ -384,7 +387,10 @@ export class HostedPluginManager {
           if (s.pendingVersion) {
             const pending = s.pendingVersion;
             const result = await this.lifecycle(id, () => s.retryPending());
-            if (!result.pending) this.packages.set(id, await this.installer.load(id, pending));
+            if (!result.pending) {
+              this.packages.set(id, await this.installer.load(id, pending));
+              await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
+            }
             return { refreshed: true, ...result };
           }
           return { refreshed: true, version: s.runningVersion ?? latest ?? null };

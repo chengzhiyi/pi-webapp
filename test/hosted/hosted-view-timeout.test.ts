@@ -53,3 +53,28 @@ test("an owner can list and explicitly discard the view that never acknowledged 
   assert.deepEqual(coordinator.pendingViews("owner"), []);
   await coordinator.freeze();
 });
+
+test("pendingViews distinguishes active views from stale disconnected views", async t => {
+  const pluginId = "@test/drawing-plugin";
+  const coordinator = new HostedViewCoordinator(pluginId, 1, 50, 30, 100);
+  t.after(() => coordinator.dispose());
+  const scope = { ownerId: "owner", workspaceId: "workspace", sessionId: "session-a" };
+  const register = async (mountId: string) => {
+    const identity = { pluginId, sessionId: scope.sessionId, generation: 1, mountId };
+    const { viewToken } = await coordinator.handle({ ...identity, operation: "register", kind: "workspace" }, scope);
+    await coordinator.handle({ ...identity, viewToken, operation: "change", dirty: false, busy: false }, scope);
+    return { identity, viewToken };
+  };
+  const polling = await register("live-polling");
+  await register("abandoned-window");
+  const poll = coordinator.handle({ ...polling.identity, viewToken: polling.viewToken, operation: "poll", after: 0 }, scope);
+  const now = Date.now();
+  const fresh = coordinator.pendingViews("owner", now + 20);
+  assert.equal(fresh.find(v => v.mountId === "live-polling")?.stale, false);
+  assert.equal(fresh.find(v => v.mountId === "abandoned-window")?.stale, false);
+  assert.equal(typeof fresh.find(v => v.mountId === "abandoned-window")?.lastSeenAt, "number");
+  const later = coordinator.pendingViews("owner", now + 500);
+  assert.equal(later.find(v => v.mountId === "live-polling")?.stale, false, "a view with an active long poll is not stale");
+  assert.equal(later.find(v => v.mountId === "abandoned-window")?.stale, true, "a view without a waiter past staleMs is stale");
+  await poll;
+});

@@ -10,6 +10,10 @@
 .devProblems code { overflow-wrap: anywhere; font-size: 11px; }
 .devProblems li[data-level='warning'] { color: var(--dsw-alias-label-tertiary); }
 .section .devProblems p { color: var(--dsw-alias-label-tertiary); }
+.devBarrierItem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pendingViews { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: 8px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.pendingViewRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pendingViewRow code { overflow-wrap: anywhere; font-size: 11px; color: var(--dsw-alias-label-primary); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .actions button { max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
 .section > button { align-self: flex-start; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }

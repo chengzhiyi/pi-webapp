@@ -172,7 +172,13 @@ export class HostedPluginIntegration {
         // Existing status/flush capabilities must survive supervisor draining;
         // the coordinator fences CHANGE against its committed generation itself.
         if (input.operation === "register") this.generation(input.pluginId, input.generation);
-        return this.coordinator(input.pluginId).handle(input, this.viewScope(scope));
+        const coordinator = this.coordinator(input.pluginId);
+        const reply = await coordinator.handle(input, this.viewScope(scope));
+        if (["discard", "close", "recover", "cancel-initialization"].includes(input.operation)) {
+          const unblocked = !coordinator.hasActiveViews() && (this.devWatcher?.invalidateIfBlocked(input.pluginId) ?? false);
+          if (unblocked || input.operation === "discard" || input.operation === "recover") this.options.changed?.();
+        }
+        return reply;
       },
       hasActiveViews: () => [...this.views.values()].some(view => view.hasActiveViews()),
       hasActiveJobs: () => this.options.capabilities?.jobs?.hasActiveJobs() ?? false,

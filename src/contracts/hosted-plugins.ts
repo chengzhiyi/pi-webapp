@@ -59,7 +59,7 @@ export interface HostedExecuteApproval { id: string; pluginId: string; sessionId
 export interface HostedDevInfo {
   /** Why a configured source is not usable: bad path, unknown id, invalid manifest, restart needed... */
   notices: Array<{ level: "error" | "warning" | "info"; pluginId?: string; message: string }>;
-  sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; message?: string }>;
+  sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; code?: string; message?: string }>;
 }
 export interface HostedPluginCatalog { plugins: HostedPluginCard[]; offline?: boolean; approvals?: HostedExecuteApproval[]; dev?: HostedDevInfo }
 export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "rollback" | "refresh" | "policy" | "cancel-download" | "register-external" | "remove-external";
@@ -114,7 +114,7 @@ export interface HostedViewRecovery {
   stale?: boolean;
 }
 /** An authoring view the host still holds for this owner; the token is a capability for its own owner only. */
-export interface HostedPendingView extends HostedViewIdentity { viewToken: string; kind: HostedMount["kind"]; dirty: boolean; busy: boolean }
+export interface HostedPendingView extends HostedViewIdentity { viewToken: string; kind: HostedMount["kind"]; dirty: boolean; busy: boolean; stale?: boolean; lastSeenAt?: number }
 export interface HostedViewReply { viewToken: string; commands: HostedViewCommand[]; recovery?: HostedViewRecovery }
 
 export const OFFICIAL_HOSTED_PLUGIN: HostedPluginCard = {
