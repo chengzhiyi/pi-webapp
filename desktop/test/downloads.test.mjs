@@ -24,10 +24,12 @@ test("current trusted local exports including alphanumeric extensions retain nat
     ["pisheet", "application/json"],
     ["pi3d", "application/json"],
     ["pidoc", "application/json;charset=utf-8"],
+    ["canvas", "application/json"],
     ["json", "application/json"],
     ["csv", "text/csv;charset=utf-8"],
     ["txt", "text/plain"],
     ["md", "text/markdown"],
+    ["html", "text/html;charset=utf-8"],
     ["pdf", "application/pdf"],
     ["fig", "application/octet-stream"],
     ["glb", "model/gltf-binary"],
@@ -36,6 +38,12 @@ test("current trusted local exports including alphanumeric extensions retain nat
     ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
     ["wav", "audio/wav"],
     ["mp3", "audio/mpeg"],
+    ["ogg", "audio/ogg"],
+    ["m4a", "audio/mp4"],
+    ["vtt", "text/vtt"],
+    ["srt", "application/x-subrip"],
+    ["ass", "text/x-ssa"],
+    ["zip", "application/zip"],
   ];
   for (const [extension, mime] of cases) {
     const f = fixture({ getFilename: () => `中文.${extension}`, getMimeType: () => mime });
@@ -55,7 +63,7 @@ test("remote, redirected, foreign-document, executable and ambiguous local downl
     { getFilename: () => "../diagram.png" }, { getFilename: () => "..\\diagram.png" },
     { getFilename: () => "bad\u0000.png" }, { getFilename: () => "a.exe" },
     { getFilename: () => "a.png.exe" }, { getMimeType: () => "text/html" },
-    { getFilename: () => "page.html", getMimeType: () => "text/html" },
+    { getFilename: () => "evil.js", getMimeType: () => "text/javascript" },
     { getFilename: () => "video.mp4", getMimeType: () => "text/html" },
     { getURL: () => "blob:null/12345678-1234-1234-1234-123456789abc" },
   ];

@@ -54,6 +54,16 @@ export class HostedViewCoordinator {
     }
     return false;
   }
+  /** True when a switch barrier or freeze is currently active. */
+  get barrierActive(): boolean { return this.switching || this.barrier !== null; }
+  /** True when unconfirmed views from a prior barrier await explicit reconciliation. */
+  hasRetainedViews(ownerId?: string): boolean {
+    if (!ownerId) return this.recoveries.size > 0;
+    for (const view of this.recoveries.values()) if (view.scope.ownerId === ownerId) return true;
+    return false;
+  }
+  /** True when currently registered views would block an immediate switch without explicit reopen consent. */
+  hasBlockingViews(): boolean { return !this.canSwitch(); }
   /** Lets an owner see views that may never acknowledge a barrier, so each can be discarded explicitly. */
   pendingViews(ownerId: string) {
     return this.authoringViews().filter(view => view.scope.ownerId === ownerId)

@@ -107,6 +107,7 @@ function problemText(problem: Problem, installed: boolean, t: (zh: string, en: s
     registry_unreachable: t("暂时无法访问下载服务。请检查网络后重试。", "Cannot reach the download service. Check your network and retry."),
     download_cancelled: t("下载已取消。", "Download cancelled."),
     view_barrier: t("尚未完成所有视图的保存确认，操作已停止。请先处理本页的刷新前视图记录，并检查仍打开的编辑器，然后重试。", "Save confirmation is still pending for some views, so the operation stopped. Review previous-view records on this page and any open editors, then retry."),
+    no_rollback_version: t("没有可回滚的已安装历史版本。", "No earlier installed version is available to roll back to."),
     runtime_owned: t("插件运行时被其他宿主或遗留锁占用，当前无法打开或卸载。请停止所有宿主并校验备份后，按恢复说明处理；重新安装不会清除此锁。", "Another host or a retained ownership lock blocks this runtime, including opening and uninstalling. Stop all hosts, verify a backup and follow recovery instructions; reinstalling does not clear the lock."),
   };
   const text = messages[problem.code ?? ""] ?? t("操作未完成。请查看诊断信息后重试。", "Operation did not finish. Review diagnostics and retry.");
@@ -145,8 +146,9 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   const [notice, setNotice] = useState("");
   const [retryRead, setRetryRead] = useState(0);
   const [externalPkg, setExternalPkg] = useState("");
-  const [confirm, setConfirm] = useState<{ card: HostedPluginCard; operation: ConfirmationOperation; reopen?: boolean } | null>(null);
-  const confirmation = confirm ? managementConfirmation(confirm.operation, locale, confirm.card.name) : null;
+  const [rollbackSelections, setRollbackSelections] = useState<Record<string, string>>({});
+  const [confirm, setConfirm] = useState<{ card: HostedPluginCard; operation: ConfirmationOperation; reopen?: boolean; targetVersion?: string } | null>(null);
+  const confirmation = confirm ? managementConfirmation(confirm.operation, locale, confirm.card.name, confirm.targetVersion) : null;
   const problem = (cause: unknown): Problem => ({ message: cause instanceof Error ? cause.message : String(cause), code: (cause as Problem)?.code });
   useEffect(() => {
     if (locked.current) return;
@@ -160,14 +162,20 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
     }).finally(() => { if (epoch === readEpoch.current) setReading(false); });
     return () => { abort.abort(); };
   }, [generation, reload, retryRead]);
-  const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false) => {
+  const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false, targetVersion?: string) => {
     if (locked.current || disabled || reading) return;
     locked.current = true; ++readEpoch.current; setConfirm(null);
     const downloadId = ["install", "update", "check"].includes(operation) ? crypto.randomUUID() : undefined;
     setDownload(downloadId ? { pluginId: card.pluginId, id: downloadId } : null);
     setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
     try {
-      const next = await hostedApi.manage({ pluginId: card.pluginId, operation, ...(downloadId ? { downloadId } : {}), ...(reopenEditors ? { reopenEditors: true } : {}) });
+      const next = await hostedApi.manage({
+        pluginId: card.pluginId,
+        operation,
+        ...(downloadId ? { downloadId } : {}),
+        ...(reopenEditors ? { reopenEditors: true } : {}),
+        ...(targetVersion ? { targetVersion } : {}),
+      });
       setCatalog(next); setKnown(true); setError(null);
       setNotice(next.plugins.some(p => p.pendingVersion) ? t("更新已准备好，关闭编辑器后生效。", "Update ready. Close editors to apply.") : t("操作完成。", "Done."));
       window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
@@ -236,7 +244,18 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   // A healthy source with no row to carry its tag still gets a plain line.
   const devUnlisted = (catalog.dev?.sources ?? []).filter(source => source.state !== "error" && !cards.some(card => card.pluginId === source.pluginId));
   const failureFor = (card: HostedPluginCard): Problem | null => operationError?.id === card.pluginId ? operationError.problem : card.error ? { code: card.errorCode, message: card.error } : card.updateDiagnostic?.status === "failed" ? card.updateDiagnostic : null;
-  const status = (card: HostedPluginCard) => !known ? t("安装状态未知 · 启用状态未知", "Installation unknown · Enablement unknown") : `${card.installed ? t("已安装", "Installed") : t("未安装", "Not installed")} · ${card.enabled ? t("已启用", "Enabled") : t("未启用", "Disabled")}${card.version ? ` ${card.version}` : ""}${card.enabled && card.phase !== "active" ? t(" · 运行时不可用", " · Runtime unavailable") : ""}`;
+  const sourceKind = (card: HostedPluginCard): "official" | "dev" | "external" => card.source ?? (devSources.has(card.pluginId) ? "dev" : card.external ? "external" : "official");
+  const rollbackTargetsFor = (card: HostedPluginCard): string[] => {
+    const current = card.runningVersion ?? card.version ?? null;
+    return (card.installedVersions ?? []).filter(v => v !== current);
+  };
+  const status = (card: HostedPluginCard) => {
+    if (!known) return t("安装状态未知 · 启用状态未知", "Installation unknown · Enablement unknown");
+    const ver = card.runningVersion
+      ? ` v${card.runningVersion} (${t("运行中", "running")})`
+      : card.version ? ` ${card.version}` : "";
+    return `${card.installed ? t("已安装", "Installed") : t("未安装", "Not installed")} · ${card.enabled ? t("已启用", "Enabled") : t("未启用", "Disabled")}${ver}${card.enabled && card.phase !== "active" ? t(" · 运行时不可用", " · Runtime unavailable") : ""}`;
+  };
   const switchFor = (card: HostedPluginCard) => <button type="button" role="switch" className={rows.switch} aria-label={t(`启用 ${card.name}`, `Enable ${card.name}`)} aria-checked={known && card.enabled} disabled={unavailableControls || !card.installed} title={!known ? t("请先读取插件状态", "Read plugin status first") : !card.installed ? t("请先下载插件", "Download the plugin first") : undefined} onClick={() => request(card, card.enabled ? "disable" : "enable")}><span className={rows.thumb} /></button>;
   const downloadFor = (card: HostedPluginCard) => {
     const failure = failureFor(card);
@@ -271,16 +290,44 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
     {download && <Button variant="outline" onClick={() => {
       void hostedApi.manage({ pluginId: download.pluginId, operation: "cancel-download", downloadId: download.id }).then(() => setNotice(t("已请求取消，已完成的安装不会回滚。", "Cancellation requested; committed installations are not rolled back."))).catch(cause => setOperationError({ id: download.pluginId, problem: problem(cause) }));
     }}>{t("取消下载（不回滚已提交安装）", "Cancel download (no rollback after commit)")}</Button>}
-    {selected ? <div className={rows.detail} data-hosted-detail={selected.pluginId}>
+    {selected ? (() => {
+      const rollbackTargets = rollbackTargetsFor(selected);
+      const selectedSource = sourceKind(selected);
+      const chosenRollback = rollbackTargets.includes(rollbackSelections[selected.pluginId] ?? "") ? rollbackSelections[selected.pluginId]! : rollbackTargets[0];
+      return <div className={rows.detail} data-hosted-detail={selected.pluginId}>
       <div className={rows.detailHead}><span className={rows.artwork} aria-hidden="true"><HostedPluginIcon card={selected} size={30} /></span>{switchFor(selected)}</div>
       <div className={rows.detailMain}>
-        <div className={rows.titleRow}><h1>{selected.name}</h1>{selected.official && <span className={rows.tag} data-tone="info">{t("官方", "Official")}</span>}{selected.external && <span className={rows.tag}>{t("外部插件", "External")}</span>}{selected.frontendMode === "declarative" && <span className={rows.tag}>{t("声明式 UI", "Declarative UI")}</span>}{selected.version && <span className={rows.tag}>v{selected.version}</span>}{devTag(selected)}{failureFor(selected) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}</div>
+        <div className={rows.titleRow}><h1>{selected.name}</h1>
+          {selectedSource === "official" && <span className={rows.tag} data-tone="info">{t("官方", "Official")}</span>}
+          {selectedSource === "dev" && !devSources.has(selected.pluginId) && <span className={rows.tag} data-tone="info">{t("开发目录", "Dev")}</span>}
+          {selectedSource === "external" && <span className={rows.tag}>{t("外部插件", "External")}</span>}
+          {selected.frontendMode === "declarative" && <span className={rows.tag}>{t("声明式 UI", "Declarative UI")}</span>}
+          {selected.runningVersion ? <span className={rows.tag} data-tone="info" data-hosted-running-version={selected.runningVersion}>v{selected.runningVersion} ({t("运行中", "running")})</span> : selected.version && <span className={rows.tag}>v{selected.version}</span>}
+          {selected.pendingVersion && <span className={rows.tag} data-tone="info">{t("待生效", "pending")} v{selected.pendingVersion}</span>}
+          {devTag(selected)}
+          {selected.viewBarrierPending && <span className={rows.tag} data-tone="danger" data-hosted-view-barrier>{t("等待视图保存", "View barrier")}</span>}
+          {failureFor(selected) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}
+        </div>
         <p className={rows.detailDesc}>{description(selected)}</p>
         <p className={rows.detailName}><code>{selected.pluginId}</code></p>
       </div>
       {failureView(selected, true)}
+      {selected.viewBarrierPending && failureFor(selected)?.code !== "view_barrier" && <div className={css.barrierWarning} role="status" data-hosted-barrier-warning>
+        <span>{t("有打开的视图正在等待保存/切换屏障完成。", "Open views are holding a plugin switch barrier.")}</span>
+        {selected.pendingVersion
+          ? <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "update", reopen: true })}>{t("立即更新并重新打开", "Update and reopen now")}</Button>
+          : <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void operate(selected, "refresh", true)}>{t("重新打开并刷新", "Reopen and refresh")}</Button>}
+      </div>}
       <section className={rows.detailSection}><h2>{t("详细信息", "Details")}</h2>
-        <dl><dt>{t("来源", "Source")}</dt><dd>{devSources.has(selected.pluginId) ? <>{t("开发目录", "Dev directory")} · {devState(devSources.get(selected.pluginId)!)}<br /><code>{devSources.get(selected.pluginId)!.root}</code>{devSources.get(selected.pluginId)!.message && <><br />{devSources.get(selected.pluginId)!.message}</>}</> : selected.external ? t("第三方协议插件（npm）", "Third-party protocol plugin (npm)") : t("按需下载的官方插件", "Official on-demand package")}</dd><dt>{t("状态", "Status")}</dt><dd>{status(selected)}</dd>{selected.availableVersion && <><dt>{t("可用版本", "Available release")}</dt><dd>{selected.availableVersion}</dd></>}{selected.pendingVersion && <><dt>{t("待更新版本", "Pending release")}</dt><dd>{selected.pendingVersion}</dd></>}</dl>
+        <dl>
+          <dt>{t("来源", "Source")}</dt>
+          <dd>{devSources.has(selected.pluginId) ? <>{t("开发目录", "Dev directory")} · {devState(devSources.get(selected.pluginId)!)}<br /><code>{devSources.get(selected.pluginId)!.root}</code>{devSources.get(selected.pluginId)!.message && <><br />{devSources.get(selected.pluginId)!.message}</>}</> : selectedSource === "dev" ? t("开发来源", "Dev source") : selectedSource === "external" ? t("第三方协议插件（npm）", "Third-party protocol plugin (npm)") : t("按需下载的官方插件", "Official on-demand package")}</dd>
+          <dt>{t("状态", "Status")}</dt><dd>{status(selected)}</dd>
+          <dt>{t("运行版本", "Running version")}</dt><dd>{selected.runningVersion ? `v${selected.runningVersion}` : t("未运行", "Not running")}</dd>
+          {(selected.installedVersions?.length ?? 0) > 0 && <><dt>{t("已安装版本", "Installed versions")}</dt><dd>{selected.installedVersions!.map(v => `v${v}`).join(", ")}</dd></>}
+          {selected.availableVersion && <><dt>{t("可用版本", "Available release")}</dt><dd>{selected.availableVersion}</dd></>}
+          {selected.pendingVersion && <><dt>{t("待更新版本", "Pending release")}</dt><dd>{selected.pendingVersion}</dd></>}
+        </dl>
       </section>
       <SecretsSection card={selected} t={t} disabled={unavailableControls} onCatalog={next => { setCatalog(next); window.dispatchEvent(new Event("pi:hosted-catalog-changed")); }} />
       <section className={`${css.configuration} ${rows.detailSection}`}><h2>{t("配置与更新", "Configuration & updates")}</h2>
@@ -290,17 +337,28 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
         {selected.pendingVersion && <p className={rows.scope} role="status">{t("关闭编辑器后更新至：", "Close editors to update to: ")}{selected.pendingVersion}</p>}
         {!failureFor(selected) && selected.updateDiagnostic?.status === "up-to-date" && !selected.pendingVersion && <p className={rows.scope}>{t("兼容版本检查已完成。", "Compatible release check complete.")}</p>}
         <div className={css.actions}>{downloadFor(selected)}<Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => request(selected, "check")}>{t("检查更新", "Check updates")}</Button>
+          <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void operate(selected, "refresh")}>{t("刷新", "Refresh")}</Button>
+          {rollbackTargets.length === 1 && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "rollback", targetVersion: rollbackTargets[0] })}>{t(`回滚至 v${rollbackTargets[0]}`, `Rollback to v${rollbackTargets[0]}`)}</Button>}
+          {rollbackTargets.length > 1 && chosenRollback && <span className={css.rollbackGroup}>
+            <select className={css.rollbackSelect} aria-label={t("选择回滚版本", "Select rollback version")} value={chosenRollback} disabled={unavailableControls} onChange={event => setRollbackSelections(previous => ({ ...previous, [selected.pluginId]: event.target.value }))}>
+              {rollbackTargets.map(ver => <option key={ver} value={ver}>v{ver}</option>)}
+            </select>
+            <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "rollback", targetVersion: chosenRollback })}>{t("回滚", "Rollback")}</Button>
+          </span>}
           {selected.installed && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => request(selected, "uninstall")}>{t("卸载", "Uninstall")}</Button>}
           {selected.external && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void removeExternal(selected)}>{t("移除外部插件", "Remove external plugin")}</Button>}
           {selected.pendingVersion && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "update", reopen: true })}>{t("立即更新并重新打开", "Update and reopen now")}</Button>}
         </div>
       </section>
-    </div> : <><ul className={rows.cards}>{shown.map(card => <li className={rows.card} key={card.pluginId} data-hosted-card={card.pluginId}>
+    </div>;
+    })() : <><ul className={rows.cards}>{shown.map(card => <li className={rows.card} key={card.pluginId} data-hosted-card={card.pluginId}>
       <span className={rows.artwork} aria-hidden="true"><HostedPluginIcon card={card} size={30} /></span>
       <div className={rows.cardMain}><div className={rows.titleRow}><button className={rows.cardOpen} type="button" onClick={() => onSelect({ id: card.pluginId, name: card.name })}>{name(card)}</button>
           <span className={rows.tag} data-tone={busy ? "info" : undefined}>{busy ? t("正在应用…", "Applying…") : status(card)}</span>
-          {card.external && <span className={rows.tag}>{t("外部", "External")}</span>}
+          {sourceKind(card) === "external" && <span className={rows.tag}>{t("外部", "External")}</span>}
+          {sourceKind(card) === "dev" && !devSources.has(card.pluginId) && <span className={rows.tag} data-tone="info">{t("开发", "Dev")}</span>}
           {devTag(card)}
+          {!busy && card.viewBarrierPending && <span className={rows.tag} data-tone="danger">{t("等待视图保存", "View barrier")}</span>}
           {!busy && failureFor(card) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}
           {card.pendingVersion ? <span className={rows.tag} data-tone="info">{t("关闭编辑器后更新至：", "Close editors to update to: ")}{card.pendingVersion}</span> : card.availableVersion && card.availableVersion !== card.version && <span className={rows.tag} data-tone="info">{t("可用版本：", "Available release: ")}{card.availableVersion}</span>}
         </div><p>{description(card)}</p>
@@ -319,6 +377,6 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
       />
       <Button type="submit" variant="outline" size="sm" disabled={unavailableControls || !externalPkg.trim()}>{t("安装外部插件", "Install external")}</Button>
     </form></>}
-    <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={confirmation?.title ?? ""} closeLabel={t("关闭", "Close")} description={confirmation?.description} footer={<><Button variant="outline" onClick={() => setConfirm(null)}>{t("取消", "Cancel")}</Button><Button variant="primary" disabled={unavailableControls} onClick={() => { if (confirm) void operate(confirm.card, confirm.operation, confirm.reopen); }}>{confirmation?.confirm}</Button></>} />
+    <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={confirmation?.title ?? ""} closeLabel={t("关闭", "Close")} description={confirmation?.description} footer={<><Button variant="outline" onClick={() => setConfirm(null)}>{t("取消", "Cancel")}</Button><Button variant="primary" disabled={unavailableControls} onClick={() => { if (confirm) void operate(confirm.card, confirm.operation, confirm.reopen, confirm.targetVersion); }}>{confirmation?.confirm}</Button></>} />
   </section>;
 }

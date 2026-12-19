@@ -12,9 +12,11 @@ import expandCss from "#ui/shared/sidebar/ExpandButton.module.css";
 import { PluginBoundary, PluginSlot, type LoadedPlugin, type PluginHostProps } from "./plugin-runtime.tsx";
 import { randomUUID } from "../bridge/random-uuid.ts";
 import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchPanelProps } from "../../contracts/workbench.ts";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import { hostedFrames } from "./hosted/runtime/frame-adapter.ts";
 import { desktopWebPreview, loadDesktopWorkbenchPlugin } from "../../plugins/builtin/client.ts";
+import { hostedPluginIdFromKind, loadPanelLayout, restorePanelLayout, savePanelLayout } from "./panel-persistence.ts";
 
 interface SessionDock {
   controller: DockController; resources: Map<string, TabResource>; owners: Map<string, string>;
@@ -31,11 +33,17 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
       const guide = (id: TabId) => ({ id, kind: "guide", contentId: "guide", title: "开始" });
       value = { controller: new DockController({ makeInitialTab: guide, makePaneTab: guide }), resources: new Map(), owners: new Map(), contexts: new Map(), reporters: new Map() };
       const scope = value;
+      if (key) {
+        const persisted = loadPanelLayout(key);
+        if (persisted) restorePanelLayout(scope.controller, scope.owners, persisted, disabledPlugins);
+      }
       scope.controller.subscribe(() => {
-        const tabs = scope.controller.getSnapshot().state.tabs;
+        const currentState = scope.controller.getSnapshot().state;
+        const tabs = currentState.tabs;
         for (const [id, resource] of scope.resources) if (!tabs[id as TabId]) { resource.dispose?.(); scope.resources.delete(id); }
         for (const id of scope.owners.keys()) if (!tabs[id as TabId]) scope.owners.delete(id);
         for (const id of scope.reporters.keys()) if (!tabs[id as TabId]) { scope.reporters.delete(id); scope.contexts.delete(id); }
+        if (key) savePanelLayout(key, currentState, scope.owners);
       });
       controllers.current.set(key, value);
     }
@@ -97,8 +105,9 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
   return { controller, snapshot, panelId, owners, contexts, contextVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
-export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer }: {
+export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, hostedCards }: {
   fillComposer?: WorkbenchPanelProps["fillComposer"];
+  hostedCards?: ReadonlyMap<string, HostedPluginCard>;
   panel: ReturnType<typeof usePluginPanel>; width: number; narrow: boolean; focus: boolean; onExitFocus: () => void;
   plugins: readonly LoadedPlugin[]; props: PluginHostProps; cwd?: string;
 }) {
@@ -193,9 +202,30 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
         if (tab.kind === "guide") return t("tab.guide.title");
         const registered = panels.find(item => item.contribution.kind === tab.kind);
         if (registered) return <span className={filesCss.title}>{registered.contribution.title?.(tab.contentId, tab.title, panel.resourceFor(tab.id)) ?? tab.title}</span>;
+        if (tab.kind.startsWith("hosted:")) return <span className={filesCss.title}>{tab.title}</span>;
         return <PluginSlot plugins={plugins} slot="rightbar.title" props={{ ...props, panelId: tab.contentId }} />;
       }}
-      chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} />} />
+      chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} badge={(() => {
+        const activeTabId = getPane(state, state.activePaneId).activeTabId;
+        const activeTab = activeTabId ? getTab(state, activeTabId) : undefined;
+        if (!activeTab) return undefined;
+        const ownerId = panel.owners.get(activeTab.id) ?? hostedPluginIdFromKind(activeTab.kind);
+        const card = ownerId ? hostedCards?.get(ownerId) : undefined;
+        const running = card?.runningVersion ?? card?.version;
+        if (!card || !running) return undefined;
+        const zh = props.locale === "zh";
+        const sourceTag = card.source === "dev" ? (zh ? "开发" : "Dev") : card.source === "external" ? (zh ? "外部" : "Ext") : "";
+        const pendingSuffix = card.pendingVersion ? ` → v${card.pendingVersion}` : "";
+        const label = `v${running}${sourceTag ? ` · ${sourceTag}` : ""}${pendingSuffix}`;
+        const tooltip = [
+          `${card.name} v${running}${card.runningVersion ? (zh ? "（运行中）" : " (running)") : ""}`,
+          card.source === "dev" ? (zh ? "来源：开发目录" : "Source: Dev") : card.source === "external" ? (zh ? "来源：外部插件" : "Source: External") : (zh ? "来源：官方" : "Source: Official"),
+          card.pendingVersion ? (zh ? `待生效：v${card.pendingVersion}` : `Pending: v${card.pendingVersion}`) : "",
+          card.viewBarrierPending ? (zh ? "等待视图保存确认" : "View barrier pending") : "",
+        ].filter(Boolean).join(" · ");
+        const tone = card.viewBarrierPending ? "danger" : card.pendingVersion || card.source === "dev" ? "info" : undefined;
+        return <span className={css.versionBadge} data-tone={tone} data-hosted-panel-version={running} title={tooltip}>{label}</span>;
+      })()} />} />
     </div>
   </div>;
 }

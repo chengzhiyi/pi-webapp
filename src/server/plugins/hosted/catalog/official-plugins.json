@@ -78,11 +78,25 @@
         "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["panels", "jobs", "browser.frames", "tool.images"],
+      "recommendedVersion": "0.1.2",
+      "requiredCapabilities": ["panels", "jobs", "browser.frames", "browser.media", "tool.images"],
       "policy": {
-        "tools": { "video_open": "open", "video_look": "look", "video_render": "render", "video_job": "job", "video_manual": "manual" },
-        "readonlyActions": ["look", "job", "manual"],
+        "tools": {
+          "video_open": "open",
+          "video_look": "look",
+          "video_render": "render",
+          "video_job": "job",
+          "video_manual": "manual",
+          "video_qa": "qa",
+          "video_tts_sync": "tts_sync",
+          "video_audio_mix": "audio_mix",
+          "video_captions_patch": "captions_patch",
+          "video_dual_aspect": "dual_aspect",
+          "video_render_scene3d": "render_scene3d",
+          "video_voice_direct": "voice_direct",
+          "video_cancel": "cancel_job"
+        },
+        "readonlyActions": ["look", "job", "manual", "qa"],
         "actions": ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
         "checkpointActions": [],
         "contribution": {
@@ -92,9 +106,10 @@
           "toolViews": [],
           "panelAlias": { "prefix": "video:", "kind": "workspace", "title": "Video" }
         },
-        "browser": { "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
+        "browser": { "media": true, "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
         "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
-        "runtime": { "invokeTimeoutMs": 60000 }
+        "runtime": { "invokeTimeoutMs": 180000 },
+        "downloads": { "extensions": ["mp4", "webm", "wav", "mp3", "vtt", "srt", "ass", "png", "json"], "maxBytes": 67108864 }
       }
     },
     {
@@ -149,7 +164,7 @@
       },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.3",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images"],
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"],
       "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {
         "tools": {
@@ -192,9 +207,107 @@
             { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" }
           ]
         },
-        "runtime": { "invokeTimeoutMs": 60000 },
+        "runtime": { "invokeTimeoutMs": 120000 },
         "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
         "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-docs",
+      "name": "Docs",
+      "description": {
+        "zh": "类飞书协作文档工作台：块级 Markdown 编辑、大纲目录、划词批注一键召唤 AI，AI 局部修改以红绿修订呈现并支持逐条采纳，绝不静默覆盖你的手改，原生同步工作区 .md 文件。按需安装。",
+        "en": "Feishu-style collaborative docs workbench: block Markdown editing, outline TOC, inline comments that dispatch directly to the agent, red/green AI suggestions with accept/reject that never silently overwrite hand edits, and native workspace .md sync. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 collaborative Markdown docs plugin built on BlockNote/Tiptap (bundled offline, zero external network requests). Six agent tools (doc_guide, doc_read readonly; doc_create, doc_patch, doc_comment_reply, doc_save write) queue red/green suggestions instead of silently overwriting human edits; suggestion resolution, comments, undo (revert), workspace browsing, saving, and chunked upload stay human-only actions. Checkpoint barriers flush pending document edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "doc_guide": "guide",
+          "doc_read": "read",
+          "doc_create": "create_tool",
+          "doc_patch": "patch",
+          "doc_comment_reply": "comment_reply",
+          "doc_save": "save_tool"
+        },
+        "readonlyActions": ["guide", "read"],
+        "actions": ["list", "list_workspace_files", "get", "create", "open", "sync", "rename", "save", "add_comment", "reply_comment", "resolve_comment", "delete_comment", "resolve_suggestion", "revert", "upload", "production_links"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Docs", "description": { "zh": "类飞书协作文档、划词批注与 AI 红绿修订", "en": "Feishu-style collaborative docs, inline comments & AI suggestions" }, "kind": "workspace", "category": "workspace" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["doc_create", "doc_patch", "doc_save"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "doc:", "kind": "editor", "title": "Docs" }
+        },
+        "browser": { "allow": ["clipboard-read", "clipboard-write"] },
+        "workspace": {
+          "files": [
+            { "extension": ".md", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".markdown", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".pidoc", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".json", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
+        "downloads": { "extensions": ["md", "html", "pidoc", "json"] },
+        "recovery": { "draftPrefix": "pi-doc:", "draftExtension": ".pidoc" }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-canvas",
+      "name": "Canvas",
+      "icon": "design",
+      "description": {
+        "zh": "本地无限画布与四闸门故事板审片台：兼容 Obsidian .canvas，支持 Markdown、文件、图片、视频与音频卡片，9:16 安全区检查、零渲染 Animatic 预演、上游连线驱动 Agent 重跑与人类锁定防覆盖。按需安装。",
+        "en": "Local infinite canvas & Four-Gate storyboard review studio: Obsidian .canvas compatible with Markdown, file, image, video and audio cards, 9:16 safe-zone overlays, offline Animatic preview, upstream-driven Agent reruns, and human-priority locks. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "browser.media"],
+      "reviewed": "Reviewed hosted v2 infinite canvas & Four-Gate storyboard plugin compatible with JSON Canvas (.canvas, built on React Flow, bundled offline). Six agent tools (canvas_guide, canvas_read readonly; canvas_create, canvas_patch, canvas_layout, canvas_save write) respect human-locked nodes and convert conflicts into reviewable proposals; locking, proposal resolution, undo (revert), asset import/reading, file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "canvas_guide": "guide",
+          "canvas_read": "read",
+          "canvas_create": "create",
+          "canvas_patch": "patch",
+          "canvas_layout": "layout",
+          "canvas_save": "save"
+        },
+        "readonlyActions": ["guide", "read"],
+        "actions": ["list", "list_workspace_files", "get", "new", "rename", "sync", "selection", "lock_nodes", "resolve_proposal", "revert", "layout", "open_file", "save_file", "read_asset", "import_asset", "upload", "production_impact"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Canvas", "description": { "zh": "无限画布、知识整理与四闸门故事板审片", "en": "Infinite canvas for spatial thinking and Four-Gate storyboards" }, "kind": "workspace", "category": "design" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["canvas_create", "canvas_patch", "canvas_layout"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "canvas:", "kind": "editor", "title": "Canvas" }
+        },
+        "browser": { "media": true, "allow": ["clipboard-read", "clipboard-write", "fullscreen"] },
+        "workspace": {
+          "files": [
+            { "extension": ".canvas", "binary": false, "maxBytes": 8388608, "createDirectory": "canvases" },
+            { "extension": ".md", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
+            { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
+            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
+            { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
+            { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
+            { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
+            { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
+            { "extension": ".svg", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
+            { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
+            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
+            { "extension": ".mp3", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
+            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
+        "downloads": { "extensions": ["canvas", "json", "svg", "png", "md"] },
+        "recovery": { "draftPrefix": "pi-canvas:", "draftExtension": ".canvas" }
       }
     }
   ]

@@ -212,6 +212,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
 /** The v1 runtime is untouched. Hosted frames and declarative views are adapted into existing workbench rendering slots. */
 export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en") {
   const [cards, setCards] = useState<HostedPluginCard[]>([]);
+  const [cardsById, setCardsById] = useState<ReadonlyMap<string, HostedPluginCard>>(() => new Map());
   const cardsRef = useRef<HostedPluginCard[]>(cards); cardsRef.current = cards;
   const recovery = useHostedReconciliation({ sessionId, locale, openRecovered: (pluginId, contentId) => {
     const prefix = cardsRef.current.find(card => card.pluginId === pluginId)?.contribution?.panelAlias.prefix;
@@ -224,11 +225,12 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
   const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !hasSession) { setCards([]); return; }
+    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
       setCards(previous => retainHostedCards(catalog.plugins, previous));
+      setCardsById(new Map(catalog.plugins.map(card => [card.pluginId, card])));
       setApprovals(catalog.approvals ?? []);
       // Only authoritative disabled/uninstalled state retires owned tabs. Pending
       // updates and failed reads must leave the mounted editor and undo intact.
@@ -248,5 +250,5 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));
   }, []);
-  return { plugins: connected ? plugins : [], inactivePlugins, recovery, controllers, error, approvals, decide };
+  return { plugins: connected ? plugins : [], cardsById, inactivePlugins, recovery, controllers, error, approvals, decide };
 }
