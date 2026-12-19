@@ -126,9 +126,13 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
   r.subset(contributes.toolViews, toolNames, `${path}.contribution.toolViews`, "tools");
   const policy: HostedPluginPolicy = { tools: tools as Record<string, string>, readonlyActions, actions, checkpointActions, contribution: contributes };
   if (p.browser !== undefined) {
-    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "frames", "allow"] : ["wasm"], []);
+    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "media", "frames", "allow"] : ["wasm", "media"], []);
     if (browser.wasm !== undefined && typeof browser.wasm !== "boolean") r.fail(`${path}.browser.wasm`, "must be a boolean");
-    policy.browser = browser.wasm === undefined ? {} : { wasm: browser.wasm as boolean };
+    if (browser.media !== undefined && typeof browser.media !== "boolean") r.fail(`${path}.browser.media`, "must be a boolean");
+    policy.browser = {
+      ...(browser.wasm !== undefined ? { wasm: browser.wasm as boolean } : {}),
+      ...(browser.media !== undefined ? { media: browser.media as boolean } : {}),
+    };
     if (browser.frames !== undefined) policy.browser.frames = r.strings(browser.frames, `${path}.browser.frames`, ACTION, 16);
     if (browser.allow !== undefined) {
       const allow = r.strings(browser.allow, `${path}.browser.allow`, ACTION, FRAME_FEATURES.length);

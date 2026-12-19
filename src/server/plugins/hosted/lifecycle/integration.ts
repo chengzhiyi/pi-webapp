@@ -10,6 +10,7 @@ import type { HostedBridgeHandlers } from "../views/routes.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
 import { frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "../catalog/plugin-policies.ts";
 import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "../views/frame-csp.ts";
+import { decodeWorkspaceAssetSegments, parseWorkspaceAssetRoute } from "../views/workspace-asset.ts";
 import { toToolResult } from "../runtime/tool-result.ts";
 import type { ExecuteApprovals } from "../capabilities/execute-approvals.ts";
 import { parseDeclarations } from "../capabilities/declarations.ts";
@@ -179,12 +180,27 @@ export class HostedPluginIntegration {
         const asset = await this.manager.assetRequest(path);
         if (!asset) return null;
         if (asset.mime === "image/svg+xml") return { bytes: asset.bytes, mime: asset.mime, csp: HOSTED_SVG_ASSET_CSP };
+        const policy = this.trusted.get(asset.pluginId);
         // Both the reviewed host policy and the served package must ask for WebAssembly.
-        const wasm = this.trusted.get(asset.pluginId)?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const media = Boolean(policy?.browser?.media);
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
-        const services = (this.trusted.get(asset.pluginId)?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
+        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
         const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
-        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, frames }) };
+        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, media, frames }) };
+      },
+      workspaceAsset: async rawPath => {
+        const parsed = parseWorkspaceAssetRoute(rawPath);
+        if (!parsed) return null;
+        const broker = this.manager.verifyAssetToken(parsed.pluginId, parsed.assetToken);
+        if (!broker) return null;
+        const policy = this.trusted.get(parsed.pluginId);
+        if (!policy?.workspace?.files?.length || this.recovery.has(parsed.pluginId)) return null;
+        let scope: HostedScope;
+        try { scope = this.scope(parsed.sessionId); }
+        catch { return null; }
+        const relativePath = decodeWorkspaceAssetSegments(parsed.rawRelativeSegments);
+        return broker.openWorkspaceStream(scope.cwd, relativePath);
       },
     };
   }
@@ -339,6 +355,7 @@ export class HostedPluginIntegration {
       const doc = this.documents.get(p.id);
       const policy = this.trusted.get(p.id);
       const activeReady = !!(p.enabled && p.assetBase && doc && policy);
+      const hasWorkspaceFiles = Boolean(policy?.workspace?.files?.length);
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
       return {
@@ -362,6 +379,7 @@ export class HostedPluginIntegration {
         ...(activeReady ? {
           ...(doc.document ? { documentUrl: p.assetBase + doc.document } : {}),
           ...(doc.controller ? { controllerUrl: p.assetBase + doc.controller } : {}),
+          ...(!this.recovery.has(p.id) && hasWorkspaceFiles && p.workspaceAssetPrefix ? { workspaceAssetPrefix: p.workspaceAssetPrefix } : {}),
           contribution: structuredClone(policy.contribution),
           ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
         } : {}),

@@ -54,7 +54,7 @@ export interface ManagedHostedPlugin {
   installed: boolean; installedVersions: string[]; version: string | null; activeVersion: string | null;
   enabled: boolean; phase: string; generation: number | null; pendingVersion: string | null;
   updatePolicy: UpdatePolicy; pinnedVersion?: string; updateDiagnostic?: UpdateDiagnostic; availableVersion: string | null; error?: ReturnType<typeof failure>;
-  digest?: string; frontendMode?: "iframe" | "declarative"; document?: string; controller?: string; assetBase?: string;
+  digest?: string; frontendMode?: "iframe" | "declarative"; document?: string; controller?: string; assetBase?: string; workspaceAssetPrefix?: string;
   iconPath?: string; iconMode?: "image" | "mask"; artworkPath?: string;
   downloads?: { extensions: readonly string[]; maxBytes?: number };
   recovery?: { draftPrefix?: string; draftExtension?: string };
@@ -283,7 +283,9 @@ export class HostedPluginManager {
       const s = this.supervisor(plugin.id), active = await s.broker.active(), pkg = this.packages.get(plugin.id);
       const versions = (installed.versions[plugin.id] ?? []).map(v => v.version).sort((a, b) => compareVersions(b, a));
       const declarative = pkg ? isDeclarativeFrontend(pkg.manifest.frontend) : false;
-      const assetBase = pkg && s.phase === "active" ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${this.assetTokens.get(plugin.id)}/${pkg.digest}/` : undefined;
+      const token = this.assetTokens.get(plugin.id);
+      const assetBase = pkg && s.phase === "active" && token ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${token}/${pkg.digest}/` : undefined;
+      const workspaceAssetPrefix = pkg && s.phase === "active" && token ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${token}/workspace` : undefined;
       return {
         id: plugin.id, name: plugin.name, description: plugin.description, official: plugin.official !== false,
         ...(plugin.external ? { external: true } : {}),
@@ -298,6 +300,7 @@ export class HostedPluginManager {
           frontendMode: declarative ? "declarative" as const : "iframe" as const,
           ...(!declarative && "document" in pkg.manifest.frontend ? { document: pkg.manifest.frontend.document.slice(2), controller: pkg.manifest.frontend.controller.slice(2) } : {}),
           assetBase,
+          ...(workspaceAssetPrefix ? { workspaceAssetPrefix } : {}),
           ...(pkg.manifest.display?.icon ? { iconPath: pkg.manifest.display.icon.slice(2), ...(pkg.manifest.display.iconMode ? { iconMode: pkg.manifest.display.iconMode } : {}) } : {}),
           ...(pkg.manifest.display?.artwork ? { artworkPath: pkg.manifest.display.artwork.slice(2) } : {}),
           ...(pkg.manifest.downloads ? { downloads: pkg.manifest.downloads } : {}),
@@ -426,6 +429,15 @@ export class HostedPluginManager {
     if (!token || candidate.length !== Buffer.byteLength(token) || !timingSafeEqual(candidate, Buffer.from(token))) return null;
     const asset = await this.asset(id, match[3]!, match[4]!);
     return asset ? { ...asset, pluginId: id } : null;
+  }
+  /** Verifies that `pluginId` is currently active and `candidateToken` matches its active generation capability token. */
+  verifyAssetToken(pluginId: string, candidateToken: string): HostedStateBroker | null {
+    const token = this.assetTokens.get(pluginId);
+    const supervisor = this.supervisors.get(pluginId);
+    if (!token || !supervisor || supervisor.phase !== "active" || !this.packages.has(pluginId)) return null;
+    const candidate = Buffer.from(candidateToken);
+    if (candidate.length !== Buffer.byteLength(token) || !timingSafeEqual(candidate, Buffer.from(token))) return null;
+    return supervisor.broker;
   }
   /** Manifest of the package whose assets are currently served (for reviewed browser permissions). */
   servedManifest(id: string): unknown { return this.packages.get(id)?.manifest ?? null; }

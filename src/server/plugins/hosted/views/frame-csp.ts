@@ -4,12 +4,16 @@ export const HOSTED_FRAME_CSP = "default-src 'none'; script-src 'self'; style-sr
 export const HOSTED_SVG_ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 /** Capability string a package must declare (with manifest `browser.wasm: true`) to ask for WebAssembly compilation. */
 export const BROWSER_WASM_CAPABILITY = "browser.wasm";
+/** Optional capability string for same-origin/blob/data audio & video playback (`media-src 'self' data: blob:`). */
+export const BROWSER_MEDIA_CAPABILITY = "browser.media";
 /**
  * Adds only `'wasm-unsafe-eval'` (never `'unsafe-eval'`): WebAssembly compilation, not JS eval.
  * Granted when the reviewed host policy AND the package manifest both ask for it.
+ * Optional `media: true` adds `media-src 'self' data: blob:` for same-origin/blob/data audio & video playback.
  */
-export function hostedFrameCsp(options: { wasm?: boolean; frames?: readonly string[] } = {}): string {
+export function hostedFrameCsp(options: { wasm?: boolean; media?: boolean; frames?: readonly string[] } = {}): string {
   let csp = options.wasm ? HOSTED_FRAME_CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : HOSTED_FRAME_CSP;
+  if (options.media) csp = csp.replace("img-src 'self' data: blob:", "img-src 'self' data: blob:; media-src 'self' data: blob:");
   // Exact loopback origins of services the host itself runs for this plugin (never a wildcard, never a remote host).
   const frames = (options.frames ?? []).filter(origin => /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin));
   if (frames.length) csp = csp.replace("object-src 'none'", `frame-src ${frames.join(" ")}; object-src 'none'`);
