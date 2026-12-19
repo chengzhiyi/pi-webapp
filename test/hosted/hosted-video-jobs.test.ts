@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostedJobRunner, integrityMatches, redact, type JobView, type ToolchainStatus } from "../../src/server/plugins/hosted/capabilities/jobs.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
 import { OPENFILM, type ToolchainDefinition } from "../../src/server/plugins/hosted/capabilities/toolchains.ts";
 import { hostedFrameCsp, HOSTED_FRAME_CSP } from "../../src/server/plugins/hosted/views/frame-csp.ts";
 
@@ -111,8 +112,10 @@ test("job runner: install states, reviewed commands only, workspace-bound folder
   assert.equal(redact("?key=deadbeefdeadbeef&x"), "?key=[redacted]&x");
 
   // Background job: returns at once, can be cancelled; another workspace or plugin cannot see it.
+  assert.equal(runner.hasActiveJobs(), false);
   const sleeping = await call("jobs.start", { command: "sleep" });
   assert.equal(sleeping.state, "running");
+  assert.equal(runner.hasActiveJobs(), true);
   await assert.rejects(call("jobs.start", { command: "sleep" }), /already running/);
   await assert.rejects(call("jobs.status", { jobId: sleeping.jobId }, PLUGIN, join(workspace, "film")), /No such job/);
   const listed = await runner.call(PLUGIN, scopeOf(workspace), "jobs.list", {}) as { jobs: JobView[] };
@@ -120,6 +123,7 @@ test("job runner: install states, reviewed commands only, workspace-bound folder
   assert.equal(((await runner.call(PLUGIN, scopeOf(join(workspace, "film")), "jobs.list", {})) as { jobs: JobView[] }).jobs.length, 0);
   const cancelled = await call("jobs.cancel", { jobId: sleeping.jobId });
   assert.equal(cancelled.state, "cancelled");
+  assert.equal(runner.hasActiveJobs(), false);
   const slow = await call("jobs.start", { command: "slow", waitMs: 10_000 });
   assert.equal(slow.state, "timed_out");
 
@@ -270,4 +274,23 @@ test("projects.list: the toolchain's projects in the workspace, newest first, bo
   assert.equal(launch.poster, `data:image/jpeg;base64,${JPEG.toString("base64")}`);
   assert.deepEqual([empty.clips, empty.poster, empty.width], [0, undefined, 1920]);
   assert.equal(((await runner.call(PLUGIN, scopeOf(join(ws, "videos")), "projects.list", {})) as { projects: unknown[] }).projects.length, 2, "scoped to the invocation's workspace");
+});
+
+test("HostedPluginIntegration exposes capabilities.jobs.hasActiveJobs on its bridge handlers", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "hosted-jobs-handler-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let active = false;
+  const integration = new HostedPluginIntegration({
+    root: join(root, "hosted"),
+    hostVersion: "0.1.68",
+    workerEntry: join(root, "unused-worker.mjs"),
+    ownerId: "owner",
+    catalog: [],
+    policies: new Map(),
+    capabilities: { secrets: { get: async () => null } as never, jobs: { hasActiveJobs: () => active, dispose: async () => {} } as unknown as HostedJobRunner },
+    resolveSession: () => null,
+  });
+  assert.equal(integration.handlers.hasActiveJobs?.(), false);
+  active = true;
+  assert.equal(integration.handlers.hasActiveJobs?.(), true);
 });

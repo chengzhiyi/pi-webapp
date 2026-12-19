@@ -8,22 +8,29 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { HostedSafeAreaInsets } from "#contracts/hosted-plugins.ts";
 import { PiLogo } from "#ui/primitives/index.ts";
 import {
-  DEFAULT_PLACEMENT, FLOATING_BOTTOM, FLOATING_NARROW, anchorPoint, clampPoint, floatingWidth, isTopAnchor,
+  DEFAULT_PLACEMENT, FLOATING_BOTTOM, FLOATING_INSET_REACH, FLOATING_NARROW,
+  HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
+  anchorPoint, clampPoint, computeSafeAreaInsets, effectivePlacement, floatingWidth, isTopAnchor,
   nudgePlacement, parseFloatingPreference, resolvePlacement, serializeFloatingPreference, settlePlacement,
   type FloatingPlacement, type FloatingPreference, type Point, type Size,
 } from "./floating-placement.ts";
 import css from "./FloatingComposer.module.css";
 
 export type FloatingIconState = "idle" | "running" | "unread" | "input" | "error" | "offline";
-export interface FloatingComposerApi { collapse(): void; releaseFocus(): void }
+export interface FloatingComposerApi {
+  collapse(): void;
+  releaseFocus(): void;
+  docked: boolean;
+  canToggleDock: boolean;
+  toggleDock(): void;
+}
 
 const STORAGE_KEY = "pi.floatingComposer.v1";
 const ICON = 40;
 const BAR = 44;
-/** Bottom docking distance that reserves room in the panel content. */
-const INSET_REACH = 120;
 /** Panel bodies shorter than this start with the icon and never give up content height. */
 const SHORT_BODY = 400;
 
@@ -125,15 +132,14 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
   }, [collapsed, hasBounds]);
 
   const narrow = (bounds?.width ?? 0) < FLOATING_NARROW;
+  const userDocked = !docked && !narrow && !short && preference.docked === true;
+  const effectiveDocked = docked || userDocked;
+  const canToggleDock = !docked && !narrow && !short;
   const width = collapsed ? ICON : floatingWidth(bounds?.width ?? 0);
   const size: Size = { width, height: collapsed ? ICON : Math.max(height, BAR) };
-  const placement: FloatingPlacement = docked
-    ? collapsed ? { anchor: "br", dx: 0, dy: 0 } : DEFAULT_PLACEMENT
-    : narrow
-      ? collapsed ? { anchor: "br", dx: 0, dy: 0 } : { anchor: isTopAnchor(preference.placement.anchor) ? "tc" : "bc", dx: 0, dy: 0 }
-      : preference.placement;
+  const placement: FloatingPlacement = effectivePlacement(preference, { docked: effectiveDocked, narrow, collapsed });
   const top = isTopAnchor(placement.anchor);
-  const point = bounds ? (docked ? null : drag) ?? resolvePlacement(placement, bounds, size) : null;
+  const point = bounds ? (effectiveDocked ? null : drag) ?? resolvePlacement(placement, bounds, size) : null;
   const sizeRef = useRef(size);
   sizeRef.current = size;
   const boundsRef = useRef(bounds);
@@ -142,6 +148,9 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
   const setCollapsed = useCallback((value: boolean) => {
     if (shortRef.current) setShortOpen(!value);
     else setPreference(current => current.collapsed === value ? current : { ...current, collapsed: value });
+  }, []);
+  const toggleDock = useCallback(() => {
+    setPreference(current => current.docked ? { placement: current.placement, collapsed: current.collapsed } : { ...current, docked: true });
   }, []);
   const releaseFocus = useCallback(() => {
     const target = returnFocus.current;
@@ -178,18 +187,45 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
     else focusInput();
   }, [collapsed, expand, focusInput, revealSignal]);
 
+  const toggleComposer = useCallback(() => {
+    if (collapsed) { expand(true); return; }
+    if (root.current?.contains(document.activeElement)) { pendingFocus.current = "return"; setCollapsed(true); return; }
+    focusInput();
+  }, [collapsed, expand, focusInput, setCollapsed]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!isToggleChord(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (collapsed) { expand(true); return; }
-      if (root.current?.contains(document.activeElement)) { pendingFocus.current = "return"; setCollapsed(true); return; }
-      focusInput();
+      toggleComposer();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [collapsed, expand, focusInput, setCollapsed]);
+  }, [toggleComposer]);
+
+  useEffect(() => {
+    const onToggle = () => toggleComposer();
+    const onPointer = () => contentDown.current?.();
+    const onWindowToggle = (event: Event) => {
+      if (panel && event.target instanceof Node && panel.contains(event.target)) return;
+      onToggle();
+    };
+    const onWindowPointer = (event: Event) => {
+      if (panel && event.target instanceof Node && panel.contains(event.target)) return;
+      onPointer();
+    };
+    panel?.addEventListener(HOSTED_TOGGLE_COMPOSER_EVENT, onToggle);
+    panel?.addEventListener(HOSTED_POINTER_ACTIVITY_EVENT, onPointer);
+    window.addEventListener(HOSTED_TOGGLE_COMPOSER_EVENT, onWindowToggle);
+    window.addEventListener(HOSTED_POINTER_ACTIVITY_EVENT, onWindowPointer);
+    return () => {
+      panel?.removeEventListener(HOSTED_TOGGLE_COMPOSER_EVENT, onToggle);
+      panel?.removeEventListener(HOSTED_POINTER_ACTIVITY_EVENT, onPointer);
+      window.removeEventListener(HOSTED_TOGGLE_COMPOSER_EVENT, onWindowToggle);
+      window.removeEventListener(HOSTED_POINTER_ACTIVITY_EVENT, onWindowPointer);
+    };
+  }, [panel, toggleComposer]);
 
   // A gesture that starts in the panel passes under the composer untouched.
   useEffect(() => {
@@ -220,10 +256,11 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
 
   // Docked at the bottom: a narrow, full-width composer is a footer, so tab content ends above it
   // (`inset`). A floating bar on a wide panel takes no height; scrollable panels (the editor) only
-  // add room to scroll their end clear of it (`overlap`).
-  const bottomSpace = !top && !short && bounds && point && bounds.height - (point.y + size.height) <= INSET_REACH ? size.height + FLOATING_BOTTOM : 0;
-  const inset = docked && bounds && point ? Math.max(0, bounds.height - point.y) : narrow ? bottomSpace : 0;
-  const overlap = docked || narrow ? 0 : bottomSpace;
+  // add room to scroll their end clear of it (`overlap`), and hosted frames observe `safeAreaInsets`.
+  const bottomSpace = !top && !short && bounds && point && bounds.height - (point.y + size.height) <= FLOATING_INSET_REACH ? size.height + FLOATING_BOTTOM : 0;
+  const inset = effectiveDocked && bounds && point ? Math.max(0, bounds.height - point.y) : narrow ? bottomSpace : 0;
+  const overlap = effectiveDocked || narrow ? 0 : bottomSpace;
+  const safeAreaInsets = computeSafeAreaInsets({ bounds, point, size, docked: effectiveDocked, narrow, top });
   useLayoutEffect(() => {
     if (!panel) return;
     const apply = (name: string, value: number) => { if (value) panel.style.setProperty(name, `${value}px`); else panel.style.removeProperty(name); };
@@ -231,6 +268,25 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
     apply("--pi-floating-composer-overlap", overlap);
     return () => { panel.style.removeProperty("--pi-floating-composer-inset"); panel.style.removeProperty("--pi-floating-composer-overlap"); };
   }, [panel, inset, overlap]);
+  useLayoutEffect(() => {
+    if (!panel) return;
+    const next: HostedSafeAreaInsets = { top: safeAreaInsets.top, right: safeAreaInsets.right, bottom: safeAreaInsets.bottom, left: safeAreaInsets.left };
+    panel.setAttribute("data-pi-safe-inset-top", String(next.top));
+    panel.setAttribute("data-pi-safe-inset-right", String(next.right));
+    panel.setAttribute("data-pi-safe-inset-bottom", String(next.bottom));
+    panel.setAttribute("data-pi-safe-inset-left", String(next.left));
+    panel.dispatchEvent(new CustomEvent<HostedSafeAreaInsets>(SAFE_AREA_CHANGE_EVENT, { detail: next, bubbles: true }));
+  }, [panel, safeAreaInsets.top, safeAreaInsets.right, safeAreaInsets.bottom, safeAreaInsets.left]);
+  useEffect(() => {
+    if (!panel) return;
+    return () => {
+      panel.removeAttribute("data-pi-safe-inset-top");
+      panel.removeAttribute("data-pi-safe-inset-right");
+      panel.removeAttribute("data-pi-safe-inset-bottom");
+      panel.removeAttribute("data-pi-safe-inset-left");
+      panel.dispatchEvent(new CustomEvent<HostedSafeAreaInsets>(SAFE_AREA_CHANGE_EVENT, { detail: { ...ZERO_SAFE_AREA_INSETS }, bubbles: true }));
+    };
+  }, [panel]);
   // While the bar is open it carries the session's requests (approvals); panels drop their own copy.
   useEffect(() => {
     if (!panel || collapsed) return;
@@ -239,7 +295,7 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
   }, [panel, collapsed]);
 
   const startDrag = (event: React.PointerEvent<HTMLElement>, target: "grip" | "icon") => {
-    if (docked || event.button !== 0 || !point || gesture.current) return;
+    if (effectiveDocked || event.button !== 0 || !point || gesture.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     gesture.current = { id: event.pointerId, origin: { x: event.clientX, y: event.clientY }, start: point, moved: false, target };
     if (target === "grip") event.preventDefault();
@@ -282,9 +338,9 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
 
   if (!bounds || !point || bounds.width <= 0 || bounds.height <= 0) return null;
   // While dragging near a snap position, outline where the composer will land.
-  const settled = drag && !docked ? settlePlacement(drag, bounds, size) : null;
+  const settled = drag && !effectiveDocked ? settlePlacement(drag, bounds, size) : null;
   const snapTarget = settled && settled.dx === 0 && settled.dy === 0 ? anchorPoint(settled.anchor, bounds, size) : null;
-  const style: React.CSSProperties = (drag && !docked) || top
+  const style: React.CSSProperties = (drag && !effectiveDocked) || top
     ? { left: bounds.left + point.x, top: bounds.top + point.y, width }
     : { left: bounds.left + point.x, bottom: `calc(100% - ${bounds.top + point.y + size.height}px)`, width };
 
@@ -292,7 +348,7 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
     {snapTarget && <div className={css.ghost} aria-hidden="true" data-floating-snap-target
       style={{ left: bounds.left + snapTarget.x, top: bounds.top + snapTarget.y, width: size.width, height: size.height }} />}
     <section ref={root} className={css.root} style={style} data-floating-composer={collapsed ? "collapsed" : "expanded"}
-      data-edge={top ? "top" : "bottom"} data-dragging={drag && !docked ? "" : undefined} data-passthrough={(!docked && passthrough) || undefined} data-narrow={narrow || undefined}
+      data-edge={top ? "top" : "bottom"} data-docked={effectiveDocked || undefined} data-dragging={drag && !effectiveDocked ? "" : undefined} data-passthrough={(!effectiveDocked && passthrough) || undefined} data-narrow={narrow || undefined}
       aria-label={labels.region}
       onFocus={event => { if (!(event.relatedTarget instanceof HTMLElement) || !root.current?.contains(event.relatedTarget)) returnFocus.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; }}>
       {collapsed
@@ -305,12 +361,12 @@ export function FloatingComposer({ host, bounds: panel, docked = false, status, 
         : <div className={css.shell}>
             {status && <div className={css.status} data-floating-status>{status}</div>}
             <div className={css.bar}>
-              {!docked && <button type="button" className={css.grip} aria-label={labels.grip} title={labels.snapHint}
+              {!effectiveDocked && <button type="button" className={css.grip} aria-label={labels.grip} title={labels.snapHint}
                 onPointerDown={event => startDrag(event, "grip")} onPointerMove={moveDrag} onPointerUp={event => endDrag(event, false)} onPointerCancel={event => endDrag(event, true)}
                 onDoubleClick={reset} onKeyDown={onGripKey}>
                 <svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true">{[2, 7, 12].flatMap(y => [2, 6].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.1" fill="currentColor" />))}</svg>
               </button>}
-              {children({ collapse, releaseFocus })}
+              {children({ collapse, releaseFocus, docked: effectiveDocked, canToggleDock, toggleDock })}
             </div>
           </div>}
     </section>

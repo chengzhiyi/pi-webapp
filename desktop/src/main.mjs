@@ -10,6 +10,7 @@ import { resetUpgradeState } from "./updater/reset-upgrade.mjs";
 import { DesktopUpdater } from "./updater/updater.mjs";
 import { ProjectDesktopUpdate } from "./updater/update-project.mjs";
 import { configureLocalExport } from "./app/downloads.mjs";
+import { createLocalPermissionHandlers } from "./app/permissions.mjs";
 import { confirmDesktopQuit } from "./app/quit.mjs";
 import { showContextMenu } from "./app/context-menu.mjs";
 import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-links.mjs";
@@ -264,9 +265,14 @@ else {
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
   // Packaged macOS uses the bundle's ICNS; development otherwise inherits Electron's Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);
-  // Device permissions remain denied; only current trusted local export blobs may download.
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  // Deny by default for untrusted origins; allow safe local loopback clipboard/fullscreen and user-confirmed microphone.
+  const localPermissions = createLocalPermissionHandlers({
+    getExpectedContents: () => window?.webContents,
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
+    showMessageBox: options => quitting ? Promise.resolve({ response: 0 }) : showQuitMessage(options),
+  });
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => localPermissions.requestPermission(contents, permission, callback, details));
+  session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => localPermissions.checkPermission(contents, permission, requestingOrigin, details));
   session.defaultSession.on("will-download", (event, item, contents) => configureLocalExport(event, item, contents, {
     expectedContents: window?.webContents, backendUrl, downloadsPath: app.getPath("downloads"),
   }));

@@ -174,6 +174,7 @@ export class HostedPluginIntegration {
         return this.coordinator(input.pluginId).handle(input, this.viewScope(scope));
       },
       hasActiveViews: () => [...this.views.values()].some(view => view.hasActiveViews()),
+      hasActiveJobs: () => this.options.capabilities?.jobs?.hasActiveJobs() ?? false,
       asset: async path => {
         const asset = await this.manager.assetRequest(path);
         if (!asset) return null;

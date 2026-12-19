@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
 import type { WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
-import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedSafeAreaInsets, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import {
+  HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
+  normalizeSafeAreaInsets, readSafeAreaInsets, sameSafeAreaInsets,
+} from "../../../conversation/composer/floating-placement.ts";
 import { hostedApi } from "./api.ts";
 import { retainHostedCards } from "./catalog.ts";
 import { FrameAdapter, hostedFrames } from "./frame-adapter.ts";
@@ -37,6 +41,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
   card: HostedPluginCard; mount: HostedMount; update?: unknown;
   open(kind: string, id: string, title: string): void; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reconnect(): void; abort?(): Promise<void>;
 }) {
+  const container = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
   const adapter = useRef<FrameAdapter | null>(null);
   const viewClient = useRef<HostedViewClient | null>(null);
@@ -57,11 +62,26 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
   const [presentation, setPresentation] = useState<{ title: string }>();
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
   const [currentTheme, setTheme] = useState(theme);
+  const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
+  const [safeAreaInsets, setSafeAreaInsets] = useState<HostedSafeAreaInsets>(() => ({ ...ZERO_SAFE_AREA_INSETS }));
   useEffect(() => {
     const observer = new MutationObserver(() => setTheme(theme()));
     observer.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    if (!tracksSafeArea) return;
+    const panel = container.current?.closest("[data-sidebar-right-session]") ?? null;
+    const sync = (next: HostedSafeAreaInsets) => setSafeAreaInsets(previous => sameSafeAreaInsets(previous, next) ? previous : next);
+    sync(readSafeAreaInsets(panel));
+    if (!panel) return;
+    const onSafeArea = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<HostedSafeAreaInsets> | undefined>).detail;
+      sync(detail ? normalizeSafeAreaInsets(detail) : readSafeAreaInsets(panel));
+    };
+    panel.addEventListener(SAFE_AREA_CHANGE_EVENT, onSafeArea);
+    return () => panel.removeEventListener(SAFE_AREA_CHANGE_EVENT, onSafeArea);
+  }, [tracksSafeArea]);
   useEffect(() => {
     if (!iframe.current || card.generation === undefined) return;
     const identity: HostedViewIdentity = { pluginId: card.pluginId, generation: card.generation, sessionId: mount.sessionId, mountId: crypto.randomUUID() };
@@ -91,6 +111,16 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         if (typeof value?.text !== "string" || !value.text.trim() || value.text.length > 8_000) throw new Error("Invalid composer draft");
         callbacks.current.fillComposer(value.text); return null;
       }
+      if (method === "toggleComposer") {
+        const target = container.current?.closest("[data-sidebar-right-session]") ?? window;
+        target.dispatchEvent(new CustomEvent(HOSTED_TOGGLE_COMPOSER_EVENT, { bubbles: true }));
+        return null;
+      }
+      if (method === "pointerActivity") {
+        const target = container.current?.closest("[data-sidebar-right-session]") ?? window;
+        target.dispatchEvent(new CustomEvent(HOSTED_POINTER_ACTIVITY_EVENT, { bubbles: true }));
+        return null;
+      }
       throw new Error(`Unsupported frame host method: ${method}`);
     });
     client = new HostedViewClient(identity, frame, mount, () => callbacks.current.reconnect(), report);
@@ -99,7 +129,14 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
       await client.start();
       if (!alive) throw new Error("Frame mount cancelled");
       client.connecting();
-      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, { ...mount, theme: theme(), palette: hostedPalette(), hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true } });
+      const initialSafeArea = tracksSafeArea ? readSafeAreaInsets(container.current?.closest("[data-sidebar-right-session]") ?? null) : undefined;
+      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, {
+        ...mount,
+        theme: theme(),
+        palette: hostedPalette(),
+        ...(initialSafeArea ? { safeAreaInsets: initialSafeArea } : {}),
+        hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true },
+      });
       client.listen();
       mounted.current = true;
       viewRecovered(card.pluginId, owner);
@@ -120,13 +157,19 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
       const target = adapter.current;
       // A generation switch freezes and later disposes the old frame, rejecting its pending
       // update after the new frame has recovered. Only the live frame's failures count.
-      return target?.call("update", { ...mount, ...(update as object ?? {}), theme: currentTheme, palette: hostedPalette() }).catch(cause => { if (adapter.current === target) fail.current(cause); });
+      return target?.call("update", {
+        ...mount,
+        ...(update as object ?? {}),
+        theme: currentTheme,
+        palette: hostedPalette(),
+        ...(tracksSafeArea ? { safeAreaInsets } : {}),
+      }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
-  }, [update, mount.locale, currentTheme, mount.visible, mount.title]);
+  }, [update, mount.locale, currentTheme, mount.visible, mount.title, tracksSafeArea, safeAreaInsets]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
-  const content = <div data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
+  const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
     <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} allow={mount.kind === "controller" ? undefined : frameAllow(card.frameAllow)} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
   </div>;
   return mount.kind === "tool" ? <HostedToolCard title={presentation?.title} tool={update as ToolViewProps} locale={mount.locale}>{content}</HostedToolCard> : content;

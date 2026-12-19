@@ -8,6 +8,7 @@ const SAFE_DOWNLOAD_MIMES: Readonly<Record<string, string>> = {
   excalidraw: "application/json",
   pisheet: "application/json",
   pi3d: "application/json",
+  pidoc: "application/json",
   json: "application/json",
   csv: "text/csv",
   txt: "text/plain",
@@ -18,6 +19,8 @@ const SAFE_DOWNLOAD_MIMES: Readonly<Record<string, string>> = {
   mp4: "video/mp4",
   webm: "video/webm",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
 };
 const DEFAULT_EXTENSIONS = ["png", "jpg", "webp", "svg", "excalidraw", "json"] as const;
 

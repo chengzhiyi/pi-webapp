@@ -7,7 +7,7 @@ import { startBridge } from "../../src/server/transport/bridge.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { HostedPluginError } from "../../src/server/plugins/hosted/runtime/errors.ts";
-import { hostedApi } from "../../src/server/plugins/hosted/views/routes.ts";
+import { hostedApi, hostedHttpFailure } from "../../src/server/plugins/hosted/views/routes.ts";
 
 test("hosted production HTTP routes require bearer/origin, preserve domain errors and keep parent CSP unchanged", async t => {
   const root = await mkdtemp(join(tmpdir(),"pi-hosted-routes-")), {host} = terminalHost(root);
@@ -46,4 +46,10 @@ test("hosted production HTTP routes require bearer/origin, preserve domain error
 
 test("unwired hosted runtime fails explicitly without falling back to v1 reload/install", async()=>{
   await assert.rejects(hostedApi(undefined,"/api/hosted-plugins",undefined),e=>(e as {code?:string}).code==="hosted_unavailable");
+});
+
+test("hostedHttpFailure maps invalid_path broker errors to HTTP 400", () => {
+  const failure = hostedHttpFailure(new HostedPluginError("invalid_path", "Workspace directory does not exist"));
+  assert.equal(failure.status, 400);
+  assert.deepEqual(failure.body, { error: "Workspace directory does not exist", errorCode: "invalid_path" });
 });
