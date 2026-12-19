@@ -251,7 +251,7 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   const status = (card: HostedPluginCard) => {
     if (!known) return t("安装状态未知 · 启用状态未知", "Installation unknown · Enablement unknown");
     const ver = card.runningVersion
-      ? ` v${card.runningVersion} (${t("运行中", "running")})`
+      ? ` ${card.runningVersion} (${t("运行中", "running")})`
       : card.version ? ` ${card.version}` : "";
     return `${card.installed ? t("已安装", "Installed") : t("未安装", "Not installed")} · ${card.enabled ? t("已启用", "Enabled") : t("未启用", "Disabled")}${ver}${card.enabled && card.phase !== "active" ? t(" · 运行时不可用", " · Runtime unavailable") : ""}`;
   };

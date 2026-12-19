@@ -167,8 +167,8 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     expect(inMoved.trim()).toBe("");
     // The place survives a reload (open panel & fullscreen state also persist across reload).
     await page.reload();
-    await page.waitForLoadState("networkidle");
     const openRight = page.getByRole("button", { name: "Open right sidebar" });
+    await expect(floating.or(openRight)).toBeVisible();
     if (await openRight.isVisible()) await openRight.click();
     const guideFiles = panel.getByRole("button", { name: "Workspace files", exact: true });
     if (await guideFiles.isVisible()) await guideFiles.click();
