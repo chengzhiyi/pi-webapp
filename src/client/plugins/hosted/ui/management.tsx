@@ -10,6 +10,7 @@ import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
 import rows from "../../PluginManagementPage.module.css";
 import css from "./management.module.css";
 import { managementConfirmation, type ConfirmationOperation } from "../runtime/confirmation.ts";
+import { classifyDevProblems, isDevViewBarrier, type DevSourceInfo } from "./dev-notices.ts";
 
 /** Browser sign-in (GitHub device flow) when the plugin's reviewed policy offers it, else its pre-filled token page; a pasted token is always accepted. Values are write-only. */
 function SecretsSection({ card, t, onCatalog, disabled }: { card: HostedPluginCard; t: (zh: string, en: string) => string; onCatalog(next: HostedPluginCatalog): void; disabled: boolean }) {
@@ -231,16 +232,14 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   const name = (card: HostedPluginCard) => `${card.name}${card.official ? t("（官方）", " (Official)") : ""}`;
   // Dev-mode facts live on the plugin they concern: a synced directory is a row tag, and only problems stay above the list.
   const devSources = new Map((catalog.dev?.sources ?? []).map(source => [source.pluginId, source]));
-  type DevSource = NonNullable<HostedPluginCatalog["dev"]>["sources"][number];
-  const devState = (source: DevSource) => ({ "waiting-build": t("等待构建", "Waiting for build"), switching: t("正在切换", "Switching"), synced: t("已同步", "Synced"), pending: t("待应用", "Pending"), "not-installed": t("未安装", "Not installed"), error: t("出错", "Error") }[source.state]);
+  const devState = (source: DevSourceInfo) => isDevViewBarrier(source)
+    ? t("等待视图", "Waiting for views")
+    : ({ "waiting-build": t("等待构建", "Waiting for build"), switching: t("正在切换", "Switching"), synced: t("已同步", "Synced"), pending: t("待应用", "Pending"), "not-installed": t("未安装", "Not installed"), error: t("出错", "Error") }[source.state]);
   const devTag = (card: HostedPluginCard) => {
     const source = devSources.get(card.pluginId);
     return source && <span className={rows.tag} data-tone={source.state === "error" ? "danger" : "info"} title={source.root} data-hosted-dev-source={source.pluginId}>{t("开发目录", "Dev directory")} · {devState(source)}</span>;
   };
-  const devProblems = [
-    ...(catalog.dev?.notices ?? []).filter(item => item.level !== "info"),
-    ...(catalog.dev?.sources ?? []).filter(source => source.state === "error").map(source => ({ level: "error" as const, pluginId: source.pluginId, message: `${source.root}${source.message ? `: ${source.message}` : ""}` })),
-  ];
+  const { configProblems: devConfigProblems, buildErrors: devBuildErrors, viewBarriers: devViewBarriers } = classifyDevProblems(catalog.dev);
   // A healthy source with no row to carry its tag still gets a plain line.
   const devUnlisted = (catalog.dev?.sources ?? []).filter(source => source.state !== "error" && !cards.some(card => card.pluginId === source.pluginId));
   const failureFor = (card: HostedPluginCard): Problem | null => operationError?.id === card.pluginId ? operationError.problem : card.error ? { code: card.errorCode, message: card.error } : card.updateDiagnostic?.status === "failed" ? card.updateDiagnostic : null;
@@ -269,10 +268,15 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
     const card = cards.find(item => item.pluginId === operationError.id);
     showToast({ key: `hosted-operation-${operationError.id}`, message: `${card ? `${name(card)}：` : ""}${problemText(operationError.problem, !!card?.installed, t)}`, detail: [operationError.problem.code, operationError.problem.message].filter(Boolean).join(": "), detailLabel: t("诊断信息", "Diagnostics") });
   }, [operationError]);
+  const refreshAfterViewResolve = (pluginId: string) => {
+    setOperationError(previous => previous?.id === pluginId ? null : previous);
+    setRetryRead(value => value + 1);
+    window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
+  };
   const failureView = (card: HostedPluginCard, detail: boolean) => {
     const failure = failureFor(card), diagnostic = card.updateDiagnostic;
     if (!failure) return null;
-    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{/lock|owned/i.test(failure.message) && <p>{t("停止所有程序并备份后，按 docs/hosted-update-recovery.md 恢复。此页面不会清锁。", "Stop all hosts and back up data before following docs/hosted-update-recovery.md. This page never clears locks.")}</p>}</details>}{detail && failure.code === "view_barrier" && <PendingViews pluginId={card.pluginId} t={t} />}</div>;
+    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{/lock|owned/i.test(failure.message) && <p>{t("停止所有程序并备份后，按 docs/hosted-update-recovery.md 恢复。此页面不会清锁。", "Stop all hosts and back up data before following docs/hosted-update-recovery.md. This page never clears locks.")}</p>}</details>}</div>;
   };
   return <section className={css.section} data-hosted-management aria-busy={busy || reading} style={!visible ? { display: "none" } : undefined}>
     {!selected && <h2 className={rows.groupTitle}>{t("官方插件", "Official plugins")}</h2>}
@@ -280,10 +284,29 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
     {!selected && catalog.dev && <>
       {catalog.dev.notices.filter(item => item.level === "info").map((item, index) => <p key={index} className={css.devInfo} role="status">{t("开发模式", "Dev mode")}{item.pluginId ? ` · ${item.pluginId}` : ""}: {item.message}</p>)}
       {devUnlisted.map(source => <p key={source.pluginId} className={css.devInfo} role="status" data-hosted-dev-source={source.pluginId}>{t("开发目录", "Dev directory")} · {source.pluginId} · {devState(source)} · <code>{source.root}</code></p>)}
-      {devProblems.length > 0 && <div className={css.devProblems} data-hosted-dev role="alert">
-        <strong>{t(`开发模式：${devProblems.length} 个配置问题`, `Dev mode: ${devProblems.length} configuration ${devProblems.length === 1 ? "issue" : "issues"}`)}</strong>
-        <ul>{devProblems.map((item, index) => <li key={index} data-level={item.level}>{item.pluginId && <span>{item.pluginId}: </span>}<code>{item.message}</code></li>)}</ul>
+      {devConfigProblems.length > 0 && <div className={css.devProblems} data-hosted-dev="config" role="alert">
+        <strong>{t(`开发模式：${devConfigProblems.length} 个配置问题`, `Dev mode: ${devConfigProblems.length} configuration ${devConfigProblems.length === 1 ? "issue" : "issues"}`)}</strong>
+        <ul>{devConfigProblems.map((item, index) => <li key={index} data-level={item.level}>{item.pluginId && <span>{item.pluginId}: </span>}<code>{item.message}</code></li>)}</ul>
         <p>{t("来自 hosted-dev.json 或 PI_WEBAPP_HOSTED_DEV_ROOTS，修改后会自动重新读取。其余插件不受影响。", "From hosted-dev.json or PI_WEBAPP_HOSTED_DEV_ROOTS; edits are picked up automatically. Other plugins are unaffected.")}</p>
+      </div>}
+      {devBuildErrors.length > 0 && <div className={css.devProblems} data-hosted-dev="build" role="alert">
+        <strong>{t(`开发模式：${devBuildErrors.length} 个插件构建或加载失败`, `Dev mode: ${devBuildErrors.length} plugin build or load ${devBuildErrors.length === 1 ? "error" : "errors"}`)}</strong>
+        <ul>{devBuildErrors.map(source => <li key={source.pluginId} data-level="error"><span>{source.pluginId}: </span><code>{`${source.root}${source.message ? `: ${source.message}` : ""}`}</code></li>)}</ul>
+        <p>{t("修复构建并重新保存后会自动重试。其余插件不受影响。", "Fix the build and save again to retry automatically. Other plugins are unaffected.")}</p>
+      </div>}
+      {devViewBarriers.length > 0 && <div className={css.devProblems} data-hosted-dev="view-barrier" role="status">
+        <strong>{t(`开发模式：${devViewBarriers.length} 个插件更新被待确认视图阻塞`, `Dev mode: ${devViewBarriers.length} plugin ${devViewBarriers.length === 1 ? "update" : "updates"} waiting on unconfirmed views`)}</strong>
+        <p>{t("部分编辑器或工作区视图尚未确认保存（可能来自已关闭的窗口或标签页），旧版本已保留。请关闭仍打开的编辑器，或进入插件详情页清理已失联视图。", "Some editor or workspace views have not confirmed their save (often from closed windows or tabs), so the previous version was retained. Close open editors or open the plugin details to discard disconnected views.")}</p>
+        <ul>{devViewBarriers.map(source => {
+          const card = cards.find(item => item.pluginId === source.pluginId);
+          return <li key={source.pluginId}>
+            <div className={css.devBarrierItem}>
+              <span>{card ? name(card) : source.pluginId}</span>
+              {card && <Button variant="outline" size="sm" onClick={() => onSelect({ id: card.pluginId, name: card.name })}>{t("管理待确认视图", "Manage pending views")}</Button>}
+            </div>
+            {source.message && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{source.message}</code></details>}
+          </li>;
+        })}</ul>
       </div>}
     </>}
     {notice && <p className={css.notice} role="status">{notice}</p>}
@@ -312,11 +335,10 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
         <p className={rows.detailName}><code>{selected.pluginId}</code></p>
       </div>
       {failureView(selected, true)}
+      {(selected.viewBarrierPending || failureFor(selected)?.code === "view_barrier") && <PendingViews pluginId={selected.pluginId} t={t} onResolved={() => refreshAfterViewResolve(selected.pluginId)} />}
       {selected.viewBarrierPending && failureFor(selected)?.code !== "view_barrier" && <div className={css.barrierWarning} role="status" data-hosted-barrier-warning>
         <span>{t("有打开的视图正在等待保存/切换屏障完成。", "Open views are holding a plugin switch barrier.")}</span>
-        {selected.pendingVersion
-          ? <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => setConfirm({ card: selected, operation: "update", reopen: true })}>{t("立即更新并重新打开", "Update and reopen now")}</Button>
-          : <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void operate(selected, "refresh", true)}>{t("重新打开并刷新", "Reopen and refresh")}</Button>}
+        {!selected.pendingVersion && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void operate(selected, "refresh", true)}>{t("重新打开并刷新", "Reopen and refresh")}</Button>}
       </div>}
       <section className={rows.detailSection}><h2>{t("详细信息", "Details")}</h2>
         <dl>
