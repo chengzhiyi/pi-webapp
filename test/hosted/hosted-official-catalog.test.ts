@@ -12,7 +12,7 @@ type Loose = Record<string, any>;
 const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!) as unknown as Loose;
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
-  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"], [STAGE3D, "3D Stage", "design", "0.1.0"]]);
+  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"], [STAGE3D, "3D Stage", "design", "0.1.3"]]);
   assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
@@ -62,9 +62,12 @@ test("official policies keep their reviewed capabilities and design launcher met
       scene3d_patch: "patch",
       scene3d_save: "save",
       scene3d_video_handoff: "video_handoff",
+      scene3d_inspect_world: "inspect_world",
+      scene3d_look: "look",
+      scene3d_bundle: "bundle",
     },
-    readonlyActions: ["guide", "read", "video_handoff"],
-    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+    readonlyActions: ["guide", "read", "video_handoff", "inspect_world", "look"],
+    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
     checkpointActions: ["sync", "get", "list"],
     contribution: {
       entry: { label: "3D Stage", description: { zh: "3D 交互舞台、动效编排与视频导出", en: "Interactive 3D stage, motion & video export" }, kind: "workspace", category: "design" },
@@ -86,7 +89,10 @@ test("official policies keep their reviewed capabilities and design launcher met
         { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".webm", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
-        { extension: ".mp3", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".mp3", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".ogg", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".m4a", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
       ],
     },
     runtime: { invokeTimeoutMs: 60_000 },

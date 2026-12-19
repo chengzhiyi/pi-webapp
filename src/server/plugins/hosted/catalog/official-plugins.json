@@ -148,9 +148,9 @@
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
-      "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Six agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff readonly; scene3d_create, scene3d_patch, scene3d_save write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
+      "recommendedVersion": "0.1.3",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images"],
+      "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {
         "tools": {
           "scene3d_guide": "guide",
@@ -158,10 +158,13 @@
           "scene3d_create": "create",
           "scene3d_patch": "patch",
           "scene3d_save": "save",
-          "scene3d_video_handoff": "video_handoff"
+          "scene3d_video_handoff": "video_handoff",
+          "scene3d_inspect_world": "inspect_world",
+          "scene3d_look": "look",
+          "scene3d_bundle": "bundle"
         },
-        "readonlyActions": ["guide", "read", "video_handoff"],
-        "actions": ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+        "readonlyActions": ["guide", "read", "video_handoff", "inspect_world", "look"],
+        "actions": ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
         "checkpointActions": ["sync", "get", "list"],
         "contribution": {
           "entry": { "label": "3D Stage", "description": { "zh": "3D 交互舞台、动效编排与视频导出", "en": "Interactive 3D stage, motion & video export" }, "kind": "workspace", "category": "design" },
@@ -183,7 +186,10 @@
             { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
-            { "extension": ".mp3", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" }
+            { "extension": ".mp3", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".ogg", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".m4a", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" }
           ]
         },
         "runtime": { "invokeTimeoutMs": 60000 },

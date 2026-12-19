@@ -192,13 +192,13 @@ test("parseByteRange and workspaceAssetMime enforce RFC 9110 single ranges and n
   }
 });
 
-test("official @chengzhiyi/pi-3d 0.1.0 manifest stays compatible with browser.media policy enabled", () => {
+test("official @chengzhiyi/pi-3d 0.1.3 manifest stays compatible with browser.media policy enabled", () => {
   const official3d = OFFICIAL_PLUGINS.find(p => p.id === "@chengzhiyi/pi-3d")!;
   const policy3d = DEFAULT_POLICIES.get("@chengzhiyi/pi-3d")!;
   assert.equal(policy3d.browser?.media, true);
-  assert.ok(!official3d.requiredCapabilities.includes("browser.media"), "0.1.0 manifests do not declare browser.media");
-  const pkg010 = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "panels", "messages"], "scene3d_read");
-  assert.equal(compatibleRelease(pkg010.release, official3d, "0.1.68"), true);
+  assert.ok(!official3d.requiredCapabilities.includes("browser.media"), "0.1.3 manifests do not require browser.media");
+  const pkg013 = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images"], "scene3d_read");
+  assert.equal(compatibleRelease(pkg013.release, official3d, "0.1.68"), true);
 });
 
 test("workspace asset streaming enforces capability tokens, session scopes, Range requests, CSP media-src, and path/size/link security", async t => {
