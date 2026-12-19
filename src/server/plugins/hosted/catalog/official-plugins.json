@@ -176,8 +176,14 @@
             { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" },
             { "extension": ".glb", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".hdr", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
-            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" }
+            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".mp3", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" }
           ]
         },
         "runtime": { "invokeTimeoutMs": 60000 },

@@ -15,6 +15,8 @@ export interface HostedBridgeHandlers {
   secretAuth?(input: { phase: "start"; pluginId: string; name: string } | { phase: "poll" | "cancel"; deviceId: string }): unknown | Promise<unknown>;
   /** True when open hosted editors/workspaces or in-flight view actions should block idle auto-stop/restart. */
   hasActiveViews?(): boolean;
+  /** True when host-run plugin toolchain jobs are queued or running and should block idle auto-stop/restart. */
+  hasActiveJobs?(): boolean;
   asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
 }
 export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
@@ -76,6 +78,6 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
 }
 export function hostedHttpFailure(error: unknown): { status: number; body: unknown } {
   const detail = failure(error);
-  const status = detail.status ?? (["invalid_input", "unknown_plugin", "invalid_operation", "invalid_version"].includes(detail.code) ? 400 : ["not_installed"].includes(detail.code) ? 404 : ["stale_generation", "approval_required", "plugin_unavailable", "drain_pending", "editor_busy", "version_pinned", "runtime_owned", "storage_busy", "revision_conflict", "file_conflict", "legacy_busy"].includes(detail.code) ? 409 : 500);
+  const status = detail.status ?? (["invalid_input", "invalid_path", "unknown_plugin", "invalid_operation", "invalid_version"].includes(detail.code) ? 400 : ["not_installed"].includes(detail.code) ? 404 : ["stale_generation", "approval_required", "plugin_unavailable", "drain_pending", "editor_busy", "version_pinned", "runtime_owned", "storage_busy", "revision_conflict", "file_conflict", "legacy_busy"].includes(detail.code) ? 409 : 500);
   return {status,body:{error:detail.message,errorCode:detail.code,...(detail.reason ? {reason:detail.reason} : {})}};
 }

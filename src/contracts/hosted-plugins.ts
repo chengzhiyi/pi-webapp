@@ -63,11 +63,17 @@ export interface HostedPalette {
   background: string; surface: string; text: string; muted: string; border: string;
   hover: string; accent: string; accentText: string; danger: string;
 }
+/** Overlay clearances (in CSS px) reserved by host chrome such as the floating composer. */
+export interface HostedSafeAreaInsets {
+  top: number; right: number; bottom: number; left: number;
+}
 export interface HostedMount {
   kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;
   locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string; visible?: boolean; title?: string;
   /** Resolved host colors for a frame's own chrome; new fields are optional for older hosts. */
   palette?: HostedPalette;
+  /** Current host overlay safe-area insets; new fields are optional for older hosts/frames. */
+  safeAreaInsets?: HostedSafeAreaInsets;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }

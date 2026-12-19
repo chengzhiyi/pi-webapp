@@ -342,10 +342,15 @@ test("/api/update/version reports 503 io_stalled when version disk read stalls",
 test("/api/runtime/activity reports in-memory idle state and subscriber count", async () => {
   let idle = true;
   let busyWorkspaces: string[] = [];
+  let activeJobs = false;
   const bridge = await startBridge({
     ...capabilities,
     snapshot: () => ({ ...fixture(), idle }),
     busyGitWorkspaces: () => busyWorkspaces,
+    hosted: {
+      async inventory() { return {}; }, async manage() { return {}; }, async action() { return {}; }, async views() { return {}; }, async asset() { return null; },
+      hasActiveJobs: () => activeJobs,
+    },
     send() {}, abort() {}, async newSession() {},
   }, webRoot);
   try {
@@ -353,6 +358,7 @@ test("/api/runtime/activity reports in-memory idle state and subscriber count", 
     const headers = { Authorization: `Bearer ${url.hash.slice(1)}` };
     const first = await (await fetch(`${url.origin}/api/runtime/activity`, { headers })).json();
     assert.equal(first.idle, true);
+    assert.equal(first.hasActiveHostedJobs, false);
     assert.equal(first.subscriberCount, 0);
 
     const streamAbort = new AbortController();
@@ -362,6 +368,12 @@ test("/api/runtime/activity reports in-memory idle state and subscriber count", 
     const withClient = await (await fetch(`${url.origin}/api/runtime/activity`, { headers })).json();
     assert.equal(withClient.idle, true);
     assert.equal(withClient.subscriberCount, 1);
+
+    activeJobs = true;
+    const withActiveJob = await (await fetch(`${url.origin}/api/runtime/activity`, { headers })).json();
+    assert.equal(withActiveJob.idle, false);
+    assert.equal(withActiveJob.hasActiveHostedJobs, true);
+    activeJobs = false;
 
     busyWorkspaces = ["/tmp/work"];
     const withBusyBg = await (await fetch(`${url.origin}/api/runtime/activity`, { headers })).json();

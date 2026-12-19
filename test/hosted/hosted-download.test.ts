@@ -65,3 +65,22 @@ test("fileDownload supports policy-permitted 3D Stage mp4, webm, glb, and pi3d e
   // Spoofed MIME still rejected
   assert.throws(() => fileDownload({ name: "scene.glb", blob: new Blob(["x"], { type: "text/javascript" }) }, stage3dPolicy));
 });
+
+test("fileDownload supports policy-permitted pidoc, wav, and mp3 exports while rejecting HTML", () => {
+  const mediaPolicy = { extensions: ["pidoc", "wav", "mp3", "html"], maxBytes: 64 * 1024 * 1024 };
+  for (const [name, type] of [
+    ["script.pidoc", "application/json"],
+    ["script.pidoc", "application/json;charset=utf-8"],
+    ["narration.wav", "audio/wav"],
+    ["bgm.mp3", "audio/mpeg"],
+  ]) {
+    const blob = new Blob(["fixture"], { type });
+    assert.deepEqual(fileDownload({ name, blob }, mediaPolicy), { name, blob });
+  }
+  // Least privilege: denied under default policy without explicit extension grant
+  assert.throws(() => fileDownload({ name: "script.pidoc", blob: new Blob(["{}"], { type: "application/json" }) }));
+  assert.throws(() => fileDownload({ name: "narration.wav", blob: new Blob(["x"], { type: "audio/wav" }) }));
+  assert.throws(() => fileDownload({ name: "bgm.mp3", blob: new Blob(["x"], { type: "audio/mpeg" }) }));
+  // Executable HTML remains disallowed even if listed in policy extensions
+  assert.throws(() => fileDownload({ name: "page.html", blob: new Blob(["<html></html>"], { type: "text/html" }) }, mediaPolicy));
+});

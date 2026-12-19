@@ -1,0 +1,100 @@
+import { sameDocument } from "./backend.mjs";
+import { localize as t } from "./locale.mjs";
+
+const LOCAL_AUTO_PERMISSIONS = new Set([
+  "clipboard-read",
+  "clipboard-write",
+  "clipboard-sanitized-write",
+  "fullscreen",
+]);
+
+/** Only plain loopback `http://127.0.0.1:<port>` origins (the trusted backend document or
+ * CSP-pinned local loopback plugin services) may receive local desktop permissions. */
+export function isTrustedLocalLoopback(value, backendUrl) {
+  if (!backendUrl || typeof value !== "string" || !value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) && !url.username && !url.password;
+  } catch { return false; }
+}
+
+function isTrustedMainContents(contents, expectedContents, backendUrl) {
+  if (!backendUrl || !expectedContents || contents !== expectedContents || contents.isDestroyed()) return false;
+  return sameDocument(contents.getURL(), backendUrl);
+}
+
+function isAudioOnlyMediaRequest(permission, details) {
+  if (permission === "microphone") return true;
+  if (permission !== "media") return false;
+  const types = details?.mediaTypes;
+  return Array.isArray(types) && types.length > 0 && types.every(type => type === "audio");
+}
+
+/** Deny-by-default permission handlers for the main Electron session.
+ * Untrusted origins, destroyed/foreign webContents, and unreviewed device permissions remain denied.
+ * Trusted local loopback frames may use clipboard/fullscreen; audio-only microphone access requires
+ * explicit user confirmation through a native modal dialog.
+ */
+export function createLocalPermissionHandlers({ getExpectedContents, getBackendUrl, showMessageBox }) {
+  /** @type {Set<string>} */
+  const grantedAudioOrigins = new Set();
+  /** @type {Map<string, Promise<boolean>>} */
+  const pendingAudioPrompts = new Map();
+  let lastBackendUrl;
+
+  function resetIfBackendChanged(backendUrl) {
+    if (backendUrl !== lastBackendUrl) {
+      grantedAudioOrigins.clear();
+      pendingAudioPrompts.clear();
+      lastBackendUrl = backendUrl;
+    }
+  }
+
+  function checkPermission(contents, permission, requestingOrigin, details) {
+    const backendUrl = getBackendUrl();
+    resetIfBackendChanged(backendUrl);
+    if (!isTrustedMainContents(contents, getExpectedContents(), backendUrl)) return false;
+    const candidate = details?.requestingUrl || details?.securityOrigin || requestingOrigin;
+    if (!isTrustedLocalLoopback(candidate, backendUrl)) return false;
+    if (LOCAL_AUTO_PERMISSIONS.has(permission)) return true;
+    if (isAudioOnlyMediaRequest(permission, details)) {
+      return grantedAudioOrigins.has(new URL(candidate).origin);
+    }
+    return false;
+  }
+
+  function requestPermission(contents, permission, callback, details) {
+    const backendUrl = getBackendUrl();
+    resetIfBackendChanged(backendUrl);
+    if (!isTrustedMainContents(contents, getExpectedContents(), backendUrl)) { callback(false); return; }
+    const candidate = details?.requestingUrl || details?.securityOrigin || (details?.isMainFrame === true ? contents.getURL() : "");
+    if (!isTrustedLocalLoopback(candidate, backendUrl)) { callback(false); return; }
+    if (LOCAL_AUTO_PERMISSIONS.has(permission)) { callback(true); return; }
+    if (!isAudioOnlyMediaRequest(permission, details) || !showMessageBox) { callback(false); return; }
+    const origin = new URL(candidate).origin;
+    if (grantedAudioOrigins.has(origin)) { callback(true); return; }
+    let pending = pendingAudioPrompts.get(origin);
+    if (!pending) {
+      pending = Promise.resolve(showMessageBox({
+        type: "question",
+        title: t("允许访问麦克风？", "Allow Microphone Access?"),
+        message: t("本地插件请求使用麦克风进行录音。", "A local plugin is requesting microphone access to record audio."),
+        detail: origin,
+        buttons: [t("拒绝", "Deny"), t("允许", "Allow")],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })).then(answer => {
+        const allowed = answer?.response === 1 && getBackendUrl() === backendUrl;
+        if (allowed) grantedAudioOrigins.add(origin);
+        return allowed;
+      }, () => false).finally(() => {
+        if (pendingAudioPrompts.get(origin) === pending) pendingAudioPrompts.delete(origin);
+      });
+      pendingAudioPrompts.set(origin, pending);
+    }
+    void pending.then(allowed => callback(allowed));
+  }
+
+  return { checkPermission, requestPermission };
+}

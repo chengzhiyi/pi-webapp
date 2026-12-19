@@ -203,10 +203,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       try { return host.hosted?.hasActiveViews?.() ?? false; }
       catch { return true; }
     })();
+    const hasActiveHostedJobs = (() => {
+      try { return host.hosted?.hasActiveJobs?.() ?? false; }
+      catch { return true; }
+    })();
     const activeLogins = Boolean(logins.getActive());
     const subscriberCount = streams.size;
-    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || activeLogins || restarting || preparingUpdate;
-    return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, activeLogins, subscriberCount };
+    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || hasActiveHostedJobs || activeLogins || restarting || preparingUpdate;
+    return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, hasActiveHostedJobs, activeLogins, subscriberCount };
   };
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
   const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;

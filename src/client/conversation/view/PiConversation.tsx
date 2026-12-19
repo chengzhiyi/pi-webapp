@@ -868,6 +868,16 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
                 <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
+            {api.canToggleDock && <button className={floatingCss.action} type="button" data-floating-dock-toggle data-active={api.docked || undefined} aria-pressed={api.docked}
+              aria-label={api.docked ? t("切换为悬浮", "Float composer") : t("固定到底部", "Dock at bottom")}
+              title={api.docked ? t("切换为悬浮输入框", "Switch back to floating composer") : t("固定到底部，为底部工具栏留出空间", "Dock at bottom to reserve space below plugin content")}
+              onMouseDown={(event) => event.preventDefault()} onClick={api.toggleDock}>
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                {api.docked
+                  ? <><rect x="2.5" y="3" width="11" height="7" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M3 13h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></>
+                  : <><rect x="2.5" y="2.5" width="11" height="11" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M2.5 10.2h11" stroke="currentColor" strokeWidth="1.35" /><rect x="4.5" y="11.4" width="7" height="1.1" rx="0.55" fill="currentColor" /></>}
+              </svg>
+            </button>}
             <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
               <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
