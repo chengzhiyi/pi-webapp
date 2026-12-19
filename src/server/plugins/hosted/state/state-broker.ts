@@ -1,10 +1,12 @@
-import { lstat, mkdir, open, realpath, readdir, link, rename, unlink, copyFile, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath, readdir, link, rename, unlink, copyFile, rm, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HostedInvocation, HostedStateRecord } from "@chengzhiyi/pi-web-protocol";
 import { HostedPluginError, isMissing } from "../runtime/errors.ts";
 import { sha256 } from "./resources.ts";
 import { DEFAULT_WORKSPACE_FILES, type WorkspaceFileRule } from "../catalog/plugin-policies.ts";
+import { workspaceAssetMime } from "../views/workspace-asset.ts";
 import { atomicJson, boundedRead, privateDirectory, readJson, readJournal, withStorageLock } from "./storage.ts";
 
 const MAX_STATE = 192 * 1024 * 1024;
@@ -250,6 +252,73 @@ export class HostedStateBroker {
     const parent = await realpath(dirname(target));
     if (parent !== root && !parent.startsWith(root + sep)) throw new HostedPluginError("invalid_path", "Workspace directory changed");
     return { target, parent };
+  }
+  /** Read-only workspace file opener for capability-qualified HTTP streaming. Enforces rule allowlist, symlink/hardlink guards, and maxBytes. */
+  async openWorkspaceStream(cwd: string, relativePath: string): Promise<{ handle: FileHandle; size: number; mime: string } | null> {
+    if (typeof relativePath !== "string" || !relativePath || relativePath.length > 4096 || relativePath.includes("\\") || relativePath.includes("\0") || isAbsolute(relativePath) || win32.isAbsolute(relativePath)) {
+      throw new HostedPluginError("invalid_path", "Use a workspace-relative asset path", { status: 400 });
+    }
+    const rawParts = relativePath.split("/");
+    if (rawParts.some(seg => !seg || seg === "." || seg === "..")) {
+      throw new HostedPluginError("invalid_path", "Workspace asset path traversal is forbidden", { status: 400 });
+    }
+    if (rawParts.some(seg => seg.startsWith("."))) {
+      throw new HostedPluginError("invalid_path", "Hidden workspace files are not accessible", { status: 403 });
+    }
+    const lower = relativePath.toLowerCase();
+    const rule = this.files.find(item => lower.endsWith(item.extension));
+    if (!rule) {
+      throw new HostedPluginError("invalid_path", "Workspace file type is not allowed", { status: 403 });
+    }
+    const mime = workspaceAssetMime(rule);
+    const root = await realpath(cwd);
+    const target = resolve(root, relativePath);
+    const rel = relative(root, target);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new HostedPluginError("invalid_path", "Workspace path escapes root", { status: 403 });
+    }
+    let current = root;
+    const parts = rel.split(sep);
+    for (let i = 0; i < parts.length; i++) {
+      current = join(current, parts[i]!);
+      let info: Awaited<ReturnType<typeof lstat>>;
+      try { info = await lstat(current); }
+      catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+      if (info.isSymbolicLink() || (i < parts.length - 1 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1)) {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+    }
+    const parent = await realpath(dirname(target));
+    if (parent !== root && !parent.startsWith(root + sep)) {
+      throw new HostedPluginError("invalid_path", "Workspace directory changed", { status: 403 });
+    }
+    let handle: FileHandle;
+    try {
+      handle = await open(target, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      if (code === "ELOOP") {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+      throw error;
+    }
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink !== 1) {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+      if (stat.size > rule.maxBytes) {
+        throw new HostedPluginError("file_too_large", "Workspace file exceeds reviewed size limit", { status: 403 });
+      }
+      return { handle, size: stat.size, mime };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
   }
   private async listFiles(cwd: string, input: Record<string, unknown>): Promise<WorkspaceListResult> {
     const maxDepth = input.maxDepth === undefined ? DEFAULT_LIST_DEPTH : input.maxDepth;

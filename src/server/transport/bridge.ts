@@ -25,7 +25,8 @@ import { buildId } from "#contracts/build-info.ts";
 import type { PromptDelivery, QueuedPromptAction } from "#contracts/bridge-contract.ts";
 import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
-import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers } from "../plugins/hosted/views/routes.ts";
+import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
+import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
 
 import { readAssetManifest } from "./web-assets.ts";
 import { EventSubscribers } from "./event-subscribers.ts";
@@ -149,6 +150,97 @@ async function readAttachment(req: IncomingMessage): Promise<Buffer> {
 function publishedLoopbackOrigin(authority: string | undefined): string | undefined {
   if (!authority || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(authority)) return undefined;
   try { return new URL(`http://${authority}`).origin; } catch { return undefined; }
+}
+
+async function serveHostedWorkspaceAsset(
+  hosted: HostedBridgeHandlers | undefined,
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawPath: string,
+): Promise<void> {
+  const isHead = req.method === "HEAD";
+  const baseHeaders: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Accept-Ranges": "bytes",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": HOSTED_WORKSPACE_ASSET_CSP,
+  };
+  const replyError = (status: number, error: string, extraHeaders: Record<string, string> = {}) => {
+    const headers = { ...baseHeaders, ...extraHeaders };
+    if (isHead) {
+      res.writeHead(status, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(status, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error }));
+  };
+  if (!hosted?.workspaceAsset) {
+    replyError(404, "插件工作区资源不存在");
+    return;
+  }
+  let opened: HostedWorkspaceAssetStream | null;
+  try {
+    opened = await hosted.workspaceAsset(rawPath);
+  } catch (error) {
+    const detail = hostedHttpFailure(error);
+    const status = detail.status === 400 || detail.status === 403 ? detail.status : 404;
+    const message = detail.status === 400 ? "插件工作区路径无效" : detail.status === 403 ? "插件工作区资源访问被拒绝" : "插件工作区资源不可用";
+    replyError(status, message);
+    return;
+  }
+  if (!opened) {
+    replyError(404, "插件工作区资源不存在");
+    return;
+  }
+  const rangeHeader = req.headers.range;
+  let start = 0;
+  let end = opened.size - 1;
+  let status = 200;
+  const responseHeaders: Record<string, string> = {
+    ...baseHeaders,
+    "Content-Type": opened.mime,
+  };
+  if (rangeHeader !== undefined) {
+    const range = parseByteRange(rangeHeader, opened.size);
+    if (!range.ok) {
+      await opened.handle.close().catch(() => {});
+      res.writeHead(416, { ...baseHeaders, "Content-Range": `bytes */${opened.size}` });
+      res.end();
+      return;
+    }
+    start = range.start;
+    end = range.end;
+    status = 206;
+    responseHeaders["Content-Range"] = `bytes ${start}-${end}/${opened.size}`;
+    responseHeaders["Content-Length"] = String(end - start + 1);
+  } else {
+    responseHeaders["Content-Length"] = String(opened.size);
+  }
+  if (isHead || opened.size === 0) {
+    await opened.handle.close().catch(() => {});
+    res.writeHead(status, responseHeaders);
+    res.end();
+    return;
+  }
+  res.writeHead(status, responseHeaders);
+  const stream = opened.handle.createReadStream({ start, end, autoClose: true });
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    stream.destroy();
+    void opened.handle.close().catch(() => {});
+  };
+  res.once("close", () => {
+    if (!res.writableEnded) cleanup();
+  });
+  stream.once("error", () => {
+    cleanup();
+    if (!res.destroyed) res.destroy();
+  });
+  stream.pipe(res);
 }
 
 async function listen(server: Server, requestedPort: number, listenHost: string): Promise<number> {
@@ -286,7 +378,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         res.end(MERMAID_RENDERER_DOCUMENT);
         return;
       }
-      if (req.method === "GET" && path.startsWith("/hosted-plugins/")) {
+      if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/hosted-plugins/")) {
+        const rawTarget = req.url ?? "/";
+        const rawPath = rawTarget.startsWith("/") ? rawTarget.split(/[?#]/, 1)[0]! : path;
+        if (isHostedWorkspaceAssetPath(rawPath)) {
+          await serveHostedWorkspaceAsset(host.hosted, req, res, rawPath);
+          return;
+        }
+        if (req.method !== "GET") { json(res, 404, { error: "未找到" }); return; }
         try {
           const asset = await host.hosted?.asset(path);
           if (!asset) { json(res, 404, { error: "插件资源不存在" }); return; }

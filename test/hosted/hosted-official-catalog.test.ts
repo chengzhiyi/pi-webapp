@@ -73,7 +73,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       toolViews: [],
       panelAlias: { prefix: "scene3d:", kind: "editor", title: "3D Stage" },
     },
-    browser: { allow: ["clipboard-write", "fullscreen"] },
+    browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
@@ -123,6 +123,7 @@ test("the validator rejects malformed entries with the field that is wrong", () 
   reject(e => { e.policy.workspace.files[0].extension = "fig"; }, /files\[0\]\.extension has an invalid format/);
   reject(e => { e.policy.runtime.invokeTimeoutMs = 999_999; }, /invokeTimeoutMs must be an integer from 1000 to 180000/);
   reject(e => { e.policy.browser.wasm = "yes"; }, /browser\.wasm must be a boolean/);
+  reject(e => { e.policy.browser.media = "yes"; }, /browser\.media must be a boolean/);
   reject(e => { e.policy.secrets = { token: { provider: "github", scope: "repo", createUrl: "https://evil.example/new" } }; }, /createUrl must be an https URL on github\.com/);
   assert.doesNotThrow(() => parseCatalogEntry(entry(), where));
 });

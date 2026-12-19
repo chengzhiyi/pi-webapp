@@ -86,6 +86,10 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
   }
   const declarative = isDeclarativeFrontend(pkg.piWebapp.frontend);
   const actions = declarative ? [HOSTED_DECLARATIVE_RENDER_ACTION] : [];
+  const rawBrowser = pkg.piWebapp.browser as { wasm?: boolean; media?: boolean } | undefined;
+  const externalBrowser = rawBrowser && (rawBrowser.wasm !== undefined || rawBrowser.media !== undefined)
+    ? { ...(rawBrowser.wasm !== undefined ? { wasm: rawBrowser.wasm } : {}), ...(rawBrowser.media !== undefined ? { media: rawBrowser.media } : {}) }
+    : undefined;
   const policy: HostedPluginPolicy = {
     tools: {},
     readonlyActions: [],
@@ -98,7 +102,7 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
       toolViews: [...contribution.toolViews],
       panelAlias: { ...contribution.panelAlias },
     },
-    ...(pkg.piWebapp.browser?.wasm !== undefined ? { browser: { wasm: pkg.piWebapp.browser.wasm } } : {}),
+    ...(externalBrowser ? { browser: externalBrowser } : {}),
     ...(pkg.piWebapp.workspace ? { workspace: { files: pkg.piWebapp.workspace.files.map(f => ({ ...f })) } } : {}),
     ...(pkg.piWebapp.runtime?.invokeTimeoutMs !== undefined ? { runtime: { invokeTimeoutMs: Math.min(Math.max(pkg.piWebapp.runtime.invokeTimeoutMs, 1_000), 180_000) } } : {}),
     ...(pkg.piWebapp.downloads ? { downloads: { extensions: [...pkg.piWebapp.downloads.extensions], ...(pkg.piWebapp.downloads.maxBytes !== undefined ? { maxBytes: pkg.piWebapp.downloads.maxBytes } : {}) } } : {}),

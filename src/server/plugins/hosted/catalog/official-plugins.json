@@ -170,7 +170,7 @@
           "toolViews": [],
           "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" }
         },
-        "browser": { "allow": ["clipboard-write", "fullscreen"] },
+        "browser": { "media": true, "allow": ["clipboard-write", "fullscreen"] },
         "workspace": {
           "files": [
             { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" },

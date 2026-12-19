@@ -40,6 +40,8 @@ export interface HostedPluginCard {
   updateDiagnostic?: { hostVersion: string; checkedAt: string; status: "available" | "up-to-date" | "failed"; version?: string; message: string; code?: string };
   /** Manifest-only, integrity-qualified served documents, never arbitrary package paths. */
   documentUrl?: string; controllerUrl?: string; contribution?: HostedContribution;
+  /** Capability-qualified prefix for streaming workspace assets (`/hosted-plugins/<encodedId>/<assetToken>/workspace`). */
+  workspaceAssetPrefix?: string;
   /** Reviewed browser features the host delegates to this plugin's frames (iframe `allow`), e.g. a nested editor's microphone. */
   frameAllow?: string[];
 }
@@ -74,6 +76,8 @@ export interface HostedMount {
   palette?: HostedPalette;
   /** Current host overlay safe-area insets; new fields are optional for older hosts/frames. */
   safeAreaInsets?: HostedSafeAreaInsets;
+  /** Capability-qualified read-only streaming base URL for workspace assets in this session (`<prefix>/<sessionId>`). */
+  workspaceAssetBase?: string;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }

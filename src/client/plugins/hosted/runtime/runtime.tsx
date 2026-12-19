@@ -63,6 +63,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
   const [currentTheme, setTheme] = useState(theme);
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
+  const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
   const [safeAreaInsets, setSafeAreaInsets] = useState<HostedSafeAreaInsets>(() => ({ ...ZERO_SAFE_AREA_INSETS }));
   useEffect(() => {
     const observer = new MutationObserver(() => setTheme(theme()));
@@ -135,6 +136,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         theme: theme(),
         palette: hostedPalette(),
         ...(initialSafeArea ? { safeAreaInsets: initialSafeArea } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
         hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true },
       });
       client.listen();
@@ -151,7 +153,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
       // Do not issue a dispose RPC into a destroyed realm and retain a doomed timeout/port.
       void work.catch(() => {}).then(() => client.close()).catch(cause => console.error("Hosted view cleanup did not acknowledge edits", cause)).finally(() => frame.dispose());
     };
-  }, [card.pluginId, card.generation, card.documentUrl, card.controllerUrl, mount.sessionId, mount.kind, mount.contentId, attempt]);
+  }, [card.pluginId, card.generation, card.documentUrl, card.controllerUrl, workspaceAssetBase, mount.sessionId, mount.kind, mount.contentId, attempt]);
   useEffect(() => {
     void ready.current.then(() => {
       const target = adapter.current;
@@ -163,9 +165,10 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         theme: currentTheme,
         palette: hostedPalette(),
         ...(tracksSafeArea ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
-  }, [update, mount.locale, currentTheme, mount.visible, mount.title, tracksSafeArea, safeAreaInsets]);
+  }, [update, mount.locale, currentTheme, mount.visible, mount.title, tracksSafeArea, safeAreaInsets, workspaceAssetBase]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.

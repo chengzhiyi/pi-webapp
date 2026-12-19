@@ -1,5 +1,12 @@
+import type { FileHandle } from "node:fs/promises";
 import { HostedPluginError, failure } from "../runtime/errors.ts";
 import type { HostedActionInput, HostedManageInput } from "#contracts/hosted-plugins.ts";
+
+export interface HostedWorkspaceAssetStream {
+  handle: FileHandle;
+  size: number;
+  mime: string;
+}
 
 export interface HostedBridgeHandlers {
   inventory(): Promise<unknown>;
@@ -18,6 +25,8 @@ export interface HostedBridgeHandlers {
   /** True when host-run plugin toolchain jobs are queued or running and should block idle auto-stop/restart. */
   hasActiveJobs?(): boolean;
   asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
+  /** Capability-qualified read-only workspace binary/text asset stream; null when token, session, or file is absent. */
+  workspaceAsset?(rawPath: string): Promise<HostedWorkspaceAssetStream | null>;
 }
 export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
