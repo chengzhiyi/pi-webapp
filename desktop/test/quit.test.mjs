@@ -48,11 +48,21 @@ test("returning from a stop failure permits a later quit attempt", async () => {
   assert.equal(await confirmDesktopQuit(f.options), true);
 });
 
-test("an attached desktop can exit without probing or stopping the shared service", async () => {
-  const f = fixture([1]); f.backend.owned = false;
+test("an attached desktop exits immediately without prompting or stopping the shared service", async () => {
+  const f = fixture([]); f.backend.owned = false;
   assert.equal(await confirmDesktopQuit(f.options), true);
   assert.equal(f.stops, 0);
-  assert.equal(f.prompts.length, 1);
+  assert.equal(f.prompts.length, 0);
+});
+
+test("an attached desktop still checks staged native update safety before exiting", async () => {
+  let checks = 0;
+  const f = fixture([], { updater: { assertQuitSafe: async () => { checks++; throw new Error("bundled backend still live"); } } });
+  f.backend.owned = false;
+  await assert.rejects(confirmDesktopQuit(f.options), /bundled backend still live/);
+  assert.equal(checks, 1);
+  assert.equal(f.stops, 0);
+  assert.equal(f.prompts.length, 0);
 });
 
 test("desktop-only recovery never bypasses staged native update protection", async () => {

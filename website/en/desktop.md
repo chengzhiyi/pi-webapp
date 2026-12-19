@@ -58,7 +58,7 @@ Quitting asks **是否同时停止后台服务？** ("Also stop the background s
 | **仅关窗口，后台继续** | Close the window only. The service, running chats and terminals keep going. Stop it later with `pi-webapp stop`, or reopen the app. |
 | **停止服务并退出** | Stop the service and quit. This ends all running chats and terminals, and disconnects any browser using the service. |
 
-If the app is connected to a service it didn't start, quitting says **当前连接的是已有服务，关闭桌面不会停止它** ("this is an existing service; closing the desktop won't stop it") and only closes the window.
+If the app is connected to a service it didn't start, quitting closes the window directly without showing a confirmation dialog and leaves that existing service running.
 
 ## When the app can't connect to the existing service {#cannot-connect}
 
