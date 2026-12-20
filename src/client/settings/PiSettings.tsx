@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { WebLocalizedText } from "@chengzhiyi/pi-web-protocol";
 import type { ConfigKind, ConfigScope, ConfigView, CustomProviderInput, LoginMethod, LoginView, ProviderModelChange, ProviderModelsView, ProviderView } from "../bridge/pi-bridge.ts";
+import type { SettingsSectionContribution } from "../../contracts/workbench.ts";
+import { PluginBoundary } from "../plugins/plugin-runtime.tsx";
 import { PiProviderSettings } from "./PiProviderSettings.tsx";
 import { AppearanceRow } from "#client/settings/AppearanceRow.tsx";
 import { LanguageRow } from "#client/settings/LanguageRow.tsx";
@@ -14,6 +17,9 @@ import "./pi-settings.css";
 interface Props extends AppUpdateActions {
   onBack: () => void;
   setupMode?: boolean;
+  initialSection?: string;
+  pluginSections?: readonly { pluginId: string; section: SettingsSectionContribution }[];
+  invokePluginAction: (pluginId: string, action: string, input?: Record<string, unknown>) => Promise<unknown>;
   getConfig: () => Promise<ConfigView>;
   updateConfig: (kind: ConfigKind, scope: ConfigScope, action: "add" | "remove", value: string) => Promise<ConfigView>;
   getProviders: () => Promise<ProviderView[]>;
@@ -29,25 +35,38 @@ interface Props extends AppUpdateActions {
   refreshModels: () => Promise<void>;
 }
 
-type SectionId = "general" | "models" | ConfigKind;
-
 export function PiSettings(props: Props) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
+  const localized = (value: WebLocalizedText) => typeof value === "string" ? value : value[locale];
   const resources: Array<{ kind: ConfigKind; title: string; hint: string; placeholder: string }> = [
     { kind: "packages", title: t("包与扩展", "Packages & extensions"), hint: t("包可以包含扩展和技能；本地扩展也可以单独加载。", "Packages can contain extensions and skills; local extensions can also be loaded separately."), placeholder: t("npm 包名、Git 地址或本地目录", "npm package, Git URL, or local directory") },
     { kind: "skills", title: t("技能", "Skills"), hint: t("Pi 已发现和加载的技能。", "Skills discovered and loaded by Pi."), placeholder: t("SKILL.md 文件或目录路径", "SKILL.md file or directory path") },
   ];
-  const sections = [{ id: "general", label: t("通用设置", "General") }, { id: "models", label: t("模型", "Models") }, ...resources.map(({ kind, title }) => ({ id: kind, label: kind === "packages" ? t("包与扩展", "Packages") : title }))];
+  const builtinSections = [{ id: "general", label: t("通用设置", "General") }, { id: "models", label: t("模型", "Models") }, ...resources.map(({ kind, title }) => ({ id: kind, label: kind === "packages" ? t("包与扩展", "Packages") : title }))];
+  const builtinIds = new Set(builtinSections.map((item) => item.id));
+  const pluginSections = (props.pluginSections ?? []).filter(({ section }) => !builtinIds.has(section.id));
+  const sections = [...builtinSections, ...pluginSections.map(({ section }) => ({ id: section.id, label: localized(section.label) }))];
   const { onBack, getConfig, updateConfig } = props;
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [drafts, setDrafts] = useState<Record<ConfigKind, string>>({ packages: "", extensions: "", skills: "" });
-  const [active, setActive] = useState<SectionId>(props.setupMode ? "models" : "general");
+  const [active, setActive] = useState<string>(props.initialSection ?? (props.setupMode ? "models" : "general"));
+  const lastInitialSection = useRef(props.initialSection);
+  const lastSetupMode = useRef(props.setupMode);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => { if (props.setupMode) setActive("models"); }, [props.setupMode]);
+  useEffect(() => {
+    if (props.initialSection !== lastInitialSection.current) {
+      lastInitialSection.current = props.initialSection;
+      if (props.initialSection) setActive(props.initialSection);
+    }
+    if (props.setupMode !== lastSetupMode.current) {
+      lastSetupMode.current = props.setupMode;
+      if (props.setupMode) setActive("models");
+    }
+  }, [props.initialSection, props.setupMode]);
 
   useEffect(() => {
     let alive = true;
@@ -87,7 +106,8 @@ export function PiSettings(props: Props) {
     setActive("packages");
     setError("");
   };
-  return <SettingsPanel title={t("Pi 设置", "Pi Settings")} sections={sections} activeId={active} onSelect={(id) => { setActive(id as SectionId); setError(""); }} onClose={onBack}>
+  const activePluginSection = pluginSections.find(({ section }) => section.id === active);
+  return <SettingsPanel title={t("Pi 设置", "Pi Settings")} sections={sections} activeId={active} onSelect={(id) => { setActive(id); setError(""); }} onClose={onBack}>
     {active === "general" && <div className="pi-settings-content"><h2>{t("通用设置", "General")}</h2><p className="pi-settings-intro">{t("调整网页的显示方式。", "Choose how the web interface appears.")}</p><div className="pi-settings-general"><LanguageRow /><AppearanceRow /><UpdateRow getUpdate={props.getUpdate} getRunningVersion={props.getRunningVersion} setUpdateChannel={props.setUpdateChannel} cancelUpdate={props.cancelUpdate} update={props.update} /><HelpRow /></div></div>}
     {active === "models" && <PiProviderSettings setupMode={props.setupMode} onReturnToConversation={onBack} getProviders={props.getProviders} getProviderModels={props.getProviderModels} updateProviderModel={props.updateProviderModel} logoutProvider={props.logoutProvider} addCustomProvider={props.addCustomProvider} startLogin={props.startProviderLogin} getLogin={props.getProviderLogin} getActiveLogin={props.getActiveProviderLogin} respondLogin={props.respondProviderLogin} cancelLogin={props.cancelProviderLogin} refreshModels={props.refreshModels} />}
     {section && <div className="pi-settings-content" key={section.kind}>
@@ -122,5 +142,11 @@ export function PiSettings(props: Props) {
         </section>}
       </>}
     </div>}
+    {activePluginSection && (() => {
+      const SectionComponent = activePluginSection.section.component;
+      return <PluginBoundary key={`${activePluginSection.pluginId}/${activePluginSection.section.id}`} id={activePluginSection.pluginId}>
+        <SectionComponent locale={locale} invokePluginAction={props.invokePluginAction} closeSettings={onBack} />
+      </PluginBoundary>;
+    })()}
   </SettingsPanel>;
 }
