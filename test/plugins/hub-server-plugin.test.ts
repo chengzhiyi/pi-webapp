@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { BUILTIN_IDS } from "../../src/contracts/plugins.ts";
 import { builtinServerPlugins } from "../../src/plugins/builtin/server.ts";
 import type { HubStatusView } from "../../src/plugins/builtin/hub/contract/types.ts";
@@ -12,6 +15,7 @@ import {
   deriveIrohEd25519PublicKeyHex,
 } from "../../src/plugins/builtin/hub/server/auth-controller.ts";
 import { HubDaemonSupervisor } from "../../src/plugins/builtin/hub/server/daemon-supervisor.ts";
+import { platformKey } from "../../src/plugins/builtin/hub/server/pi-link-provisioner.ts";
 import { createHubPlugin } from "../../src/plugins/builtin/hub/server/plugin.ts";
 import {
   HubStateStore,
@@ -21,6 +25,8 @@ import {
 import { PluginPreferences } from "../../src/server/plugins/registry/preferences.ts";
 import { ServerPluginRegistry } from "../../src/server/plugins/registry/registry.ts";
 import type { PluginRequestContext, ServerPlugin } from "../../src/server/plugins/registry/server-plugin.ts";
+
+const execFileAsync = promisify(execFile);
 
 const SECRET_TOKEN = "super_secret_device_token_abc123";
 const SECRET_IROH_KEY = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
@@ -669,4 +675,315 @@ test("daemon_supervisor_backoff_caps_after_max_crashes", async (t) => {
     .filter((n) => Number.isInteger(n) && n > 0);
   // 1 initial launch + maxRestarts (2) = 3 total launches, never unbounded.
   assert.equal(pids.length, 3);
+});
+
+test("daemon_errors_and_open_errors_redact_known_secrets", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-redact-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  // 1. Premature-exit stderr leaking raw device_token must be redacted in /api/hub/status.
+  const failingBin = join(binDir, "pi-link");
+  await writeFile(
+    failingBin,
+    `#!/usr/bin/env node\nprocess.stderr.write("boom token=${SECRET_TOKEN}\\n");\nprocess.exit(1);\n`,
+    "utf8",
+  );
+  await chmod(failingBin, 0o755);
+
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url));
+
+  const failingPort = await getFreePort();
+  const failingPlugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort: failingPort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(failingPort), PI_LINK_BIN: failingBin },
+  });
+  t.after(() => failingPlugin.close?.());
+
+  const statusRes = await dispatchPlugin(failingPlugin, "/api/hub/status");
+  assert.equal(statusRes.status, 200);
+  const statusView = statusRes.body as HubStatusView;
+  assert.equal(statusView.daemon.state, "error");
+  assert.ok(statusView.daemon.error?.includes("[REDACTED]"));
+  assert.equal(statusView.daemon.error?.includes(SECRET_TOKEN), false);
+
+  // 2. /local/open error body leaking raw device_token must be redacted in /api/hub/machine-open.
+  const mockBridge = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: MACHINE_ID,
+        machine_name: "ext",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: hub.url,
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/open") {
+      sendJson(res, 502, { error: `upstream failed token=${SECRET_TOKEN}` });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => mockBridge.close());
+
+  const openPlugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort: mockBridge.port,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(mockBridge.port) },
+  });
+  t.after(() => openPlugin.close?.());
+
+  // Populate knownSecrets via status first.
+  const extStatus = await dispatchPlugin(openPlugin, "/api/hub/status");
+  assert.equal(extStatus.status, 200);
+  const openRes = await dispatchPlugin(openPlugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
+  assert.equal(openRes.status, 502);
+  const serialized = JSON.stringify(openRes.body);
+  assert.ok(serialized.includes("[REDACTED]"));
+  assert.equal(serialized.includes(SECRET_TOKEN), false);
+});
+
+test("status_polling_does_not_reset_backoff_or_bypass_max_restarts", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-poll-backoff-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "poll-crash.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath, exitAfterMs: 100 });
+  const bridgePort = await getFreePort();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
+    supervisorOptions: {
+      baseBackoffMs: 250,
+      maxBackoffMs: 500,
+      maxRestarts: 1,
+      readyPollIntervalMs: 20,
+      readyTimeoutMs: 2000,
+    },
+  });
+  t.after(() => plugin.close?.());
+
+  const readPids = async () =>
+    (await readFile(pidLogPath, "utf8").catch(() => ""))
+      .split(/\r?\n/)
+      .map((line) => Number(line.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+
+  // Initial status starts launch #1.
+  const first = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal((first.body as HubStatusView).daemon.state, "running");
+  assert.equal((await readPids()).length, 1);
+
+  // Wait for launch #1 to exit into backoff window (250ms), then poll repeatedly.
+  await waitForPidExit((await readPids())[0]!);
+  await dispatchPlugin(plugin, "/api/hub/status");
+  await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal((await readPids()).length, 1, "passive status polls must not cancel backoff timer and respawn immediately");
+
+  // Wait for the single allowed retry (#2) to launch, crash, and exhaust maxRestarts.
+  const deadline = Date.now() + 2000;
+  let lastView: HubStatusView | null = null;
+  while (Date.now() < deadline) {
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    lastView = res.body as HubStatusView;
+    if ((await readPids()).length >= 2 && lastView.daemon.state === "error") break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.equal(lastView?.daemon.state, "error");
+  assert.equal((await readPids()).length, 2);
+
+  // Further passive status polls must NOT bypass maxRestarts.
+  await dispatchPlugin(plugin, "/api/hub/status");
+  await dispatchPlugin(plugin, "/api/hub/status");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal((await readPids()).length, 2);
+});
+
+test("concurrent_logout_and_capability_toggle_leaves_clean_state_and_no_orphans", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-logout-race-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "race.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath });
+  const bridgePort = await getFreePort();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url, { autoStartRemoteLink: false }));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
+  });
+  t.after(() => plugin.close?.());
+
+  await Promise.all([
+    dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true }),
+    dispatchPlugin(plugin, "/api/hub/logout"),
+  ]);
+
+  assert.deepEqual(await store.readHubState(), { ok: true, value: null });
+  assert.deepEqual(await store.readPiLinkConfig(), { ok: true, value: null });
+  const statusRes = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal((statusRes.body as HubStatusView).authState, "logged_out");
+  assert.equal((statusRes.body as HubStatusView).daemon.state, "stopped");
+
+  const pids = (await readFile(pidLogPath, "utf8").catch(() => ""))
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  for (const pid of pids) {
+    await waitForPidExit(pid);
+  }
+});
+
+test("toggle_off_during_download_then_toggle_on_recovers_and_starts_daemon", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-dl-toggle-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const fixtureDir = await makeTempDir("pi-hub-dl-fixture-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(fixtureDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(fixtureDir, "dl.pids");
+  await writeFakePiLink(fixtureDir, { pidLogPath });
+  const archivePath = join(fixtureDir, "pi-link.tar.gz");
+  await execFileAsync("tar", ["-czf", archivePath, "-C", fixtureDir, "pi-link"]);
+  const archiveBuffer = await readFile(archivePath);
+  const archiveSha256 = createHash("sha256").update(archiveBuffer).digest("hex");
+
+  let downloadStartedResolve!: () => void;
+  const downloadStarted = new Promise<void>((resolve) => { downloadStartedResolve = resolve; });
+  let releaseDownload!: () => void;
+  const downloadGate = new Promise<void>((resolve) => { releaseDownload = resolve; });
+
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const baseHubHandler = createMockHubHandler(hubState);
+  const currentKey = platformKey();
+  const hub = await startHttpServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/downloads/pi-link/manifest.json") {
+      sendJson(res, 200, {
+        version: "0.2.0",
+        platforms: {
+          [currentKey]: {
+            url: `${hub.url}/downloads/pi-link/pi-link.tar.gz`,
+            sha256: archiveSha256,
+            size: archiveBuffer.length,
+          },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/downloads/pi-link/pi-link.tar.gz") {
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": archiveBuffer.length,
+      });
+      const half = Math.max(1, Math.floor(archiveBuffer.length / 2));
+      res.write(archiveBuffer.subarray(0, half));
+      downloadStartedResolve();
+      await downloadGate;
+      res.end(archiveBuffer.subarray(half));
+      return;
+    }
+    baseHubHandler(req, res);
+  });
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const bridgePort = await getFreePort();
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url, { autoStartRemoteLink: false }));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort) },
+  });
+  t.after(() => plugin.close?.());
+
+  // 1. Toggle ON starts background download; wait until it enters "downloading".
+  await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
+  await downloadStarted;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  // 2. Toggle OFF cancels epoch and resets transient downloading state to "idle".
+  const offRes = await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: false });
+  assert.equal(offRes.status, 200);
+  assert.equal((offRes.body as HubStatusView).provision.state, "idle");
+
+  // 3. Toggle ON while download is still in flight must NOT deadlock in "downloading".
+  const onAgainRes = await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
+  assert.equal(onAgainRes.status, 200);
+
+  releaseDownload();
+
+  const deadline = Date.now() + 4000;
+  let finalView: HubStatusView | null = null;
+  while (Date.now() < deadline) {
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    finalView = res.body as HubStatusView;
+    if (finalView.provision.state === "ready" && finalView.daemon.state === "running") break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(finalView?.provision.state, "ready");
+  assert.equal(finalView?.daemon.state, "running");
+
+  await plugin.close?.();
+  const pids = (await readFile(pidLogPath, "utf8").catch(() => ""))
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  assert.ok(pids.length >= 1);
+  for (const pid of pids) await waitForPidExit(pid);
 });

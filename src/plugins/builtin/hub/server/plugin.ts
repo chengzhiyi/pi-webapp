@@ -85,13 +85,17 @@ function idleProvision(): HubProvisionStatus {
   };
 }
 
-function mapDaemonStatus(snap: DaemonSupervisorSnapshot, exposureOverride?: LocalExposureState): HubDaemonStatus {
+function mapDaemonStatus(
+  snap: DaemonSupervisorSnapshot,
+  redact: (text: string) => string,
+  exposureOverride?: LocalExposureState,
+): HubDaemonStatus {
   return {
     state: snap.state === "port_conflict" ? "error" : snap.state,
     pid: snap.pid,
     exposure: exposureOverride ?? snap.exposure,
     bridgeReachable: snap.bridgeReachable,
-    error: snap.error ? redactHubSecrets(snap.error) : null,
+    error: snap.error ? redact(snap.error) : null,
   };
 }
 
@@ -134,6 +138,7 @@ class HubPluginController {
       env,
       fetchImpl: options.fetchImpl,
       spawnImpl: options.spawnImpl,
+      getSecrets: () => this.knownSecrets,
       ...options.supervisorOptions,
     });
     this.auth = new HubAuthController({
@@ -153,7 +158,7 @@ class HubPluginController {
         this.lastAuthError = null;
         const epoch = ++this.lifecycleEpoch;
         if (state.capabilities?.remoteLink.enabled && state.autoStartRemoteLink) {
-          void this.enqueueReconcile(state, config, epoch);
+          void this.enqueueReconcile(state, config, epoch, false);
         }
       },
       onError: (message) => {
@@ -224,6 +229,7 @@ class HubPluginController {
   async disable(): Promise<void> {
     this.lifecycleEpoch += 1;
     this.reconcileEpoch += 1;
+    this.resetTransientProvisionStatus();
     this.auth.cancelLogin();
     await this.runSerialized(async () => {
       await this.supervisor.stop();
@@ -241,6 +247,13 @@ class HubPluginController {
 
   private redact(text: string): string {
     return redactHubSecrets(text, this.knownSecrets);
+  }
+
+  private resetTransientProvisionStatus(): void {
+    const s = this.provisionStatus.state;
+    if (s === "checking" || s === "downloading" || s === "verifying" || s === "extracting") {
+      this.provisionStatus = idleProvision();
+    }
   }
 
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -287,7 +300,11 @@ class HubPluginController {
     }
 
     const enabled = body.enabled;
+    const lifeEpoch = this.lifecycleEpoch;
     const outcome = await this.runSerialized(async (): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
+      if (this.closed || lifeEpoch !== this.lifecycleEpoch) {
+        return { ok: false, status: 409, error: "登录状态已变更，请重试" };
+      }
       if (this.revoked) {
         return { ok: false, status: 409, error: this.revokedError ?? "此设备已被吊销，请重新登录" };
       }
@@ -303,9 +320,10 @@ class HubPluginController {
       await this.store.writeHubState(updated);
       const reconcileEpoch = ++this.reconcileEpoch;
       if (!enabled) {
+        this.resetTransientProvisionStatus();
         await this.supervisor.stop();
       } else if (updated.capabilities?.remoteLink.enabled) {
-        await this.reconcileRemoteLinkLocked(updated, cfgRes.value, this.lifecycleEpoch, reconcileEpoch);
+        await this.reconcileRemoteLinkLocked(updated, cfgRes.value, lifeEpoch, reconcileEpoch, false);
       }
       return { ok: true };
     });
@@ -355,8 +373,8 @@ class HubPluginController {
     this.inFlightRefresh = null;
     await this.runSerialized(async () => {
       await this.supervisor.stop();
+      await this.store.clearLogoutState();
     });
-    await this.store.clearLogoutState();
   }
 
   private async buildUnauthenticatedStatus(): Promise<HubStatusView> {
@@ -375,7 +393,7 @@ class HubPluginController {
       capabilities: null,
       pendingLogin,
       provision: this.provisionStatus,
-      daemon: mapDaemonStatus(this.supervisor.snapshot(), exposure),
+      daemon: mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure),
       relayUrls: [],
       error: this.lastAuthError ? this.redact(this.lastAuthError) : null,
       lastSyncedAt: null,
@@ -397,7 +415,7 @@ class HubPluginController {
         capabilities: null,
         pendingLogin: this.auth.getPendingLogin(),
         provision: this.provisionStatus,
-        daemon: mapDaemonStatus(this.supervisor.snapshot(), exposure),
+        daemon: mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure),
         relayUrls: [],
         error: this.redact(stateRes.error),
         lastSyncedAt: null,
@@ -425,7 +443,7 @@ class HubPluginController {
         capabilities: state.capabilities,
         pendingLogin: this.auth.getPendingLogin(),
         provision: this.provisionStatus,
-        daemon: mapDaemonStatus(this.supervisor.snapshot(), exposure),
+        daemon: mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure),
         relayUrls: this.cachedRelayUrls,
         error: this.redact(cfgRes.ok ? "Missing pi-link.json configuration." : cfgRes.error),
         lastSyncedAt: state.lastSyncedAt,
@@ -453,7 +471,7 @@ class HubPluginController {
         capabilities: state.capabilities,
         pendingLogin: this.auth.getPendingLogin(),
         provision: this.provisionStatus,
-        daemon: mapDaemonStatus(this.supervisor.snapshot(), exposure),
+        daemon: mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure),
         relayUrls: this.cachedRelayUrls,
         error: this.revokedError ? this.redact(this.revokedError) : null,
         lastSyncedAt: state.lastSyncedAt,
@@ -472,6 +490,7 @@ class HubPluginController {
       this.revoked = true;
       this.revokedError = this.redact(refresh.error);
       this.reconcileEpoch += 1;
+      this.resetTransientProvisionStatus();
       await this.runSerialized(async () => {
         await this.supervisor.stop();
       });
@@ -487,7 +506,7 @@ class HubPluginController {
         capabilities: state.capabilities,
         pendingLogin: this.auth.getPendingLogin(),
         provision: this.provisionStatus,
-        daemon: mapDaemonStatus(this.supervisor.snapshot(), exposure),
+        daemon: mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure),
         relayUrls: this.cachedRelayUrls,
         error: this.revokedError,
         lastSyncedAt: state.lastSyncedAt,
@@ -516,9 +535,10 @@ class HubPluginController {
         };
         await this.store.writeHubState(merged);
         if (merged.capabilities?.remoteLink.enabled && merged.autoStartRemoteLink) {
-          await this.reconcileRemoteLinkLocked(merged, config, epoch, this.reconcileEpoch);
+          await this.reconcileRemoteLinkLocked(merged, config, epoch, this.reconcileEpoch, true);
         } else {
           this.reconcileEpoch += 1;
+          this.resetTransientProvisionStatus();
           await this.supervisor.stop();
         }
         return merged;
@@ -538,7 +558,7 @@ class HubPluginController {
     const exposure: LocalExposureState = remoteLinkEnabled
       ? await this.supervisor.checkLocalExposure()
       : "disabled";
-    const daemon = mapDaemonStatus(this.supervisor.snapshot(), exposure);
+    const daemon = mapDaemonStatus(this.supervisor.snapshot(), (text) => this.redact(text), exposure);
     return {
       authState,
       hubUrl: effectiveState.hubUrl,
@@ -566,9 +586,9 @@ class HubPluginController {
     return job;
   }
 
-  private enqueueReconcile(state: HubState, config: PiLinkConfig, lifeEpoch: number): Promise<void> {
+  private enqueueReconcile(state: HubState, config: PiLinkConfig, lifeEpoch: number, passive: boolean): Promise<void> {
     const recEpoch = this.reconcileEpoch;
-    return this.runSerialized(() => this.reconcileRemoteLinkLocked(state, config, lifeEpoch, recEpoch));
+    return this.runSerialized(() => this.reconcileRemoteLinkLocked(state, config, lifeEpoch, recEpoch, passive));
   }
 
   private async reconcileRemoteLinkLocked(
@@ -576,6 +596,7 @@ class HubPluginController {
     config: PiLinkConfig,
     lifeEpoch: number,
     recEpoch: number,
+    passive: boolean,
   ): Promise<void> {
     if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
       return;
@@ -606,11 +627,14 @@ class HubPluginController {
       if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
         return;
       }
-      await this.supervisor.ensureRunning({
-        binaryPath: existingBinary.path,
-        configPath: this.store.piLinkConfigPath,
-        machineId: config.machine_id,
-      });
+      await this.supervisor.ensureRunning(
+        {
+          binaryPath: existingBinary.path,
+          configPath: this.store.piLinkConfigPath,
+          machineId: config.machine_id,
+        },
+        { passive },
+      );
       return;
     }
 
@@ -632,11 +656,21 @@ class HubPluginController {
           if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
             return;
           }
-          await this.supervisor.ensureRunning({
+          this.provisionStatus = {
+            state: "ready",
+            progressPercent: 100,
+            version: resolved.version,
             binaryPath: resolved.path,
-            configPath: this.store.piLinkConfigPath,
-            machineId: config.machine_id,
-          });
+            error: null,
+          };
+          await this.supervisor.ensureRunning(
+            {
+              binaryPath: resolved.path,
+              configPath: this.store.piLinkConfigPath,
+              machineId: config.machine_id,
+            },
+            { passive },
+          );
         });
       })
       .catch((error) => {

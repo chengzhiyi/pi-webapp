@@ -56,6 +56,7 @@ export interface HubDaemonSupervisorOptions {
   maxRestarts?: number;
   stabilityMs?: number;
   isPidAlive?: (pid: number) => boolean;
+  getSecrets?: () => readonly string[];
 }
 
 type BridgeProbeResult =
@@ -149,6 +150,7 @@ export class HubDaemonSupervisor {
   private readonly maxRestarts: number;
   private readonly stabilityMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
+  private readonly getSecrets?: () => readonly string[];
 
   private opChain: Promise<void> = Promise.resolve();
   private generation = 0;
@@ -180,6 +182,7 @@ export class HubDaemonSupervisor {
     this.maxRestarts = options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
     this.stabilityMs = options.stabilityMs ?? DEFAULT_STABILITY_MS;
     this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+    this.getSecrets = options.getSecrets;
   }
 
   snapshot(): DaemonSupervisorSnapshot {
@@ -249,7 +252,10 @@ export class HubDaemonSupervisor {
     });
   }
 
-  ensureRunning(target: DaemonStartTarget): Promise<DaemonSupervisorSnapshot> {
+  ensureRunning(target: DaemonStartTarget, options: { passive?: boolean } = {}): Promise<DaemonSupervisorSnapshot> {
+    if (options.passive) {
+      return this.runExclusive(() => this.ensureRunningPassiveInternal(target));
+    }
     const gen = ++this.generation;
     this.desired = target;
     this.restartAttempts = 0;
@@ -286,7 +292,7 @@ export class HubDaemonSupervisor {
           detail = text;
         }
       }
-      throw new Error(`Failed to open remote machine: ${redactHubSecrets(detail)}`);
+      throw new Error(`Failed to open remote machine: ${this.redact(detail)}`);
     }
     const payload = await response.json();
     if (
@@ -302,6 +308,41 @@ export class HubDaemonSupervisor {
       linkType: payload.link_type,
       targetMachineName: payload.target_machine_name,
     };
+  }
+
+  private redact(text: string): string {
+    return redactHubSecrets(text, this.getSecrets?.() ?? []);
+  }
+
+  private isSameTarget(target: DaemonStartTarget): boolean {
+    return (
+      this.desired !== null &&
+      this.desired.machineId.toLowerCase() === target.machineId.toLowerCase() &&
+      this.desired.configPath === target.configPath &&
+      this.desired.binaryPath === target.binaryPath
+    );
+  }
+
+  private async ensureRunningPassiveInternal(target: DaemonStartTarget): Promise<DaemonSupervisorSnapshot> {
+    if (this.isSameTarget(target)) {
+      if (this.restartTimer !== null || this.restartAttempts > this.maxRestarts) {
+        return this.snapshot();
+      }
+      if (this.mode === "managed" && this.isManagedChildAlive()) {
+        return this.snapshot();
+      }
+      if (this.mode === "external" && this.state === "running") {
+        return this.snapshot();
+      }
+      if (this.state === "error" || this.state === "port_conflict") {
+        return this.snapshot();
+      }
+    }
+    const gen = ++this.generation;
+    this.desired = target;
+    this.restartAttempts = 0;
+    this.clearTimers();
+    return this.ensureRunningInternal(target, gen);
   }
 
   private resolveAgentDir(): string {
@@ -446,7 +487,7 @@ export class HubDaemonSupervisor {
       this.childStarting = false;
       this.mode = "none";
       this.state = "error";
-      this.error = redactHubSecrets(error instanceof Error ? error.message : String(error));
+      this.error = this.redact(error instanceof Error ? error.message : String(error));
       return this.snapshot();
     }
 
@@ -493,7 +534,7 @@ export class HubDaemonSupervisor {
         this.state = "error";
         this.bridgeReachable = false;
         const tail = this.stderrTail.trim();
-        this.error = redactHubSecrets(
+        this.error = this.redact(
           spawnFailure.error
             ? `Failed to start pi-link daemon: ${spawnFailure.error.message}`
             : `pi-link daemon exited prematurely (code=${child.exitCode ?? "null"}, signal=${child.signalCode ?? "null"})${tail ? `: ${tail}` : ""}`,
@@ -553,7 +594,7 @@ export class HubDaemonSupervisor {
       this.mode = "none";
       this.state = "error";
       this.bridgeReachable = false;
-      this.error = redactHubSecrets(
+      this.error = this.redact(
         `pi-link 后台进程多次异常退出（code=${code ?? "null"}, signal=${signal ?? "null"}），已停止自动重启`,
       );
       return;
