@@ -20,7 +20,7 @@ import { workspacePreviewPath } from "#ui/workspace-path.ts";
 import { PluginPanel, PluginPanelExpand, usePluginPanel } from "../plugins/PluginPanel.tsx";
 import { dockPaneIds, getPane, getTab } from "#ui/shared/dockkit/index.ts";
 import { randomUUID } from "../bridge/random-uuid.ts";
-import { PluginInteraction, PluginSlot, PluginToolView, useWebPlugins } from "../plugins/plugin-runtime.tsx";
+import { PluginBoundary, PluginInteraction, PluginSlot, PluginToolView, useWebPlugins } from "../plugins/plugin-runtime.tsx";
 import { useHostedPlugins } from "../plugins/hosted/runtime/runtime.tsx";
 import { ExecuteApprovalPrompt } from "../plugins/hosted/ui/ExecuteApprovalPrompt.tsx";
 import { hostedFrames } from "../plugins/hosted/runtime/frame-adapter.ts";
@@ -88,12 +88,15 @@ export function PiApp() {
   useErrorToast("hosted-runtime", hosted.error);
   useErrorToast("plugin-load", pluginErrors.length ? `${t("插件加载失败", "Plugin load failed")}: ${pluginErrors.length}` : null, pluginErrors.join("\n"), t("诊断信息", "Diagnostics"));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const recovery = useMemo(() => drawingRecovery(() => setPluginsOpen(true)), []);
   // Backend rejects duplicate tool ownership; the compatibility card contains no editor.
   const activePlugins = [...v1Plugins, ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
     existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool))))];
   const plugins = activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery];
+  const pluginSettingsSections = plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section })));
+  const pluginSidebarFooterItems = plugins.flatMap(plugin => (plugin.definition.workbench?.sidebarFooterItems ?? []).map(item => ({ pluginId: plugin.id, instanceId: plugin.instanceId, item })));
   const inactivePlugins = useMemo(() => [...bridge.disabledPlugins, ...hosted.inactivePlugins], [bridge.disabledPlugins, hosted.inactivePlugins]);
   const panel = usePluginPanel(bridge.session?.sessionId, inactivePlugins);
   const panelId = panel.panelId;
@@ -101,8 +104,13 @@ export function PiApp() {
   useEffect(() => {
     if (needsModelSetup) setSettingsOpen(true);
   }, [needsModelSetup]);
+  const openSettings = useCallback((sectionId?: string) => {
+    setSettingsSection(sectionId);
+    setSettingsOpen(true);
+  }, []);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
+    setSettingsSection(undefined);
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"].pi-settings-sidebar')?.focus());
   }, []);
   const [layout, setLayout] = useState<LayoutInfo>(() => ({
@@ -280,9 +288,15 @@ export function PiApp() {
   const renderSidebarSlot = (key: string, owner: any, options?: { fallback?: React.ReactNode }) => {
     if (key === "sidebar.brand.mark") return <PiLogo size={24} />;
     if (key === "sidebar.brand.name") return <span>pi-webapp</span>;
-    if (key === "sidebar.footer.action") return <PiUpdateShortcut wide={owner.wide} hideError={settingsOpen} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} />;
+    if (key === "sidebar.footer.action") return <>
+      <PiUpdateShortcut wide={owner.wide} hideError={settingsOpen} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} />
+      {pluginSidebarFooterItems.map(({ pluginId, instanceId, item }) => {
+        const Component = item.component;
+        return <PluginBoundary key={`${instanceId ?? pluginId}/${item.id}`} id={pluginId}><Component wide={owner.wide} locale={locale} invokePluginAction={bridge.invokePluginAction} openSettings={openSettings} /></PluginBoundary>;
+      })}
+    </>;
     if (key === "sidebar.panellist") return <IconExtensionOutlineMedium size={owner.size} />;
-    if (key === "sidebar.settings") return <div className={`pi-settings-trigger-row pi-settings-trigger-split ${owner.wide ? "" : "pi-settings-trigger-rail"}`}>{!owner.wide && <PiHelpMenu wide={false} />}<button className="pi-settings-sidebar" data-wide={owner.wide} type="button" aria-label={t("Pi 设置", "Pi Settings")} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>{owner.wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}{owner.wide && <span>{t("Pi 设置", "Pi Settings")}</span>}</button>{owner.wide && <PiHelpMenu wide />}</div>;
+    if (key === "sidebar.settings") return <div className={`pi-settings-trigger-row pi-settings-trigger-split ${owner.wide ? "" : "pi-settings-trigger-rail"}`}>{!owner.wide && <PiHelpMenu wide={false} />}<button className="pi-settings-sidebar" data-wide={owner.wide} type="button" aria-label={t("Pi 设置", "Pi Settings")} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => openSettings()}>{owner.wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}{owner.wide && <span>{t("Pi 设置", "Pi Settings")}</span>}</button>{owner.wide && <PiHelpMenu wide />}</div>;
     if (key === "sidebar.workspaces") return <PiWorkspaceBrowser
       wide={owner.wide}
       expandSidebar={owner.expandSidebar}
@@ -329,5 +343,5 @@ export function PiApp() {
     actions={actions}
     renderSlot={renderSlot}
     t={(name: string) => labels[name] ?? name}
-  />{settingsOpen && <PiSettings onBack={closeSettings} setupMode={needsModelSetup} getConfig={bridge.getConfig} updateConfig={bridge.updateConfig} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} getProviders={bridge.getProviders} getProviderModels={bridge.getProviderModels} updateProviderModel={bridge.updateProviderModel} logoutProvider={bridge.logoutProvider} addCustomProvider={bridge.addCustomProvider} startProviderLogin={bridge.startProviderLogin} getProviderLogin={bridge.getProviderLogin} getActiveProviderLogin={bridge.getActiveProviderLogin} respondProviderLogin={bridge.respondProviderLogin} cancelProviderLogin={bridge.cancelProviderLogin} refreshModels={bridge.refreshModels} />}</AppUpdateProvider>;
+  />{settingsOpen && <PiSettings onBack={closeSettings} setupMode={needsModelSetup} initialSection={settingsSection} pluginSections={pluginSettingsSections} invokePluginAction={bridge.invokePluginAction} getConfig={bridge.getConfig} updateConfig={bridge.updateConfig} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} getProviders={bridge.getProviders} getProviderModels={bridge.getProviderModels} updateProviderModel={bridge.updateProviderModel} logoutProvider={bridge.logoutProvider} addCustomProvider={bridge.addCustomProvider} startProviderLogin={bridge.startProviderLogin} getProviderLogin={bridge.getProviderLogin} getActiveProviderLogin={bridge.getActiveProviderLogin} respondProviderLogin={bridge.respondProviderLogin} cancelProviderLogin={bridge.cancelProviderLogin} refreshModels={bridge.refreshModels} />}</AppUpdateProvider>;
 }

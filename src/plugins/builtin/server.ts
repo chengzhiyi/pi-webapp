@@ -1,5 +1,6 @@
 import { gitPlugin } from "./git/server/plugin.ts";
 import { filesPlugin } from "./files/server/plugin.ts";
+import { createHubPlugin } from "./hub/server/plugin.ts";
 import { createTerminalPlugin } from "./terminal/server/plugin.ts";
 import { terminalTools, type TerminalToolHost } from "./terminal/server/tools.ts";
 import { BUILTIN_IDS } from "../../contracts/plugins.ts";
@@ -20,5 +21,5 @@ export function builtinAgentTools(host: BuiltinToolHost) {
 
 /** Drawings belong exclusively to the optional official hosted plugin. */
 export function builtinServerPlugins(): ServerPlugin[] {
-  return [filesPlugin, createTerminalPlugin(), gitPlugin];
+  return [filesPlugin, createTerminalPlugin(), gitPlugin, createHubPlugin()];
 }

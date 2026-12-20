@@ -47,6 +47,26 @@ export interface WorkbenchEntry {
   /** Optional decorative card artwork, separate from the plugin icon. */
   artwork?: ComponentType;
 }
+export interface SettingsSectionProps {
+  locale: "zh" | "en";
+  invokePluginAction: (pluginId: string, action: string, input?: Record<string, unknown>) => Promise<unknown>;
+  closeSettings: () => void;
+}
+export interface SettingsSectionContribution {
+  id: string;
+  label: WebLocalizedText;
+  component: ComponentType<SettingsSectionProps>;
+}
+export interface SidebarFooterProps {
+  wide: boolean;
+  locale: "zh" | "en";
+  invokePluginAction: (pluginId: string, action: string, input?: Record<string, unknown>) => Promise<unknown>;
+  openSettings: (sectionId?: string) => void;
+}
+export interface SidebarFooterContribution {
+  id: string;
+  component: ComponentType<SidebarFooterProps>;
+}
 /** Additive host contribution. Existing protocol-v1 slots/actions remain valid for external packages. */
 export interface WorkbenchPluginDefinition extends WebPluginDefinition {
   workbench?: {
@@ -54,6 +74,10 @@ export interface WorkbenchPluginDefinition extends WebPluginDefinition {
     /** History-only renderers may omit a launcher. */
     entry?: WorkbenchEntry;
     panels: readonly WorkbenchPanelContribution[];
+    /** Declarative Settings modal sections appended after host built-in sections. */
+    settingsSections?: readonly SettingsSectionContribution[];
+    /** Declarative items rendered in the sidebar footer action slot alongside host shortcuts. */
+    sidebarFooterItems?: readonly SidebarFooterContribution[];
     /** Native tool-result UI, also receives partial arguments while the model streams. Not an MCP Apps bridge. */
     toolViews?: readonly { tools: readonly string[]; component: ComponentType<ToolViewProps> }[];
     /** Synchronize user-edited plugin state before a main-conversation prompt is sent. */

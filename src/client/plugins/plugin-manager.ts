@@ -39,12 +39,32 @@ function validateDefinition(value: unknown, expectedId: string): WebPluginDefini
   if (definition.composerAction !== undefined && typeof definition.composerAction !== "function") throw new Error("Invalid composer action");
   if (definition.artifactTools?.some(name => typeof name !== "string")) throw new Error("Invalid artifact tools");
   if (definition.workbench) {
-    const { entry, panels, toolViews, beforeSend } = definition.workbench;
+    const { entry, panels, settingsSections, sidebarFooterItems, toolViews, beforeSend } = definition.workbench;
     if (beforeSend !== undefined && typeof beforeSend !== "function") throw new Error("Invalid workbench pre-send hook");
     if (toolViews !== undefined && (!Array.isArray(toolViews) || toolViews.some(view => !view || !Array.isArray(view.tools) || !view.tools.length || view.tools.some((name: unknown) => typeof name !== "string" || !name) || typeof view.component !== "function"))) throw new Error("Invalid workbench tool view");
     if (definition.workbench.resolvePanel !== undefined && typeof definition.workbench.resolvePanel !== "function") throw new Error("Invalid workbench artifact resolver");
     if (definition.workbench.apiVersion !== 1 || !Array.isArray(panels) || panels.some(panel => typeof panel.kind !== "string" || typeof panel.component !== "function") || new Set(panels.map(panel => panel.kind)).size !== panels.length) throw new Error("Invalid workbench contribution");
     if (entry !== undefined && (!entry || typeof entry.kind !== "string" || !entry.kind || !isWebLocalizedText(entry.label) || !isWebLocalizedText(entry.description) || (entry.panelTitle !== undefined && !isWebLocalizedText(entry.panelTitle)) || typeof entry.icon !== "function" || !panels.some(panel => panel.kind === entry.kind))) throw new Error("Invalid workbench entry");
+    if (settingsSections !== undefined) {
+      if (!Array.isArray(settingsSections)) throw new Error("Invalid workbench settings section");
+      const sectionIds = new Set<string>();
+      for (const section of settingsSections) {
+        if (!section || typeof section.id !== "string" || !section.id || sectionIds.has(section.id) || !isWebLocalizedText(section.label) || typeof section.component !== "function") {
+          throw new Error("Invalid workbench settings section");
+        }
+        sectionIds.add(section.id);
+      }
+    }
+    if (sidebarFooterItems !== undefined) {
+      if (!Array.isArray(sidebarFooterItems)) throw new Error("Invalid workbench sidebar footer item");
+      const footerIds = new Set<string>();
+      for (const item of sidebarFooterItems) {
+        if (!item || typeof item.id !== "string" || !item.id || footerIds.has(item.id) || typeof item.component !== "function") {
+          throw new Error("Invalid workbench sidebar footer item");
+        }
+        footerIds.add(item.id);
+      }
+    }
   }
   return definition;
 }
@@ -121,6 +141,8 @@ export class WebPluginRuntime {
       if (this.run !== run) return;
       for (const message of catalog.errors) recordError("catalog", "discover", message);
       const registeredKinds = new Set<string>();
+      const registeredSettings = new Set<string>();
+      const registeredFooterItems = new Set<string>();
       for (const item of catalog.plugins) {
         if (this.run !== run) break;
         const scope = new ActivationScope(error => this.error(run, item.id, "dispose", error));
@@ -139,6 +161,8 @@ export class WebPluginRuntime {
           if (this.run !== run) break;
           stage = "activate";
           if (definition.workbench?.panels.some(panel => registeredKinds.has(panel.kind))) throw new Error("Workbench panel kind already registered");
+          if (definition.workbench?.settingsSections?.some(section => registeredSettings.has(section.id))) throw new Error("Workbench settings section already registered");
+          if (definition.workbench?.sidebarFooterItems?.some(item => registeredFooterItems.has(item.id))) throw new Error("Workbench sidebar footer item already registered");
           const result: unknown = definition.activate(context);
           if (result !== undefined) {
             // Reject async activation without leaving an unhandled rejection.
@@ -147,6 +171,8 @@ export class WebPluginRuntime {
           }
           if (this.run !== run) { scope.dispose(); break; }
           for (const panel of definition.workbench?.panels ?? []) registeredKinds.add(panel.kind);
+          for (const section of definition.workbench?.settingsSections ?? []) registeredSettings.add(section.id);
+          for (const footer of definition.workbench?.sidebarFooterItems ?? []) registeredFooterItems.add(footer.id);
           loaded.push({ id: item.id, definition, instanceId: `${run.generation}/${item.id}` });
         } catch (error) {
           if (this.run === run) recordError(item.id, stage, error);
