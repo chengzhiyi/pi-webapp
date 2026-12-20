@@ -325,7 +325,7 @@ export class HubDaemonSupervisor {
 
   private async ensureRunningPassiveInternal(target: DaemonStartTarget): Promise<DaemonSupervisorSnapshot> {
     if (this.isSameTarget(target)) {
-      if (this.restartTimer !== null || this.restartAttempts > this.maxRestarts) {
+      if (this.restartTimer !== null || this.restartAttempts > this.maxRestarts || this.state === "starting") {
         return this.snapshot();
       }
       if (this.mode === "managed" && this.isManagedChildAlive()) {
@@ -604,9 +604,15 @@ export class HubDaemonSupervisor {
     this.state = "starting";
     this.error = `pi-link exited unexpectedly; retrying in ${backoffMs}ms (${this.restartAttempts}/${this.maxRestarts})`;
     this.restartTimer = setTimeout(() => {
-      this.restartTimer = null;
-      if (this.generation !== gen || !this.desired) return;
-      void this.runExclusive(() => this.ensureRunningInternal(target, gen));
+      if (this.generation !== gen || !this.desired) {
+        this.restartTimer = null;
+        return;
+      }
+      void this.runExclusive(async () => {
+        this.restartTimer = null;
+        if (this.generation !== gen || !this.desired) return;
+        await this.ensureRunningInternal(target, gen);
+      });
     }, backoffMs);
     this.restartTimer.unref?.();
   }

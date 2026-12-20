@@ -283,7 +283,9 @@ class HubPluginController {
     this.revokedError = null;
     this.lastAuthError = null;
     this.lifecycleEpoch += 1;
-    json(200, await this.getStatus());
+    this.reconcileEpoch += 1;
+    this.resetTransientProvisionStatus();
+    json(200, await this.getStatus(true));
   }
 
   private async handleCapabilityToggle(
@@ -352,6 +354,10 @@ class HubPluginController {
       json(409, { error: "请先登录 Pi Hub" });
       return;
     }
+    if (this.knownSecrets.length === 0) {
+      const cfgRes = await this.store.readPiLinkConfig();
+      if (cfgRes.ok && cfgRes.value) this.recordSecrets(cfgRes.value);
+    }
     try {
       const opened = await this.supervisor.openRemoteMachine(body.targetMachineId);
       json(200, opened);
@@ -400,7 +406,7 @@ class HubPluginController {
     };
   }
 
-  private async getStatus(): Promise<HubStatusView> {
+  private async getStatus(explicitReconcile = false): Promise<HubStatusView> {
     const stateRes = await this.store.readHubState();
     if (!stateRes.ok) {
       const exposure = await this.supervisor.checkLocalExposure();
@@ -535,7 +541,7 @@ class HubPluginController {
         };
         await this.store.writeHubState(merged);
         if (merged.capabilities?.remoteLink.enabled && merged.autoStartRemoteLink) {
-          await this.reconcileRemoteLinkLocked(merged, config, epoch, this.reconcileEpoch, true);
+          await this.reconcileRemoteLinkLocked(merged, config, epoch, this.reconcileEpoch, !explicitReconcile);
         } else {
           this.reconcileEpoch += 1;
           this.resetTransientProvisionStatus();

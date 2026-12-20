@@ -750,9 +750,7 @@ test("daemon_errors_and_open_errors_redact_known_secrets", async (t) => {
   });
   t.after(() => openPlugin.close?.());
 
-  // Populate knownSecrets via status first.
-  const extStatus = await dispatchPlugin(openPlugin, "/api/hub/status");
-  assert.equal(extStatus.status, 200);
+  // Call /api/hub/machine-open directly on a fresh plugin instance (cold start, no prior /api/hub/status).
   const openRes = await dispatchPlugin(openPlugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
   assert.equal(openRes.status, 502);
   const serialized = JSON.stringify(openRes.body);
@@ -955,7 +953,12 @@ test("toggle_off_during_download_then_toggle_on_recovers_and_starts_daemon", asy
   // 1. Toggle ON starts background download; wait until it enters "downloading".
   await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
   await downloadStarted;
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  const dlDeadline = Date.now() + 2000;
+  while (Date.now() < dlDeadline) {
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    if ((res.body as HubStatusView).provision.state === "downloading") break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 
   // 2. Toggle OFF cancels epoch and resets transient downloading state to "idle".
   const offRes = await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: false });
