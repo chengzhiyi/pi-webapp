@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { openWebPage } from "#shared/network/open-web-page.mjs";
 import {
@@ -475,7 +476,7 @@ export class HubAuthController {
             this.failPending(pending, "Invalid approved device-bind/poll response from Pi Hub.");
             return;
           }
-          if (pending.abortController.signal.aborted) return;
+          if (this.isPendingCancelled(pending)) return;
 
           const config: PiLinkConfig = {
             hub_url: pending.hubUrl,
@@ -499,9 +500,25 @@ export class HubAuthController {
             autoStartRemoteLink: true,
             lastSyncedAt: new Date(this.now()).toISOString(),
           };
+
+          const existingConfig = await this.store.readPiLinkConfig();
+          const hadPriorPiLinkConfig = !existingConfig.ok || existingConfig.value !== null;
+          if (this.isPendingCancelled(pending)) return;
+
           await this.store.writePiLinkConfig(config);
+          if (this.isPendingCancelled(pending)) {
+            await this.cleanupCancelledConfig(config, hadPriorPiLinkConfig);
+            return;
+          }
+
           await this.store.writeHubState(state);
-          if (this.pending === pending) this.pending = null;
+          if (this.isPendingCancelled(pending)) {
+            await this.cleanupCancelledState(pending.publicKeyHex);
+            await this.cleanupCancelledConfig(config, hadPriorPiLinkConfig);
+            return;
+          }
+
+          this.pending = null;
           this.onAuthenticated?.({ state, config });
           return;
         }
@@ -509,12 +526,39 @@ export class HubAuthController {
         return;
       }
 
-      if (!pending.abortController.signal.aborted && this.pending === pending) {
+      if (!this.isPendingCancelled(pending)) {
         this.failPending(pending, "Device binding code expired. Please sign in again.");
       }
     } catch (error) {
-      if (pending.abortController.signal.aborted) return;
+      if (this.isPendingCancelled(pending)) return;
       this.failPending(pending, `Device binding failed: ${errorMessage(error)}`);
+    }
+  }
+
+  private isPendingCancelled(pending: PendingLogin): boolean {
+    return pending.abortController.signal.aborted || this.pending !== pending;
+  }
+
+  private async cleanupCancelledConfig(config: PiLinkConfig, hadPriorPiLinkConfig: boolean): Promise<void> {
+    if (hadPriorPiLinkConfig) return;
+    const current = await this.store.readPiLinkConfig();
+    if (
+      current.ok &&
+      current.value?.device_token === config.device_token &&
+      current.value?.iroh_secret_key_hex === config.iroh_secret_key_hex
+    ) {
+      await rm(this.store.piLinkConfigPath, { force: true }).catch(() => {});
+    }
+  }
+
+  private async cleanupCancelledState(irohNodeId: string): Promise<void> {
+    const current = await this.store.readHubState();
+    if (
+      current.ok &&
+      current.value?.configOwnership === "managed" &&
+      current.value?.irohNodeId === irohNodeId
+    ) {
+      await rm(this.store.hubStatePath, { force: true }).catch(() => {});
     }
   }
 

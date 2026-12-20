@@ -373,6 +373,170 @@ test("auth_controller_deduplicates_concurrent_login_and_completes_device_flow", 
   }
 });
 
+test("auth_controller_cancel_prevents_persistence_and_callback_races", async () => {
+  const machineId = "55555555-5555-4555-8555-555555555555";
+  const userId = "66666666-6666-4666-8666-666666666666";
+  let mode: "hang-poll" | "approve" = "hang-poll";
+  let pollStartedResolve!: () => void;
+  let pollStarted = new Promise<void>((resolve) => { pollStartedResolve = resolve; });
+  let releasePoll!: () => void;
+  let pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
+
+  const server = await startServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/v1/device-bind/start") {
+      sendJson(res, 200, {
+        device_code: "cancel-device-code",
+        user_code: "CANC-0001",
+        verification_url: `${server.url}/bind?code=CANC-0001`,
+        expires_in_secs: 60,
+        interval_secs: 1,
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/v1/device-bind/poll") {
+      if (mode === "hang-poll") {
+        pollStartedResolve();
+        await pollGate;
+        if (res.destroyed || res.writableEnded) return;
+      }
+      sendJson(res, 200, {
+        status: "approved",
+        machine_id: machineId,
+        user_id: userId,
+        machine_name: "cancel-mac",
+        device_token: "cancel-token",
+        hub_ticket_public_key: "ef".repeat(32),
+        relay_urls: ["https://relay.pi.emath.top"],
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+
+  const pollHubDir = await makeTempDir("pi-hub-cancel-poll-");
+  const writeHubDir = await makeTempDir("pi-hub-cancel-write-");
+  const stateWriteHubDir = await makeTempDir("pi-hub-cancel-state-");
+  try {
+    // 1. Cancel while polling HTTP request is in flight.
+    {
+      const store = new HubStateStore(pollHubDir);
+      let authCalled = 0;
+      let errCalled = 0;
+      const controller = new HubAuthController({
+        store,
+        openBrowser: async () => true,
+        sleep: async () => {},
+        onAuthenticated: () => { authCalled += 1; },
+        onError: () => { errCalled += 1; },
+      });
+
+      await controller.startLogin({ hubUrl: server.url, machineName: "cancel-mac" });
+      await pollStarted;
+      controller.cancelLogin();
+      releasePoll();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      assert.equal(controller.getPendingLogin(), null);
+      assert.equal(authCalled, 0);
+      assert.equal(errCalled, 0);
+      assert.deepEqual(await store.readPiLinkConfig(), { ok: true, value: null });
+      assert.deepEqual(await store.readHubState(), { ok: true, value: null });
+    }
+
+    // 2. Cancel while writePiLinkConfig is awaiting disk I/O after approved poll response.
+    {
+      mode = "approve";
+      let writeEnteredResolve!: () => void;
+      const writeEntered = new Promise<void>((resolve) => { writeEnteredResolve = resolve; });
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+      let writeHubStateCalls = 0;
+
+      class DelayedConfigStore extends HubStateStore {
+        override async writePiLinkConfig(config: PiLinkConfig): Promise<void> {
+          writeEnteredResolve();
+          await writeGate;
+          await super.writePiLinkConfig(config);
+        }
+        override async writeHubState(state: Parameters<HubStateStore["writeHubState"]>[0]): Promise<void> {
+          writeHubStateCalls += 1;
+          await super.writeHubState(state);
+        }
+      }
+
+      const store = new DelayedConfigStore(writeHubDir);
+      let authCalled = 0;
+      let errCalled = 0;
+      const controller = new HubAuthController({
+        store,
+        openBrowser: async () => true,
+        sleep: async () => {},
+        onAuthenticated: () => { authCalled += 1; },
+        onError: () => { errCalled += 1; },
+      });
+
+      await controller.startLogin({ hubUrl: server.url, machineName: "cancel-mac" });
+      await writeEntered;
+      controller.cancelLogin();
+      releaseWrite();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(controller.getPendingLogin(), null);
+      assert.equal(writeHubStateCalls, 0);
+      assert.equal(authCalled, 0);
+      assert.equal(errCalled, 0);
+      assert.deepEqual(await store.readHubState(), { ok: true, value: null });
+      assert.deepEqual(await store.readPiLinkConfig(), { ok: true, value: null });
+    }
+
+    // 3. Cancel while writeHubState is awaiting disk I/O after writePiLinkConfig finished.
+    {
+      let stateWriteEnteredResolve!: () => void;
+      const stateWriteEntered = new Promise<void>((resolve) => { stateWriteEnteredResolve = resolve; });
+      let releaseStateWrite!: () => void;
+      const stateWriteGate = new Promise<void>((resolve) => { releaseStateWrite = resolve; });
+
+      class DelayedStateStore extends HubStateStore {
+        override async writeHubState(state: Parameters<HubStateStore["writeHubState"]>[0]): Promise<void> {
+          stateWriteEnteredResolve();
+          await stateWriteGate;
+          await super.writeHubState(state);
+        }
+      }
+
+      const store = new DelayedStateStore(stateWriteHubDir);
+      let authCalled = 0;
+      let errCalled = 0;
+      const controller = new HubAuthController({
+        store,
+        openBrowser: async () => true,
+        sleep: async () => {},
+        onAuthenticated: () => { authCalled += 1; },
+        onError: () => { errCalled += 1; },
+      });
+
+      await controller.startLogin({ hubUrl: server.url, machineName: "cancel-mac" });
+      await stateWriteEntered;
+      controller.cancelLogin();
+      releaseStateWrite();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(controller.getPendingLogin(), null);
+      assert.equal(authCalled, 0);
+      assert.equal(errCalled, 0);
+      assert.deepEqual(await store.readHubState(), { ok: true, value: null });
+      assert.deepEqual(await store.readPiLinkConfig(), { ok: true, value: null });
+    }
+  } finally {
+    pollStarted = Promise.resolve();
+    pollGate = Promise.resolve();
+    await server.close();
+    await rm(pollHubDir, { recursive: true, force: true });
+    await rm(writeHubDir, { recursive: true, force: true });
+    await rm(stateWriteHubDir, { recursive: true, force: true });
+  }
+});
+
 test("provisioner_verifies_sha256_cleans_tmp_and_deduplicates", async () => {
   assert.equal(platformKey("darwin", "arm64"), "darwin-arm64");
   assert.equal(platformKey("linux", "x64"), "linux-x64");
