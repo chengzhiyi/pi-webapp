@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { WebPluginRuntime } from "../../src/client/plugins/plugin-manager.ts";
+import { resolveActiveSettingsSection } from "../../src/client/settings/settings-section.ts";
 import { BUILTIN_IDS } from "../../src/contracts/plugins.ts";
 
 const baseDefinition = (id = "example") => ({ id, apiVersion: 1, activate() {} });
@@ -160,4 +161,20 @@ test("BUILTIN_IDS includes hub and host shells stay free of hub-specific branche
   }
   const management = await readFile(new URL("../../src/client/plugins/PluginManagementPage.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(management, /@pi-webapp\/hub|BUILTIN_IDS/, "unexpected plugin ID check in PluginManagementPage.tsx");
+});
+
+test("resolveActiveSettingsSection preserves valid sections and falls back when missing or unloaded", () => {
+  const builtin = ["general", "models", "packages", "skills"];
+  const withPlugin = [...builtin, "account"];
+
+  assert.equal(resolveActiveSettingsSection("account", withPlugin, false), "account");
+  assert.equal(resolveActiveSettingsSection("packages", withPlugin, true), "packages");
+  assert.equal(resolveActiveSettingsSection("", withPlugin, false), "general");
+  assert.equal(resolveActiveSettingsSection("", withPlugin, true), "models");
+  assert.equal(resolveActiveSettingsSection("unknown", withPlugin, false), "general");
+  assert.equal(resolveActiveSettingsSection("unknown", withPlugin, true), "models");
+  // Deep-linked plugin section falls back while unloaded, then activates once present.
+  assert.equal(resolveActiveSettingsSection("account", builtin, false), "general");
+  assert.equal(resolveActiveSettingsSection("account", builtin, true), "models");
+  assert.equal(resolveActiveSettingsSection("account", withPlugin, false), "account");
 });
