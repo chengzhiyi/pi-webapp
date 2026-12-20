@@ -650,6 +650,8 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
   localeRef.current = locale;
   const aliveRef = useRef(true);
   const backgroundPollInFlightRef = useRef(false);
+  const manualRefreshInFlightRef = useRef(false);
+  const manualRefreshSeqRef = useRef(0);
   const pollSeqRef = useRef(0);
   const mutationEpochRef = useRef(0);
 
@@ -660,12 +662,15 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
   }, []);
 
   const fetchStatus = useCallback(async (showSpinner = false) => {
-    if (!showSpinner && backgroundPollInFlightRef.current) return;
+    if (!showSpinner && (backgroundPollInFlightRef.current || manualRefreshInFlightRef.current)) return;
     const seq = ++pollSeqRef.current;
     const epoch = mutationEpochRef.current;
+    let manualSeq = 0;
     if (!showSpinner) {
       backgroundPollInFlightRef.current = true;
     } else {
+      manualSeq = ++manualRefreshSeqRef.current;
+      manualRefreshInFlightRef.current = true;
       setBusyAction("refresh");
       setActionError(null);
       setPollError(null);
@@ -679,12 +684,16 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       if (!aliveRef.current || epoch !== mutationEpochRef.current || seq !== pollSeqRef.current) return;
       setPollError(errorText(error, textFor(localeRef.current, "无法读取 Pi Hub 状态", "Could not load Pi Hub status")));
     } finally {
-      if (!showSpinner) backgroundPollInFlightRef.current = false;
-      if (aliveRef.current) {
-        setLoading(false);
-        if (showSpinner && seq === pollSeqRef.current) {
+      if (!showSpinner) {
+        backgroundPollInFlightRef.current = false;
+      } else if (manualSeq === manualRefreshSeqRef.current) {
+        manualRefreshInFlightRef.current = false;
+        if (aliveRef.current) {
           setBusyAction((current) => current === "refresh" ? null : current);
         }
+      }
+      if (aliveRef.current) {
+        setLoading(false);
       }
     }
   }, [applyStatus]);

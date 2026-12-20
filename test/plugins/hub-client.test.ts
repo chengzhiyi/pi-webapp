@@ -666,10 +666,46 @@ test("hub client handles unstable invokePluginAction, poll error recovery, and m
     assert.equal(view.props.actionError, "login boom");
 
     view.props.onRefresh();
+    assert.equal(settingsStatusCalls, 7);
+    view = renderSettings("zh");
+    assert.equal(view.props.busyAction, "refresh");
+    // Background poll firing during an in-flight manual refresh must be skipped so busyAction never wedges.
+    triggerPoll();
+    assert.equal(settingsStatusCalls, 7);
     queue[6]!.resolve(freshAuthed);
     await flush();
     view = renderSettings("zh");
     assert.equal(view.props.actionError, null);
+    assert.equal(view.props.busyAction, null);
+
+    // Rapid double manual refresh: older response is ignored, busyAction clears cleanly when latest settles.
+    view.props.onRefresh();
+    const firstManual = queue[7]!;
+    view.props.onRefresh();
+    const secondManual = queue[8]!;
+    const newerAuthed = baseStatus({
+      authState: "authenticated",
+      user: {
+        id: "u1",
+        email: "newest@example.com",
+        displayName: "Newest",
+        planTier: "team",
+        createdAt: "2026-12-20T00:00:00Z",
+      },
+      capabilities: {
+        remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+        modelGateway: { enabled: false, baseUrl: null },
+      },
+    });
+    firstManual.resolve(freshAuthed);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.busyAction, "refresh");
+    secondManual.resolve(newerAuthed);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.busyAction, null);
+    assert.equal(view.props.status.user?.email, "newest@example.com");
 
     settings.unmount();
   } finally {
