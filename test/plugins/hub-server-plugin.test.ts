@@ -990,3 +990,375 @@ test("toggle_off_during_download_then_toggle_on_recovers_and_starts_daemon", asy
   assert.ok(pids.length >= 1);
   for (const pid of pids) await waitForPidExit(pid);
 });
+
+test("passive_status_does_not_refetch_manifest_on_unsupported_or_error_while_toggle_retries", async (t) => {
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const fixtureDir = await makeTempDir("pi-hub-retry-fixture-");
+  const unsupHubDir = await makeTempDir("pi-hub-unsup-");
+  const errHubDir = await makeTempDir("pi-hub-err-");
+  t.after(async () => {
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(unsupHubDir, { recursive: true, force: true });
+    await rm(errHubDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(fixtureDir, "retry.pids");
+  await writeFakePiLink(fixtureDir, { pidLogPath });
+  const archivePath = join(fixtureDir, "pi-link.tar.gz");
+  await execFileAsync("tar", ["-czf", archivePath, "-C", fixtureDir, "pi-link"]);
+  const archiveBuffer = await readFile(archivePath);
+  const validSha256 = createHash("sha256").update(archiveBuffer).digest("hex");
+  const badSha256 = validSha256 === "0".repeat(64) ? "1".repeat(64) : "0".repeat(64);
+
+  const currentKey = platformKey();
+  let manifestHits = 0;
+  let archiveHits = 0;
+  let servedSha256 = badSha256;
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const baseHubHandler = createMockHubHandler(hubState);
+  const hub = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/downloads/pi-link/manifest.json") {
+      manifestHits += 1;
+      sendJson(res, 200, {
+        version: "0.2.0",
+        platforms: {
+          [currentKey]: {
+            url: `${hub.url}/downloads/pi-link/pi-link.tar.gz`,
+            sha256: servedSha256,
+            size: archiveBuffer.length,
+          },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/downloads/pi-link/pi-link.tar.gz") {
+      archiveHits += 1;
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": archiveBuffer.length,
+      });
+      res.end(archiveBuffer);
+      return;
+    }
+    baseHubHandler(req, res);
+  });
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  async function pollUntilState(plugin: ServerPlugin, expected: string): Promise<HubStatusView> {
+    const deadline = Date.now() + 3000;
+    let lastView: HubStatusView | null = null;
+    while (Date.now() < deadline) {
+      const res = await dispatchPlugin(plugin, "/api/hub/status");
+      assert.equal(res.status, 200);
+      lastView = res.body as HubStatusView;
+      if (lastView.provision.state === expected) return lastView;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.fail(`Expected provision state "${expected}", got "${lastView?.provision.state}"`);
+  }
+
+  // 1. Unsupported platform (win32-x64): passive polls must not re-fetch manifest.json.
+  {
+    const store = new HubStateStore(unsupHubDir);
+    await store.writePiLinkConfig(sampleConfig(hub.url));
+    await store.writeHubState(sampleState(hub.url));
+
+    const plugin = createHubPlugin({
+      hubDir: unsupHubDir,
+      agentDir,
+      bridgePort: await getFreePort(),
+      env: { PI_HUB_DIR: unsupHubDir },
+      platform: "win32",
+      arch: "x64",
+    });
+    t.after(() => plugin.close?.());
+
+    const unsupView = await pollUntilState(plugin, "unsupported");
+    assert.equal(unsupView.provision.state, "unsupported");
+    assert.equal(manifestHits, 1);
+
+    await dispatchPlugin(plugin, "/api/hub/status");
+    await dispatchPlugin(plugin, "/api/hub/status");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(manifestHits, 1, "passive status polls must not re-fetch manifest.json in unsupported state");
+    assert.equal(archiveHits, 0);
+
+    // Explicit capability-toggle retry DOES re-fetch manifest.json.
+    await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
+    const retryDeadline = Date.now() + 2000;
+    while (Date.now() < retryDeadline && manifestHits < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(manifestHits, 2, "explicit capability-toggle must retry manifest.json fetch from unsupported");
+    await pollUntilState(plugin, "unsupported");
+  }
+
+  // 2. Error state (SHA256 mismatch): passive polls must not re-fetch/re-download; explicit toggle retries and succeeds.
+  {
+    manifestHits = 0;
+    archiveHits = 0;
+    servedSha256 = badSha256;
+
+    const store = new HubStateStore(errHubDir);
+    await store.writePiLinkConfig(sampleConfig(hub.url));
+    await store.writeHubState(sampleState(hub.url));
+
+    const bridgePort = await getFreePort();
+    const plugin = createHubPlugin({
+      hubDir: errHubDir,
+      agentDir,
+      bridgePort,
+      env: { PI_HUB_DIR: errHubDir, PI_HUB_BRIDGE_PORT: String(bridgePort) },
+    });
+    t.after(() => plugin.close?.());
+
+    const errView = await pollUntilState(plugin, "error");
+    assert.match(errView.provision.error ?? "", /SHA256 mismatch/i);
+    assert.equal(manifestHits, 1);
+    assert.equal(archiveHits, 1);
+
+    await dispatchPlugin(plugin, "/api/hub/status");
+    await dispatchPlugin(plugin, "/api/hub/status");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(manifestHits, 1, "passive status polls must not re-fetch manifest.json in error state");
+    assert.equal(archiveHits, 1, "passive status polls must not re-download tarball in error state");
+
+    // Flip manifest to valid SHA256 and explicitly toggle remote_link ON to retry.
+    servedSha256 = validSha256;
+    await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
+    const readyView = await pollUntilState(plugin, "ready");
+    assert.equal(readyView.provision.state, "ready");
+    assert.equal(manifestHits, 2);
+    assert.equal(archiveHits, 2);
+
+    await plugin.close?.();
+    const pids = (await readFile(pidLogPath, "utf8").catch(() => ""))
+      .split(/\r?\n/)
+      .map((line) => Number(line.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    for (const pid of pids) await waitForPidExit(pid);
+  }
+});
+
+test("open_remote_machine_aborts_on_timeout", async (t) => {
+  const agentDir = await makeTempDir("pi-hub-open-timeout-");
+  let releaseOpen: (() => void) | null = null;
+  const mockBridge = await startHttpServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/local/open") {
+      await new Promise<void>((resolve) => {
+        releaseOpen = resolve;
+        req.once("close", resolve);
+      });
+      if (!res.destroyed && !res.writableEnded) {
+        sendJson(res, 200, {
+          url: "http://127.0.0.1:59999/#late",
+          link_type: "relay",
+          target_machine_name: "late-mac",
+        });
+      }
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(async () => {
+    releaseOpen?.();
+    await mockBridge.close();
+    await rm(agentDir, { recursive: true, force: true });
+  });
+
+  const supervisor = new HubDaemonSupervisor({
+    agentDir,
+    bridgePort: mockBridge.port,
+    openTimeoutMs: 100,
+    getSecrets: () => [SECRET_TOKEN],
+  });
+  t.after(() => supervisor.stop());
+
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => supervisor.openRemoteMachine(OTHER_MACHINE_ID),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Timed out opening remote machine after 100ms/);
+      assert.equal(error.message.includes(SECRET_TOKEN), false);
+      return true;
+    },
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 2000, `expected timeout to abort quickly, took ${elapsedMs}ms`);
+});
+
+test("login_import_and_on_authenticated_clear_stale_in_flight_refresh", async (t) => {
+  const hubDirImport = await makeTempDir("pi-hub-import-refresh-");
+  const hubDirAuth = await makeTempDir("pi-hub-auth-refresh-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  t.after(async () => {
+    await rm(hubDirImport, { recursive: true, force: true });
+    await rm(hubDirAuth, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+  });
+
+  const OLD_TOKEN = "old_device_token_111111";
+  const NEW_TOKEN = "new_device_token_222222";
+  const authHeaders: string[] = [];
+  let oldMeStartedResolve!: () => void;
+  let oldMeStarted = new Promise<void>((resolve) => { oldMeStartedResolve = resolve; });
+  let releaseOldMe!: () => void;
+  let oldMeGate = new Promise<void>((resolve) => { releaseOldMe = resolve; });
+
+  const hub = await startHttpServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/v1/device-bind/start") {
+      sendJson(res, 200, {
+        device_code: "dev-code-fresh",
+        user_code: "FRSH-0001",
+        verification_url: `${hub.url}/bind?code=FRSH-0001`,
+        expires_in_secs: 60,
+        interval_secs: 1,
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/v1/device-bind/poll") {
+      sendJson(res, 200, {
+        status: "approved",
+        machine_id: OTHER_MACHINE_ID,
+        user_id: USER_ID,
+        machine_name: "fresh-mac",
+        device_token: NEW_TOKEN,
+        hub_ticket_public_key: "ab".repeat(32),
+        relay_urls: ["https://relay.pi.emath.top"],
+        user: {
+          id: USER_ID,
+          email: "fresh@example.com",
+          display_name: "Fresh",
+          plan_tier: "free",
+          created_at: "2026-12-20T00:00:00Z",
+        },
+        capabilities: {
+          remote_link: {
+            enabled: false,
+            download_manifest_url: `${hub.url}/downloads/pi-link/manifest.json`,
+          },
+          model_gateway: { enabled: false },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/v1/me") {
+      const auth = String(req.headers.authorization ?? "");
+      authHeaders.push(auth);
+      if (auth === `Device ${OLD_TOKEN}`) {
+        oldMeStartedResolve();
+        await oldMeGate;
+        if (res.destroyed || res.writableEnded) return;
+      }
+      sendJson(res, 200, {
+        user: {
+          id: USER_ID,
+          email: auth === `Device ${NEW_TOKEN}` ? "new@example.com" : "old@example.com",
+          display_name: auth === `Device ${NEW_TOKEN}` ? "New Owner" : "Old Owner",
+          plan_tier: "free",
+          created_at: "2026-12-20T00:00:00Z",
+        },
+        hub_ticket_public_key: "ab".repeat(32),
+        relay_urls: ["https://relay.pi.emath.top"],
+        capabilities: {
+          remote_link: {
+            enabled: false,
+            download_manifest_url: `${hub.url}/downloads/pi-link/manifest.json`,
+          },
+          model_gateway: { enabled: false },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/v1/machines") {
+      sendJson(res, 200, []);
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => {
+    releaseOldMe();
+    return hub.close();
+  });
+
+  // 1. handleLoginImport clears stale inFlightRefresh from an earlier config.
+  {
+    const store = new HubStateStore(hubDirImport);
+    await store.writePiLinkConfig({ ...sampleConfig(hub.url), device_token: OLD_TOKEN });
+    await store.writeHubState(sampleState(hub.url, { configOwnership: "imported", autoStartRemoteLink: false }));
+
+    const plugin = createHubPlugin({
+      hubDir: hubDirImport,
+      agentDir,
+      bridgePort: await getFreePort(),
+      env: { PI_HUB_DIR: hubDirImport },
+    });
+    t.after(() => plugin.close?.());
+
+    const staleStatusPromise = dispatchPlugin(plugin, "/api/hub/status");
+    await oldMeStarted;
+
+    await store.writePiLinkConfig({ ...sampleConfig(hub.url, OTHER_MACHINE_ID), device_token: NEW_TOKEN });
+    const importRes = await dispatchPlugin(plugin, "/api/hub/login-import");
+    assert.equal(importRes.status, 200);
+    assert.equal((importRes.body as HubStatusView).authState, "authenticated");
+    assert.equal((importRes.body as HubStatusView).user?.email, "new@example.com");
+    assert.deepEqual(authHeaders, [`Device ${OLD_TOKEN}`, `Device ${NEW_TOKEN}`]);
+
+    releaseOldMe();
+    const staleRes = await staleStatusPromise;
+    assert.equal(staleRes.status, 200);
+    assert.equal((staleRes.body as HubStatusView).authState, "logged_out");
+  }
+
+  // 2. onAuthenticated clears stale inFlightRefresh from an earlier config.
+  {
+    authHeaders.length = 0;
+    oldMeStarted = new Promise<void>((resolve) => { oldMeStartedResolve = resolve; });
+    oldMeGate = new Promise<void>((resolve) => { releaseOldMe = resolve; });
+
+    const store = new HubStateStore(hubDirAuth);
+    await store.writePiLinkConfig({ ...sampleConfig(hub.url), device_token: OLD_TOKEN });
+    await store.writeHubState(sampleState(hub.url, { configOwnership: "imported", autoStartRemoteLink: false }));
+
+    const plugin = createHubPlugin({
+      hubDir: hubDirAuth,
+      agentDir,
+      bridgePort: await getFreePort(),
+      env: { PI_HUB_DIR: hubDirAuth },
+      openBrowser: async () => true,
+      sleep: async () => {},
+    });
+    t.after(() => plugin.close?.());
+
+    const staleStatusPromise = dispatchPlugin(plugin, "/api/hub/status");
+    await oldMeStarted;
+
+    const startRes = await dispatchPlugin(plugin, "/api/hub/login-start", { hubUrl: hub.url, machineName: "fresh-mac" });
+    assert.equal(startRes.status, 200);
+    const waitDeadline = Date.now() + 2000;
+    while (Date.now() < waitDeadline) {
+      const cfg = await store.readPiLinkConfig();
+      const st = await store.readHubState();
+      if (cfg.ok && cfg.value?.device_token === NEW_TOKEN && st.ok && st.value?.configOwnership === "managed") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Wait briefly for runPollLoop's post-write continuation to invoke onAuthenticated.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const freshRes = await dispatchPlugin(plugin, "/api/hub/status");
+    assert.equal(freshRes.status, 200);
+    assert.equal((freshRes.body as HubStatusView).authState, "authenticated");
+    assert.equal((freshRes.body as HubStatusView).user?.email, "new@example.com");
+    assert.deepEqual(authHeaders, [`Device ${OLD_TOKEN}`, `Device ${NEW_TOKEN}`]);
+
+    releaseOldMe();
+    const staleRes = await staleStatusPromise;
+    assert.equal(staleRes.status, 200);
+    assert.equal((staleRes.body as HubStatusView).authState, "logged_out");
+  }
+});

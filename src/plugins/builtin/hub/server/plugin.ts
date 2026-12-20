@@ -156,6 +156,7 @@ class HubPluginController {
         this.revoked = false;
         this.revokedError = null;
         this.lastAuthError = null;
+        this.inFlightRefresh = null;
         const epoch = ++this.lifecycleEpoch;
         if (state.capabilities?.remoteLink.enabled && state.autoStartRemoteLink) {
           void this.enqueueReconcile(state, config, epoch, false);
@@ -282,6 +283,7 @@ class HubPluginController {
     this.revoked = false;
     this.revokedError = null;
     this.lastAuthError = null;
+    this.inFlightRefresh = null;
     this.lifecycleEpoch += 1;
     this.reconcileEpoch += 1;
     this.resetTransientProvisionStatus();
@@ -645,7 +647,16 @@ class HubPluginController {
     }
 
     // 3. Otherwise download in background so /api/hub/status returns progress without blocking.
-    if (this.provisionStatus.state === "downloading" || this.provisionStatus.state === "verifying" || this.provisionStatus.state === "extracting") {
+    const provisionState = this.provisionStatus.state;
+    if (
+      provisionState === "checking" ||
+      provisionState === "downloading" ||
+      provisionState === "verifying" ||
+      provisionState === "extracting"
+    ) {
+      return;
+    }
+    if (passive && (provisionState === "unsupported" || provisionState === "error")) {
       return;
     }
     this.provisionStatus = { state: "checking", progressPercent: null, version: null, binaryPath: null, error: null };

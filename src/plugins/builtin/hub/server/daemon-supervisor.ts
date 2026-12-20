@@ -6,6 +6,7 @@ import type { LocalExposureState } from "../contract/types.ts";
 
 const DEFAULT_BRIDGE_PORT = 47920;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
+const DEFAULT_OPEN_TIMEOUT_MS = 30_000;
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_READY_POLL_INTERVAL_MS = 100;
 const DEFAULT_STOP_GRACE_MS = 2_000;
@@ -48,6 +49,7 @@ export interface HubDaemonSupervisorOptions {
   fetchImpl?: typeof fetch;
   spawnImpl?: typeof spawn;
   probeTimeoutMs?: number;
+  openTimeoutMs?: number;
   readyTimeoutMs?: number;
   readyPollIntervalMs?: number;
   stopGraceMs?: number;
@@ -142,6 +144,7 @@ export class HubDaemonSupervisor {
   private readonly fetchFn: typeof fetch;
   private readonly spawnFn: typeof spawn;
   private readonly probeTimeoutMs: number;
+  private readonly openTimeoutMs: number;
   private readonly readyTimeoutMs: number;
   private readonly readyPollIntervalMs: number;
   private readonly stopGraceMs: number;
@@ -174,6 +177,7 @@ export class HubDaemonSupervisor {
     this.fetchFn = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.spawnFn = options.spawnImpl ?? spawn;
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    this.openTimeoutMs = options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
     this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.readyPollIntervalMs = options.readyPollIntervalMs ?? DEFAULT_READY_POLL_INTERVAL_MS;
     this.stopGraceMs = options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
@@ -275,11 +279,20 @@ export class HubDaemonSupervisor {
     if (typeof targetMachineId !== "string" || !UUID_RE.test(targetMachineId)) {
       throw new Error("Invalid target machine ID");
     }
-    const response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/open`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ target_machine_id: targetMachineId }),
-    });
+    let response: Response;
+    try {
+      response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/open`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ target_machine_id: targetMachineId }),
+        signal: AbortSignal.timeout(this.openTimeoutMs),
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new Error(`Timed out opening remote machine after ${this.openTimeoutMs}ms`);
+      }
+      throw new Error(`Failed to open remote machine: ${this.redact(error instanceof Error ? error.message : String(error))}`);
+    }
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
       const text = await response.text().catch(() => "");

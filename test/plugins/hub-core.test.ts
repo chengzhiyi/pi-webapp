@@ -450,13 +450,19 @@ test("auth_controller_cancel_prevents_persistence_and_callback_races", async () 
       const writeEntered = new Promise<void>((resolve) => { writeEnteredResolve = resolve; });
       let releaseWrite!: () => void;
       const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+      let writeSettledResolve!: () => void;
+      const writeSettled = new Promise<void>((resolve) => { writeSettledResolve = resolve; });
       let writeHubStateCalls = 0;
 
       class DelayedConfigStore extends HubStateStore {
         override async writePiLinkConfig(config: PiLinkConfig): Promise<void> {
           writeEnteredResolve();
           await writeGate;
-          await super.writePiLinkConfig(config);
+          try {
+            await super.writePiLinkConfig(config);
+          } finally {
+            writeSettledResolve();
+          }
         }
         override async writeHubState(state: Parameters<HubStateStore["writeHubState"]>[0]): Promise<void> {
           writeHubStateCalls += 1;
@@ -479,7 +485,13 @@ test("auth_controller_cancel_prevents_persistence_and_callback_races", async () 
       await writeEntered;
       controller.cancelLogin();
       releaseWrite();
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await writeSettled;
+      const rollbackDeadline = Date.now() + 3000;
+      while (Date.now() < rollbackDeadline) {
+        const [cfgRes, stateRes] = await Promise.all([store.readPiLinkConfig(), store.readHubState()]);
+        if (cfgRes.ok && cfgRes.value === null && stateRes.ok && stateRes.value === null) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
 
       assert.equal(controller.getPendingLogin(), null);
       assert.equal(writeHubStateCalls, 0);
@@ -495,12 +507,18 @@ test("auth_controller_cancel_prevents_persistence_and_callback_races", async () 
       const stateWriteEntered = new Promise<void>((resolve) => { stateWriteEnteredResolve = resolve; });
       let releaseStateWrite!: () => void;
       const stateWriteGate = new Promise<void>((resolve) => { releaseStateWrite = resolve; });
+      let stateWriteSettledResolve!: () => void;
+      const stateWriteSettled = new Promise<void>((resolve) => { stateWriteSettledResolve = resolve; });
 
       class DelayedStateStore extends HubStateStore {
         override async writeHubState(state: Parameters<HubStateStore["writeHubState"]>[0]): Promise<void> {
           stateWriteEnteredResolve();
           await stateWriteGate;
-          await super.writeHubState(state);
+          try {
+            await super.writeHubState(state);
+          } finally {
+            stateWriteSettledResolve();
+          }
         }
       }
 
@@ -519,7 +537,13 @@ test("auth_controller_cancel_prevents_persistence_and_callback_races", async () 
       await stateWriteEntered;
       controller.cancelLogin();
       releaseStateWrite();
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await stateWriteSettled;
+      const rollbackDeadline = Date.now() + 3000;
+      while (Date.now() < rollbackDeadline) {
+        const [cfgRes, stateRes] = await Promise.all([store.readPiLinkConfig(), store.readHubState()]);
+        if (cfgRes.ok && cfgRes.value === null && stateRes.ok && stateRes.value === null) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
 
       assert.equal(controller.getPendingLogin(), null);
       assert.equal(authCalled, 0);
