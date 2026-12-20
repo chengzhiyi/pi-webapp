@@ -642,9 +642,15 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [openingMachineId, setOpeningMachineId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
   const [customHubUrl, setCustomHubUrl] = useState(DEFAULT_HUB_URL);
+  const invokeRef = useRef(invokePluginAction);
+  invokeRef.current = invokePluginAction;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const aliveRef = useRef(true);
-  const inFlightPollRef = useRef(false);
+  const backgroundPollInFlightRef = useRef(false);
+  const pollSeqRef = useRef(0);
   const mutationEpochRef = useRef(0);
 
   const applyStatus = useCallback((next: HubStatusView) => {
@@ -654,26 +660,34 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
   }, []);
 
   const fetchStatus = useCallback(async (showSpinner = false) => {
-    if (inFlightPollRef.current) return;
-    inFlightPollRef.current = true;
+    if (!showSpinner && backgroundPollInFlightRef.current) return;
+    const seq = ++pollSeqRef.current;
     const epoch = mutationEpochRef.current;
-    if (showSpinner) setBusyAction("refresh");
+    if (!showSpinner) {
+      backgroundPollInFlightRef.current = true;
+    } else {
+      setBusyAction("refresh");
+      setActionError(null);
+      setPollError(null);
+    }
     try {
-      const next = await invokePluginAction(BUILTIN_IDS.hub, "status") as HubStatusView;
-      if (!aliveRef.current || epoch !== mutationEpochRef.current) return;
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "status") as HubStatusView;
+      if (!aliveRef.current || epoch !== mutationEpochRef.current || seq !== pollSeqRef.current) return;
       applyStatus(next);
-      if (showSpinner) setActionError(null);
+      setPollError(null);
     } catch (error) {
-      if (!aliveRef.current || epoch !== mutationEpochRef.current) return;
-      setActionError(errorText(error, textFor(locale, "无法读取 Pi Hub 状态", "Could not load Pi Hub status")));
+      if (!aliveRef.current || epoch !== mutationEpochRef.current || seq !== pollSeqRef.current) return;
+      setPollError(errorText(error, textFor(localeRef.current, "无法读取 Pi Hub 状态", "Could not load Pi Hub status")));
     } finally {
-      inFlightPollRef.current = false;
+      if (!showSpinner) backgroundPollInFlightRef.current = false;
       if (aliveRef.current) {
         setLoading(false);
-        if (showSpinner) setBusyAction((current) => current === "refresh" ? null : current);
+        if (showSpinner && seq === pollSeqRef.current) {
+          setBusyAction((current) => current === "refresh" ? null : current);
+        }
       }
     }
-  }, [applyStatus, invokePluginAction, locale]);
+  }, [applyStatus]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -701,14 +715,16 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
 
   const handleLoginStart = useCallback(async () => {
     mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
     setBusyAction("login-start");
     setActionError(null);
     try {
       const trimmed = customHubUrl.trim();
       const input = trimmed && trimmed !== DEFAULT_HUB_URL ? { hubUrl: trimmed } : {};
-      const pending = await invokePluginAction(BUILTIN_IDS.hub, "login-start", input) as HubLoginStartView;
+      const pending = await invokeRef.current(BUILTIN_IDS.hub, "login-start", input) as HubLoginStartView;
       if (!aliveRef.current) return;
       const prev = statusRef.current;
+      setPollError(null);
       applyStatus({
         authState: "authorizing",
         hubUrl: pending.hubUrl,
@@ -727,111 +743,125 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       });
     } catch (error) {
       if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "启动授权登录失败", "Failed to start Pi Hub sign-in")));
+        setActionError(errorText(error, textFor(localeRef.current, "启动授权登录失败", "Failed to start Pi Hub sign-in")));
       }
     } finally {
       if (aliveRef.current) setBusyAction(null);
     }
-  }, [applyStatus, customHubUrl, invokePluginAction, locale]);
+  }, [applyStatus, customHubUrl]);
 
   const handleLoginImport = useCallback(async () => {
     mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
     setBusyAction("login-import");
     setActionError(null);
     try {
-      const next = await invokePluginAction(BUILTIN_IDS.hub, "login-import") as HubStatusView;
-      if (aliveRef.current) applyStatus(next);
-    } catch (error) {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "login-import") as HubStatusView;
       if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "导入本机 pi-link 配置失败", "Failed to import local pi-link config")));
-      }
-    } finally {
-      if (aliveRef.current) setBusyAction(null);
-    }
-  }, [applyStatus, invokePluginAction, locale]);
-
-  const handleLoginCancel = useCallback(async () => {
-    mutationEpochRef.current += 1;
-    setBusyAction("login-cancel");
-    setActionError(null);
-    try {
-      const next = await invokePluginAction(BUILTIN_IDS.hub, "login-cancel") as HubStatusView;
-      if (aliveRef.current) applyStatus(next);
-    } catch (error) {
-      if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "取消授权失败", "Failed to cancel sign-in")));
-      }
-    } finally {
-      if (aliveRef.current) setBusyAction(null);
-    }
-  }, [applyStatus, invokePluginAction, locale]);
-
-  const handleReopenAuth = useCallback((url: string) => {
-    const safe = safeExternalUrl(url);
-    if (!safe) {
-      setActionError(textFor(locale, "授权页地址无效", "Invalid authorization URL"));
-      return;
-    }
-    if (typeof window !== "undefined") window.open(safe, "_blank", "noopener");
-  }, [locale]);
-
-  const handleLogout = useCallback(async () => {
-    mutationEpochRef.current += 1;
-    setBusyAction("logout");
-    setActionError(null);
-    setOpeningMachineId(null);
-    try {
-      const next = await invokePluginAction(BUILTIN_IDS.hub, "logout") as HubStatusView;
-      if (aliveRef.current) {
-        setCustomHubUrl(DEFAULT_HUB_URL);
+        setPollError(null);
         applyStatus(next);
       }
     } catch (error) {
       if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "退出登录失败", "Failed to sign out")));
+        setActionError(errorText(error, textFor(localeRef.current, "导入本机 pi-link 配置失败", "Failed to import local pi-link config")));
       }
     } finally {
       if (aliveRef.current) setBusyAction(null);
     }
-  }, [applyStatus, invokePluginAction, locale]);
+  }, [applyStatus]);
+
+  const handleLoginCancel = useCallback(async () => {
+    mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
+    setBusyAction("login-cancel");
+    setActionError(null);
+    try {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "login-cancel") as HubStatusView;
+      if (aliveRef.current) {
+        setPollError(null);
+        applyStatus(next);
+      }
+    } catch (error) {
+      if (aliveRef.current) {
+        setActionError(errorText(error, textFor(localeRef.current, "取消授权失败", "Failed to cancel sign-in")));
+      }
+    } finally {
+      if (aliveRef.current) setBusyAction(null);
+    }
+  }, [applyStatus]);
+
+  const handleReopenAuth = useCallback((url: string) => {
+    const safe = safeExternalUrl(url);
+    if (!safe) {
+      setActionError(textFor(localeRef.current, "授权页地址无效", "Invalid authorization URL"));
+      return;
+    }
+    if (typeof window !== "undefined") window.open(safe, "_blank", "noopener");
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
+    setBusyAction("logout");
+    setActionError(null);
+    setOpeningMachineId(null);
+    try {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "logout") as HubStatusView;
+      if (aliveRef.current) {
+        setCustomHubUrl(DEFAULT_HUB_URL);
+        setPollError(null);
+        applyStatus(next);
+      }
+    } catch (error) {
+      if (aliveRef.current) {
+        setActionError(errorText(error, textFor(localeRef.current, "退出登录失败", "Failed to sign out")));
+      }
+    } finally {
+      if (aliveRef.current) setBusyAction(null);
+    }
+  }, [applyStatus]);
 
   const handleToggleRemoteLink = useCallback(async (enabled: boolean) => {
     mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
     setBusyAction("capability-toggle");
     setActionError(null);
     try {
-      const next = await invokePluginAction(BUILTIN_IDS.hub, "capability-toggle", {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "capability-toggle", {
         capability: "remote_link",
         enabled,
       }) as HubStatusView;
-      if (aliveRef.current) applyStatus(next);
+      if (aliveRef.current) {
+        setPollError(null);
+        applyStatus(next);
+      }
     } catch (error) {
       if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "切换多机远程互联失败", "Failed to toggle Remote Link")));
+        setActionError(errorText(error, textFor(localeRef.current, "切换多机远程互联失败", "Failed to toggle Remote Link")));
       }
     } finally {
       if (aliveRef.current) setBusyAction(null);
     }
-  }, [applyStatus, invokePluginAction, locale]);
+  }, [applyStatus]);
 
   const handleOpenMachine = useCallback(async (targetMachineId: string) => {
     setOpeningMachineId(targetMachineId);
     setActionError(null);
     try {
-      const result = await invokePluginAction(BUILTIN_IDS.hub, "machine-open", {
+      const result = await invokeRef.current(BUILTIN_IDS.hub, "machine-open", {
         targetMachineId,
       }) as MachineOpenResult;
       const safe = safeExternalUrl(result.url);
-      if (!safe) throw new Error(textFor(locale, "远程工作台地址无效", "Invalid remote workbench URL"));
+      if (!safe) throw new Error(textFor(localeRef.current, "远程工作台地址无效", "Invalid remote workbench URL"));
       if (typeof window !== "undefined") window.open(safe, "_blank", "noopener");
     } catch (error) {
       if (aliveRef.current) {
-        setActionError(errorText(error, textFor(locale, "打开远程工作台失败", "Failed to open remote workbench")));
+        setActionError(errorText(error, textFor(localeRef.current, "打开远程工作台失败", "Failed to open remote workbench")));
       }
     } finally {
       if (aliveRef.current) setOpeningMachineId(null);
     }
-  }, [invokePluginAction, locale]);
+  }, []);
 
   return (
     <HubSettingsView
@@ -840,7 +870,7 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       loading={loading}
       busyAction={busyAction}
       openingMachineId={openingMachineId}
-      actionError={actionError}
+      actionError={actionError ?? pollError}
       customHubUrl={customHubUrl}
       onCustomHubUrlChange={setCustomHubUrl}
       onRefresh={() => { void fetchStatus(true); }}

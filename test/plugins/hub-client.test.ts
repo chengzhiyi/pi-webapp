@@ -359,3 +359,322 @@ test("hub client renders logged-out, authorizing, authenticated, and revoked vie
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("hub client handles unstable invokePluginAction, poll error recovery, and manual refresh override", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-hub-client-hooks-"));
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  try {
+    const reactStub = `
+      let current = null;
+      const depsEqual = (a, b) => !!a && !!b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+      export function __createHarness(component) {
+        const state = {
+          hooks: [],
+          cursor: 0,
+          pendingEffects: [],
+          rendered: null,
+          render(props) {
+            current = state;
+            state.cursor = 0;
+            state.pendingEffects = [];
+            try {
+              state.rendered = component(props);
+            } finally {
+              current = null;
+            }
+            for (const run of state.pendingEffects) run();
+            return state.rendered;
+          },
+          unmount() {
+            for (const hook of state.hooks) {
+              if (hook?.kind === "effect" && typeof hook.cleanup === "function") {
+                hook.cleanup();
+                hook.cleanup = undefined;
+              }
+            }
+          },
+        };
+        return state;
+      }
+      export function useState(initial) {
+        const h = current;
+        const idx = h.cursor++;
+        if (!(idx in h.hooks)) {
+          h.hooks[idx] = { kind: "state", value: typeof initial === "function" ? initial() : initial };
+        }
+        const slot = h.hooks[idx];
+        const setState = (next) => {
+          slot.value = typeof next === "function" ? next(slot.value) : next;
+        };
+        return [slot.value, setState];
+      }
+      export function useRef(initial) {
+        const h = current;
+        const idx = h.cursor++;
+        if (!(idx in h.hooks)) h.hooks[idx] = { kind: "ref", box: { current: initial } };
+        return h.hooks[idx].box;
+      }
+      export function useCallback(fn, deps) {
+        const h = current;
+        const idx = h.cursor++;
+        const prev = h.hooks[idx];
+        if (prev && depsEqual(prev.deps, deps)) return prev.fn;
+        h.hooks[idx] = { kind: "callback", fn, deps };
+        return fn;
+      }
+      export function useEffect(fn, deps) {
+        const h = current;
+        const idx = h.cursor++;
+        const prev = h.hooks[idx];
+        if (prev && depsEqual(prev.deps, deps)) return;
+        const slot = { kind: "effect", deps, cleanup: prev?.cleanup };
+        h.hooks[idx] = slot;
+        h.pendingEffects.push(() => {
+          if (typeof slot.cleanup === "function") slot.cleanup();
+          slot.cleanup = fn();
+        });
+      }
+      export function createElement(type, props, ...children) {
+        return { type, props: { ...(props ?? {}), ...(children.length ? { children } : {}) } };
+      }
+      export const Fragment = Symbol("Fragment");
+      export function cloneElement(el, props) { return { ...el, props: { ...(el?.props ?? {}), ...(props ?? {}) } }; }
+      export function createContext(defaultValue) { return { defaultValue }; }
+      export function useContext(ctx) { return ctx?.defaultValue; }
+      export function useSyncExternalStore() { throw new Error("unexpected useSyncExternalStore"); }
+    `;
+    const jsxStub = `
+      export const Fragment = Symbol("Fragment");
+      export function jsx(type, props) { return { type, props }; }
+      export const jsxs = jsx;
+      export const jsxDEV = jsx;
+    `;
+
+    const hookPlugin: Plugin = {
+      name: "hub-hook-harness",
+      setup(builder) {
+        builder.onResolve({ filter: /^#/ }, (args) => {
+          const resolved = resolveSubpath(args.path);
+          return resolved ? { path: resolved } : undefined;
+        });
+        builder.onResolve({ filter: /\.(?:css|svg)(?:\?.*)?$|\?raw$/ }, (args) => ({
+          path: args.path,
+          namespace: "stub-asset",
+        }));
+        builder.onLoad({ filter: /.*/, namespace: "stub-asset" }, () => ({
+          contents: "export default {};",
+          loader: "js",
+        }));
+        builder.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "react-stub" }));
+        builder.onLoad({ filter: /.*/, namespace: "react-stub" }, () => ({ contents: reactStub, loader: "js" }));
+        builder.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({ path: "react-jsx", namespace: "jsx-stub" }));
+        builder.onLoad({ filter: /.*/, namespace: "jsx-stub" }, () => ({ contents: jsxStub, loader: "js" }));
+        builder.onResolve({ filter: /^@chengzhiyi\/pi-web-protocol$/ }, (args) => ({
+          path: import.meta.resolve(args.path),
+          external: true,
+        }));
+      },
+    };
+
+    const outFile = join(dir, "hub-hooks.mjs");
+    await writeFile(
+      join(dir, "harness.ts"),
+      [
+        `export { __createHarness } from "react";`,
+        `export { HubSettingsSection } from ${JSON.stringify(join(repoRoot, "src/plugins/builtin/hub/client/HubSettingsSection.tsx"))};`,
+        `export { HubSidebarStatus } from ${JSON.stringify(join(repoRoot, "src/plugins/builtin/hub/client/HubSidebarStatus.tsx"))};`,
+      ].join("\n"),
+      "utf8",
+    );
+    await build({
+      entryPoints: [join(dir, "harness.ts")],
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      target: "es2022",
+      jsx: "automatic",
+      splitting: false,
+      logLevel: "silent",
+      plugins: [hookPlugin],
+    });
+    const { __createHarness, HubSettingsSection, HubSidebarStatus } = await import(pathToFileURL(outFile).href);
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+
+    // 1. HubSidebarStatus does not re-fetch when invokePluginAction identity changes on every render.
+    let sidebarCalls = 0;
+    const sidebar = __createHarness(HubSidebarStatus);
+    for (let i = 0; i < 5; i += 1) {
+      sidebar.render({
+        wide: true,
+        locale: "zh",
+        invokePluginAction: async () => {
+          sidebarCalls += 1;
+          return baseStatus();
+        },
+        openSettings: () => {},
+      });
+    }
+    await flush();
+    assert.equal(sidebarCalls, 1);
+    sidebar.unmount();
+
+    // 2. Track intervals deterministically for HubSettingsSection.
+    const intervals = new Map<number, { fn: () => void; ms: number }>();
+    let nextTimerId = 1;
+    let createdIntervals = 0;
+    let clearedIntervals = 0;
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      const id = nextTimerId++;
+      createdIntervals += 1;
+      intervals.set(id, { fn, ms: ms ?? 0 });
+      return id as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((id?: ReturnType<typeof setInterval>) => {
+      clearedIntervals += 1;
+      intervals.delete(id as unknown as number);
+    }) as typeof clearInterval;
+
+    const triggerPoll = () => {
+      const last = [...intervals.values()].at(-1);
+      assert.ok(last, "expected active polling interval");
+      last.fn();
+    };
+
+    const pendingAuthStatus = baseStatus({
+      authState: "authorizing",
+      pendingLogin: {
+        userCode: "WXYZ-9999",
+        verificationUrl: "https://hub.pi.emath.top/device?code=WXYZ-9999",
+        expiresAt: "2026-12-20T14:00:00Z",
+        intervalSecs: 5,
+        machineName: "dev-mac",
+        hubUrl: DEFAULT_HUB_URL,
+        browserOpened: true,
+      },
+    });
+
+    const queue: Array<ReturnType<typeof deferred<HubStatusView>>> = [];
+    let settingsStatusCalls = 0;
+    const settings = __createHarness(HubSettingsSection);
+    const renderSettings = (locale: "zh" | "en" = "zh", failLogin = false) =>
+      settings.render({
+        locale,
+        invokePluginAction: async (_pluginId: string, action: string) => {
+          if (action === "status") {
+            settingsStatusCalls += 1;
+            const d = deferred<HubStatusView>();
+            queue.push(d);
+            return d.promise;
+          }
+          if (action === "login-start" && failLogin) {
+            throw new Error("login boom");
+          }
+          throw new Error(`unexpected action ${action}`);
+        },
+        closeSettings: () => {},
+      });
+
+    // Mount triggers exactly 1 status call even across 5 re-renders with fresh invokePluginAction references.
+    let view = renderSettings("zh");
+    for (let i = 0; i < 4; i += 1) view = renderSettings("zh");
+    assert.equal(settingsStatusCalls, 1);
+
+    // Resolve mount into authorizing state -> creates exactly 1 fast-poll interval (1500ms).
+    queue[0]!.resolve(pendingAuthStatus);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(createdIntervals, 1);
+    assert.equal([...intervals.values()][0]?.ms, 1500);
+
+    // Re-rendering with fresh invokePluginAction does NOT reset the interval or re-fetch status.
+    for (let i = 0; i < 4; i += 1) view = renderSettings(i % 2 === 0 ? "en" : "zh");
+    assert.equal(settingsStatusCalls, 1);
+    assert.equal(createdIntervals, 1);
+    assert.equal(clearedIntervals, 0);
+
+    // Background poll fails -> pollError surfaced; next background poll succeeds -> pollError auto-clears.
+    triggerPoll();
+    assert.equal(settingsStatusCalls, 2);
+    queue[1]!.reject(new Error("transient network error"));
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.actionError, "transient network error");
+
+    triggerPoll();
+    assert.equal(settingsStatusCalls, 3);
+    queue[2]!.resolve(pendingAuthStatus);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.actionError, null);
+
+    // Manual Refresh bypasses in-flight background poll, and stale background poll response is discarded.
+    triggerPoll();
+    assert.equal(settingsStatusCalls, 4);
+    const staleBgPoll = queue[3]!;
+    view.props.onRefresh();
+    assert.equal(settingsStatusCalls, 5);
+    const manualRefresh = queue[4]!;
+
+    const freshAuthed = baseStatus({
+      authState: "authenticated",
+      user: {
+        id: "u1",
+        email: "fresh@example.com",
+        displayName: "Fresh",
+        planTier: "pro",
+        createdAt: "2026-12-20T00:00:00Z",
+      },
+      capabilities: {
+        remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+        modelGateway: { enabled: false, baseUrl: null },
+      },
+    });
+    manualRefresh.resolve(freshAuthed);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.status.user?.email, "fresh@example.com");
+
+    staleBgPoll.resolve(pendingAuthStatus);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.status.user?.email, "fresh@example.com");
+
+    // Mutation error persists across background poll success, and clears on explicit Refresh.
+    view = renderSettings("zh", true);
+    view.props.onLoginStart();
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.actionError, "login boom");
+
+    triggerPoll();
+    queue[5]!.resolve(freshAuthed);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.actionError, "login boom");
+
+    view.props.onRefresh();
+    queue[6]!.resolve(freshAuthed);
+    await flush();
+    view = renderSettings("zh");
+    assert.equal(view.props.actionError, null);
+
+    settings.unmount();
+  } finally {
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

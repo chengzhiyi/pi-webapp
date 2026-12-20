@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import type { SidebarFooterProps } from "#contracts/workbench.ts";
 import { textFor } from "#ui/locale/preference.ts";
@@ -35,11 +35,13 @@ function statusHint(status: HubStatusView | null, locale: "zh" | "en"): string {
 
 export function HubSidebarStatus({ wide, locale, invokePluginAction, openSettings }: SidebarFooterProps) {
   const [status, setStatus] = useState<HubStatusView | null>(null);
+  const invokeRef = useRef(invokePluginAction);
+  invokeRef.current = invokePluginAction;
 
   useEffect(() => {
     let alive = true;
     let receivedEvent = false;
-    void invokePluginAction(BUILTIN_IDS.hub, "status")
+    void invokeRef.current(BUILTIN_IDS.hub, "status")
       .then((value) => {
         if (alive && !receivedEvent && value && typeof value === "object") setStatus(value as HubStatusView);
       })
@@ -60,7 +62,7 @@ export function HubSidebarStatus({ wide, locale, invokePluginAction, openSetting
       alive = false;
       window.removeEventListener(HUB_STATUS_EVENT, onUpdate);
     };
-  }, [invokePluginAction]);
+  }, []);
 
   const state = dotState(status);
   const label = statusHint(status, locale);
