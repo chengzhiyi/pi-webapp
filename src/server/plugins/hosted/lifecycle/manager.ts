@@ -331,22 +331,24 @@ export class HostedPluginManager {
     return this.serialize(id, async () => {
       const s = this.supervisor(id), installed = (await this.installer.inventory()).versions[id] ?? [];
       const latest = installed.map(v => v.version).sort((a, b) => compareVersions(b, a))[0];
+      const devVers = this.isDevPlugin(id) ? new Set<string>() : await this.installer.devVersions(id);
+      const registryLatest = installed.map(v => v.version).filter(v => !devVers.has(v)).sort((a, b) => compareVersions(b, a))[0];
       const result = await (async () => { switch (operation) {
         case "check": {
           if (this.isDevPlugin(id)) return { version: latest ?? null, dev: true };
-          const release = await this.check(id, latest, undefined, signal); return { version: release.version };
+          const release = await this.check(id, registryLatest, undefined, signal); return { version: release.version };
         }
         case "install": {
           const dev = this.devSource(id);
           if (dev) { const pkg = await dev(signal); await this.recordDevSync(id, pkg.version); return { installed: true, version: pkg.version }; }
-          const release = await this.check(id, latest, version, signal);
+          const release = await this.check(id, registryLatest, version, signal);
           const pkg = await this.installer.install(id, release, signal); this.available.delete(id);
           await this.recordCheck(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; enablement unchanged" });
           // Installation and activation are separate: downloaded code is not silently enabled.
           return { installed: true, version: pkg.version };
         }
         case "enable": {
-          const selected = version ?? latest;
+          const selected = version ?? (!this.isDevPlugin(id) ? registryLatest ?? latest : latest);
           if (!selected) throw new HostedPluginError("not_installed", "Install the plugin first");
           const pkg = await this.installer.load(id, selected), result = await this.lifecycle(id, () => s.replace(pkg));
           if (!result.pending) this.packages.set(id, pkg);
@@ -389,11 +391,11 @@ export class HostedPluginManager {
             await this.installer.clearDevCache(id);
             if (!latest) return { refreshed: true, installed: false, dev: true };
             const pkg = await dev(signal), active = await s.broker.active();
-            await this.recordDevSync(id, pkg.version);
-            if (!active?.enabled) return { refreshed: true, installed: true, enabled: false, version: pkg.version };
-            if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) return { refreshed: true, unchanged: true, version: pkg.version };
+            if (!active?.enabled) { await this.recordDevSync(id, pkg.version); return { refreshed: true, installed: true, enabled: false, version: pkg.version }; }
+            if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) { await this.recordDevSync(id, pkg.version); return { refreshed: true, unchanged: true, version: pkg.version }; }
             const result = await this.lifecycle(id, () => s.replace(pkg));
             if (!result.pending) this.packages.set(id, pkg);
+            await this.recordDevSync(id, pkg.version);
             return { refreshed: true, ...result };
           }
           if (s.pendingVersion) {
@@ -413,20 +415,28 @@ export class HostedPluginManager {
           const dev = this.devSource(id);
           if (dev) {
             const pkg = await dev(signal), active = await s.broker.active();
-            // A stale failed diagnostic from an earlier attempt must not outlive a later successful sync.
+            // Record a successful dev sync only after activation (or confirmed active/disabled no-op) so startup/policy failures are never masked as up-to-date.
+            if (!active?.enabled) { await this.recordDevSync(id, pkg.version); return { installed: true, enabled: false, version: pkg.version }; }
+            if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) { await this.recordDevSync(id, pkg.version); return { unchanged: true, version: pkg.version }; }
+            const result = await this.lifecycle(id, () => s.replace(pkg));
+            if (!result.pending) this.packages.set(id, pkg);
             await this.recordDevSync(id, pkg.version);
-            if (!active?.enabled) return { installed: true, enabled: false, version: pkg.version };
-            if (active.version === pkg.version && !s.pendingVersion) return { unchanged: true, version: pkg.version };
-            const result = await this.lifecycle(id, () => s.replace(pkg)); if (!result.pending) this.packages.set(id, pkg); return result;
+            return result;
           }
-          const release = await this.check(id, latest, version, signal);
+          const release = await this.check(id, registryLatest, version, signal);
           const active = await s.broker.active();
-          if (release.version === latest && (!active?.enabled || active.version === latest) && !s.pendingVersion) return { unchanged: true, version: latest };
-          const pkg = release.version === latest ? await this.installer.load(id, latest) : await this.installer.install(id, release, signal);
+          const alreadyInstalled = installed.some(v => v.version === release.version);
+          if (alreadyInstalled && (!active?.enabled || (active.version === release.version && s.runningVersion === release.version)) && !s.pendingVersion) return { unchanged: true, version: release.version };
+          const pkg = alreadyInstalled ? await this.installer.load(id, release.version) : await this.installer.install(id, release, signal);
           this.available.delete(id);
+          if (!active?.enabled) {
+            await this.recordCheck(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; activation may wait for editors" });
+            return { installed: true, enabled: false, version: pkg.version };
+          }
+          const result = await this.lifecycle(id, () => s.replace(pkg));
+          if (!result.pending) this.packages.set(id, pkg);
           await this.recordCheck(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; activation may wait for editors" });
-          if (!active?.enabled) return { installed: true, enabled: false, version: pkg.version };
-          const result = await this.lifecycle(id, () => s.replace(pkg)); if (!result.pending) this.packages.set(id, pkg); return result;
+          return result;
         }
         case "uninstall": {
           await this.lifecycle(id, () => s.disable()); this.packages.delete(id);
@@ -562,7 +572,8 @@ export class HostedPluginManager {
         continue;
       }
       try {
-        const latest = installed.map(v => v.version).sort((a, b) => compareVersions(b, a))[0];
+        const devVers = await this.installer.devVersions(plugin.id);
+        const latest = installed.map(v => v.version).filter(v => !devVers.has(v)).sort((a, b) => compareVersions(b, a))[0];
         const release = await target.check(plugin.id, latest, undefined, signal);
         const pkg = await target.install(plugin.id, release, signal);
         await this.recordCheck(plugin.id, { status: "up-to-date", version: pkg.version, message: "Release compatible with the next software version downloaded; activation unchanged" });

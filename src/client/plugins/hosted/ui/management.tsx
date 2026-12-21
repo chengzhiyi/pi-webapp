@@ -11,6 +11,7 @@ import rows from "../../PluginManagementPage.module.css";
 import css from "./management.module.css";
 import { managementConfirmation, type ConfirmationOperation } from "../runtime/confirmation.ts";
 import { classifyDevProblems, isDevViewBarrier, type DevSourceInfo } from "./dev-notices.ts";
+import { hostedProblemText as problemText, type HostedProblem as Problem } from "./problem-text.ts";
 
 /** Browser sign-in (GitHub device flow) when the plugin's reviewed policy offers it, else its pre-filled token page; a pasted token is always accepted. Values are write-only. */
 function SecretsSection({ card, t, onCatalog, disabled }: { card: HostedPluginCard; t: (zh: string, en: string) => string; onCatalog(next: HostedPluginCatalog): void; disabled: boolean }) {
@@ -96,23 +97,6 @@ function SecretsSection({ card, t, onCatalog, disabled }: { card: HostedPluginCa
     </div>)}
     {message && <p role="status" className={rows.scope}>{message}</p>}
   </section>;
-}
-
-type Problem = { code?: string; message: string };
-/** One actionable message per failure; raw diagnostics remain inspectable, not repeated. */
-function problemText(problem: Problem, installed: boolean, t: (zh: string, en: string) => string) {
-  const messages: Record<string, string> = {
-    metadata_not_found: t("官方插件暂未发布，暂不可安装。稍后可重新检查。", "The official package is not currently published. Check again later."),
-    tarball_not_found: t("发行文件暂不可用。请重新检查或稍后重试。", "The release file is unavailable. Check again or retry later."),
-    no_compatible_version: t("暂无适用于此软件版本的插件。稍后可重新检查。", "No compatible release for this app version. Check again later."),
-    registry_unreachable: t("暂时无法访问下载服务。请检查网络后重试。", "Cannot reach the download service. Check your network and retry."),
-    download_cancelled: t("下载已取消。", "Download cancelled."),
-    view_barrier: t("尚未完成所有视图的保存确认，操作已停止。请先处理本页的刷新前视图记录，并检查仍打开的编辑器，然后重试。", "Save confirmation is still pending for some views, so the operation stopped. Review previous-view records on this page and any open editors, then retry."),
-    no_rollback_version: t("没有可回滚的已安装历史版本。", "No earlier installed version is available to roll back to."),
-    runtime_owned: t("插件运行时被其他宿主或遗留锁占用，当前无法打开或卸载。请停止所有宿主并校验备份后，按恢复说明处理；重新安装不会清除此锁。", "Another host or a retained ownership lock blocks this runtime, including opening and uninstalling. Stop all hosts, verify a backup and follow recovery instructions; reinstalling does not clear the lock."),
-  };
-  const text = messages[problem.code ?? ""] ?? t("操作未完成。请查看诊断信息后重试。", "Operation did not finish. Review diagnostics and retry.");
-  return (installed && ["metadata_not_found", "tarball_not_found", "no_compatible_version", "registry_unreachable", "download_cancelled"].includes(problem.code ?? "") ? t("更新未完成，当前插件及数据已保留。", "Update did not finish; current plugin and data retained. ") : "") + text;
 }
 
 interface Props {
@@ -356,6 +340,10 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
         <p className={rows.scope}>{selected.icon === "drawing" || selected.pluginId === OFFICIAL_HOSTED_PLUGIN.pluginId ? t("无需额外配置。启用后，可从工作区侧栏打开，也可查看对话中的图稿。图稿保存在工作区，停用或卸载不会删除文件和插件数据。", "No additional configuration is required. Once enabled, open it from the workspace sidebar or view diagrams in conversations. Disabling or uninstalling retains workspace files and plugin data.") : t("启用后从工作区侧栏打开。停用或卸载不会删除插件数据。", "Once enabled, open it from the workspace sidebar. Disabling or uninstalling retains plugin data.")}</p>
         <p className={rows.scope}>{t("兼容的插件可独立更新；软件升级仅在协议不兼容时协调插件版本。", "Compatible plugins update independently. App upgrades coordinate plugins only when their protocol is incompatible.")}</p>
         <p className={rows.scope}>{t("停用或卸载前会先保存并关闭相关视图；保存失败时不会继续。", "Disabling or uninstalling first saves and closes related views; a failed save stops the operation.")}</p>
+        {devSources.has(selected.pluginId) && <p className={rows.scope} role="status" data-hosted-dev-override={selected.pluginId}>
+          {t("当前由本地开发目录接管（hosted-dev.json / PI_WEBAPP_HOSTED_DEV_ROOTS），点击「更新」或「刷新」只会同步该目录，不会从 npm 拉取官方版本；如需切回官方版，请先从配置中移除：", "Managed by a local dev directory (hosted-dev.json / PI_WEBAPP_HOSTED_DEV_ROOTS). Update and Refresh sync from this directory instead of npm; remove it from the dev config to switch back to the official release: ")}
+          <code>{devSources.get(selected.pluginId)!.root}</code>
+        </p>}
         {selected.pendingVersion && <p className={rows.scope} role="status">{t("关闭编辑器后更新至：", "Close editors to update to: ")}{selected.pendingVersion}</p>}
         {!failureFor(selected) && selected.updateDiagnostic?.status === "up-to-date" && !selected.pendingVersion && <p className={rows.scope}>{t("兼容版本检查已完成。", "Compatible release check complete.")}</p>}
         <div className={css.actions}>{downloadFor(selected)}<Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => request(selected, "check")}>{t("检查更新", "Check updates")}</Button>
