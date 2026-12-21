@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +33,7 @@ for (const locale of ["en", "zh"] as const) for (const theme of ["light", "dark"
     await page.setViewportSize({ width, height: 1000 });
     await page.addInitScript(({ locale, theme }) => { localStorage.setItem("pi-web-locale", locale); localStorage.setItem("pi-web-theme", theme); }, { locale, theme });
     await page.goto(bridge.url);
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: locale === "en" ? "Plugins" : "插件", exact: true }).click();
     const panel = page.locator("[data-hosted-management]"), row = panel.locator("li");
     const toggle = panel.getByRole("switch", { name: locale === "en" ? "Enable Excalidraw" : "启用 Excalidraw", exact: true });

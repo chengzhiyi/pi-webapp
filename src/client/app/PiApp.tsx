@@ -107,6 +107,7 @@ export function PiApp() {
   const openSettings = useCallback((sectionId?: string) => {
     setSettingsSection(sectionId);
     setSettingsOpen(true);
+    setLayout(previous => previous.sidebarDrawerOpen ? { ...previous, sidebarDrawerOpen: false } : previous);
   }, []);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);

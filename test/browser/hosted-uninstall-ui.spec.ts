@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { boxes, hostedParity, pluginId } from "../helpers/hosted-parity.ts";
 
 for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers and owned tabs, offers reinstall and retains drawings (${locale})`, async ({ page }, info) => {
@@ -24,6 +25,7 @@ for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers an
     const designGroup = page.getByRole("group", { name: t("Drawing & design", "绘图与设计"), exact: true });
     const workspaceIcon = await designGroup.getByRole("button", { name: "Excalidraw", exact: true }).locator("svg").first().innerHTML();
     await page.locator("[data-sidebar-right-toggle]").click();
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: t("Plugins", "插件"), exact: true }).click();
     const management = page.locator("[data-hosted-management]");
     await management.getByRole("button", { name: t("Excalidraw (Official)", "Excalidraw（官方）"), exact: true }).click();

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,6 +69,7 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
     const showManager = async () => {
       const collapse = page.getByRole("button", { name: "Collapse right sidebar", exact: true });
       if (width < 767 && await collapse.isVisible()) await collapse.click();
+      await ensureSidebarVisible(page);
       await page.getByRole("button", { name: "Plugins", exact: true }).click(); await expect(manager).toBeVisible();
       const open = manager.getByRole("button", { name: "Excalidraw (Official)", exact: true });
       if (await open.isVisible()) await open.click();
