@@ -9,7 +9,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open: boolean
   useEffect(() => {
     const dialog = ref.current
     if (!open || !dialog) return
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previous = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null
     const controls = () => [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')]
       .filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length > 0)
     ;(dialog.querySelector<HTMLElement>('[data-sidebar-toggle]') ?? controls()[0] ?? dialog).focus()

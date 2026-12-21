@@ -13,6 +13,7 @@ export interface SidebarSectionOwnerProps {
 export interface SidebarRootComponentProps {
   collapsed: boolean;
   width: number;
+  hideToggle?: boolean;
   startSession: () => void;
   sessionBusy?: boolean;
   toggleSidebar: () => void;

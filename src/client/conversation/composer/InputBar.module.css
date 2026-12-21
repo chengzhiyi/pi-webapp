@@ -395,3 +395,40 @@
 
 /* Keep the editor mounted while a plugin owns the visible composer. */
 .root.suspended { display: none; }
+
+@media (max-width: 766px) {
+  .root {
+    padding: 0 var(--piw-composer-side-clearance) max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .root:has([data-composer-stats]) {
+    padding-bottom: max(4px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .card {
+    gap: 8px;
+    border-radius: 18px;
+  }
+
+  .row {
+    gap: 8px;
+    padding: 2px 6px 6px;
+  }
+
+  .tools,
+  .modes,
+  .trailing {
+    gap: 6px;
+  }
+
+  .select {
+    max-width: 150px;
+  }
+}
+
+/* Prevent iOS Safari auto-zoom when tapping the composer on touch phones. */
+@media (max-width: 766px) and (pointer: coarse) {
+  .card {
+    font-size: max(16px, var(--piw-content-font-size, 16px));
+  }
+}

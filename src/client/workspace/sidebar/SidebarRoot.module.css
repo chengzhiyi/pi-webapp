@@ -425,6 +425,13 @@
   width: auto;
 }
 
+@media (max-width: 766px) {
+  .root {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wide,
   .fading > *,

@@ -37,9 +37,12 @@
 .close { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: 0.7; cursor: pointer; font-size: 16px; line-height: 20px; }
 .close:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
-/* Near full width on narrow screens, a top toast would sit over page headers (back links, toolbars), so dock it at the bottom. */
-@media (max-width: 767px) {
-  .viewport { top: auto; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); flex-direction: column-reverse; }
-  .toast { animation-name: toast-in-up; }
+/* Near full width on narrow screens, sit just below the 44px topbar so neither
+   the header controls nor the bottom composer is occluded. */
+@media (max-width: 766px) {
+  .viewport {
+    top: calc(var(--piw-topbar-height, 44px) + 8px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    width: calc(100vw - 20px);
+  }
 }
-@keyframes toast-in-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

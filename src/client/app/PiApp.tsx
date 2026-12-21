@@ -322,6 +322,7 @@ export function PiApp() {
     if (key === "sidebar") return <SidebarRoot
       collapsed={owner.collapsed}
       width={owner.width}
+      hideToggle={owner.hideToggle}
       startSession={() => { void navigate(bridge.newSession).catch(() => {}); }}
       sessionBusy={navigationBusy || bridge.connection !== "connected" || bridge.session === null}
       toggleSidebar={actions.toggleSidebar}

@@ -220,3 +220,9 @@
 .modalAction {
   min-width: 72px;
 }
+
+@media (max-width: 766px) {
+  .scroll {
+    padding: 12px;
+  }
+}
