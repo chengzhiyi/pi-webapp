@@ -209,13 +209,17 @@ async function dispatchPlugin(
   return { status, body: payload };
 }
 
-async function writeFakePiLink(dir: string, options: { pidLogPath?: string; exitAfterMs?: number } = {}): Promise<string> {
+async function writeFakePiLink(
+  dir: string,
+  options: { pidLogPath?: string; exitAfterMs?: number; version?: string; versionLogPath?: string } = {},
+): Promise<string> {
   const scriptPath = join(dir, "pi-link");
   const script = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const args = process.argv.slice(2);
+${options.version ? `if (args.includes("--version")) { process.stdout.write("pi-link ${options.version}\\n"); process.exit(0); }` : ""}
 function flag(name) {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
@@ -224,6 +228,7 @@ const configPath = flag("--config");
 const bridgePort = Number(flag("--bridge-port") || "47920");
 const cfg = JSON.parse(readFileSync(configPath, "utf8"));
 ${options.pidLogPath ? `appendFileSync(${JSON.stringify(options.pidLogPath)}, String(process.pid) + "\\n");` : ""}
+${options.versionLogPath && options.version ? `appendFileSync(${JSON.stringify(options.versionLogPath)}, "${options.version}:" + String(process.pid) + "\\n");` : ""}
 ${options.exitAfterMs !== undefined ? `setTimeout(() => process.exit(1), ${options.exitAfterMs});` : ""}
 
 const server = createServer((req, res) => {
@@ -1361,4 +1366,303 @@ test("login_import_and_on_authenticated_clear_stale_in_flight_refresh", async (t
     assert.equal(staleRes.status, 200);
     assert.equal((staleRes.body as HubStatusView).authState, "logged_out");
   }
+});
+
+test("cached_binary_auto_upgrades_in_background_and_restarts_managed_daemon", async (t) => {
+  const { mkdir } = await import("node:fs/promises");
+  const hubDir = await makeTempDir("pi-hub-autoup-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const fixtureDir = await makeTempDir("pi-hub-autoup-fixture-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(fixtureDir, { recursive: true, force: true });
+  });
+
+  const versionLogPath = join(fixtureDir, "versions.log");
+  const binDir = join(hubDir, "bin");
+  await mkdir(binDir, { recursive: true });
+  await writeFakePiLink(binDir, { version: "0.1.0", versionLogPath });
+
+  const v2Dir = join(fixtureDir, "v2");
+  await mkdir(v2Dir, { recursive: true });
+  await writeFakePiLink(v2Dir, { version: "0.2.0", versionLogPath });
+  const archivePath = join(fixtureDir, "pi-link-0.2.0.tar.gz");
+  await execFileAsync("tar", ["-czf", archivePath, "-C", v2Dir, "pi-link"]);
+  const archiveBuffer = await readFile(archivePath);
+  const archiveSha256 = createHash("sha256").update(archiveBuffer).digest("hex");
+
+  const currentKey = platformKey();
+  let manifestHits = 0;
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const baseHubHandler = createMockHubHandler(hubState);
+  const hub = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/downloads/pi-link/manifest.json") {
+      manifestHits += 1;
+      sendJson(res, 200, {
+        version: "0.2.0",
+        platforms: {
+          [currentKey]: {
+            url: `${hub.url}/downloads/pi-link/pi-link-0.2.0.tar.gz`,
+            sha256: archiveSha256,
+            size: archiveBuffer.length,
+          },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/downloads/pi-link/pi-link-0.2.0.tar.gz") {
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": archiveBuffer.length,
+      });
+      res.end(archiveBuffer);
+      return;
+    }
+    baseHubHandler(req, res);
+  });
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const bridgePort = await getFreePort();
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort) },
+  });
+  t.after(() => plugin.close?.());
+
+  const initial = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(initial.status, 200);
+  const initialView = initial.body as HubStatusView;
+  assert.equal(initialView.daemon.state, "running");
+
+  const deadline = Date.now() + 5000;
+  let upgradedLines: string[] = [];
+  let lastView: HubStatusView | null = null;
+  while (Date.now() < deadline) {
+    const raw = await readFile(versionLogPath, "utf8").catch(() => "");
+    upgradedLines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    lastView = res.body as HubStatusView;
+    if (upgradedLines.length >= 2 && lastView.daemon.state === "running" && lastView.provision.version === "0.2.0") {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+
+  assert.equal(upgradedLines.length, 2, `expected 0.1.0 then 0.2.0 spawns, got: ${upgradedLines.join(", ")}`);
+  const [oldEntry, newEntry] = upgradedLines;
+  assert.match(oldEntry ?? "", /^0\.1\.0:\d+$/);
+  assert.match(newEntry ?? "", /^0\.2\.0:\d+$/);
+  const oldPid = Number(oldEntry?.split(":")[1]);
+  const newPid = Number(newEntry?.split(":")[1]);
+  await waitForPidExit(oldPid);
+  assert.equal(isPidAlive(newPid), true);
+  assert.equal(lastView?.provision.version, "0.2.0");
+  assert.equal(lastView?.daemon.state, "running");
+  assert.equal(manifestHits, 1, "background upgrade check must be deduplicated for the current manifestUrl");
+
+  const { stdout } = await execFileAsync(join(binDir, "pi-link"), ["--version"]);
+  assert.equal(stdout.trim(), "pi-link 0.2.0");
+
+  await plugin.close?.();
+  await waitForPidExit(newPid);
+});
+
+test("cached_binary_auto_upgrade_leaves_external_daemon_untouched", async (t) => {
+  const { mkdir } = await import("node:fs/promises");
+  const hubDir = await makeTempDir("pi-hub-ext-up-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const fixtureDir = await makeTempDir("pi-hub-ext-up-fixture-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(fixtureDir, { recursive: true, force: true });
+  });
+
+  const versionLogPath = join(fixtureDir, "ext-versions.log");
+  const binDir = join(hubDir, "bin");
+  await mkdir(binDir, { recursive: true });
+  await writeFakePiLink(binDir, { version: "0.1.0", versionLogPath });
+
+  const v2Dir = join(fixtureDir, "v2");
+  await mkdir(v2Dir, { recursive: true });
+  await writeFakePiLink(v2Dir, { version: "0.2.0", versionLogPath });
+  const archivePath = join(fixtureDir, "pi-link-0.2.0.tar.gz");
+  await execFileAsync("tar", ["-czf", archivePath, "-C", v2Dir, "pi-link"]);
+  const archiveBuffer = await readFile(archivePath);
+  const archiveSha256 = createHash("sha256").update(archiveBuffer).digest("hex");
+
+  const currentKey = platformKey();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const baseHubHandler = createMockHubHandler(hubState);
+  const hub = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/downloads/pi-link/manifest.json") {
+      sendJson(res, 200, {
+        version: "0.2.0",
+        platforms: {
+          [currentKey]: {
+            url: `${hub.url}/downloads/pi-link/pi-link-0.2.0.tar.gz`,
+            sha256: archiveSha256,
+            size: archiveBuffer.length,
+          },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/downloads/pi-link/pi-link-0.2.0.tar.gz") {
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": archiveBuffer.length,
+      });
+      res.end(archiveBuffer);
+      return;
+    }
+    baseHubHandler(req, res);
+  });
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const mockBridge = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: MACHINE_ID,
+        machine_name: "external-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: hub.url,
+        active_proxies: [],
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => mockBridge.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url, { configOwnership: "imported" }));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort: mockBridge.port,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(mockBridge.port) },
+  });
+  t.after(() => plugin.close?.());
+
+  const statusRes = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(statusRes.status, 200);
+  const view = statusRes.body as HubStatusView;
+  assert.equal(view.daemon.state, "running");
+  assert.equal(view.daemon.pid, null);
+
+  const deadline = Date.now() + 4000;
+  let lastView: HubStatusView | null = null;
+  while (Date.now() < deadline) {
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    lastView = res.body as HubStatusView;
+    if (lastView.provision.version === "0.2.0") break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+
+  assert.equal(lastView?.provision.version, "0.2.0");
+  assert.equal((await execFileAsync(join(binDir, "pi-link"), ["--version"])).stdout.trim(), "pi-link 0.2.0");
+  await assert.rejects(() => stat(versionLogPath), { code: "ENOENT" });
+  const probe = await fetch(`http://127.0.0.1:${mockBridge.port}/local/status`);
+  assert.equal(probe.status, 200);
+});
+
+test("cached_binary_upgrade_tamper_surfaces_error_and_keeps_managed_daemon", async (t) => {
+  const { mkdir } = await import("node:fs/promises");
+  const hubDir = await makeTempDir("pi-hub-tamper-up-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const fixtureDir = await makeTempDir("pi-hub-tamper-up-fixture-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(fixtureDir, { recursive: true, force: true });
+  });
+
+  const versionLogPath = join(fixtureDir, "tamper-versions.log");
+  const binDir = join(hubDir, "bin");
+  await mkdir(binDir, { recursive: true });
+  await writeFakePiLink(binDir, { version: "0.1.0", versionLogPath });
+
+  const v2Dir = join(fixtureDir, "v2");
+  await mkdir(v2Dir, { recursive: true });
+  await writeFakePiLink(v2Dir, { version: "0.2.0", versionLogPath });
+  const archivePath = join(fixtureDir, "pi-link-0.2.0.tar.gz");
+  await execFileAsync("tar", ["-czf", archivePath, "-C", v2Dir, "pi-link"]);
+  const archiveBuffer = await readFile(archivePath);
+
+  const currentKey = platformKey();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const baseHubHandler = createMockHubHandler(hubState);
+  const hub = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/downloads/pi-link/manifest.json") {
+      sendJson(res, 200, {
+        version: "0.2.0",
+        platforms: {
+          [currentKey]: {
+            url: `${hub.url}/downloads/pi-link/pi-link-0.2.0.tar.gz`,
+            sha256: "0".repeat(64),
+            size: archiveBuffer.length,
+          },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/downloads/pi-link/pi-link-0.2.0.tar.gz") {
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": archiveBuffer.length,
+      });
+      res.end(archiveBuffer);
+      return;
+    }
+    baseHubHandler(req, res);
+  });
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const bridgePort = await getFreePort();
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url));
+  await store.writeHubState(sampleState(hub.url));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort) },
+  });
+  t.after(() => plugin.close?.());
+
+  const initial = await dispatchPlugin(plugin, "/api/hub/status");
+  const initialPid = (initial.body as HubStatusView).daemon.pid;
+  assert.ok(initialPid && isPidAlive(initialPid));
+
+  const deadline = Date.now() + 4000;
+  let lastView: HubStatusView | null = null;
+  while (Date.now() < deadline) {
+    const res = await dispatchPlugin(plugin, "/api/hub/status");
+    lastView = res.body as HubStatusView;
+    if (lastView.provision.state === "error") break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+
+  assert.equal(lastView?.provision.state, "error");
+  assert.match(lastView?.provision.error ?? "", /sha256/i);
+  assert.equal(isPidAlive(initialPid), true);
+  assert.equal((await execFileAsync(join(binDir, "pi-link"), ["--version"])).stdout.trim(), "pi-link 0.1.0");
+
+  await plugin.close?.();
+  await waitForPidExit(initialPid);
 });
