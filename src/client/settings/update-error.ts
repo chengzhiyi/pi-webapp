@@ -3,6 +3,11 @@ import { HttpError } from "#client/bridge/http-error.ts";
 const backendMessages: Record<string, string> = {
   "请等待当前回复结束后再升级": "Wait for the current reply to finish before updating.",
   "请等待所有聊天任务结束后再升级": "Wait for all chat tasks to finish before updating.",
+  "本地文件 I/O 无响应，后台可能已卡死": "Local file I/O is unresponsive; the backend may be stalled.",
+  "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再检查更新。": "Local file I/O is unresponsive; the backend may be stalled. Restart pi-webapp and check for updates again.",
+  "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再升级。": "Local file I/O is unresponsive; the backend may be stalled. Restart pi-webapp and try updating again.",
+  "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。": "Local file I/O is unresponsive; the backend may be stalled. Restart pi-webapp and try again.",
+  "取消超时：后台本地文件 I/O 可能已卡死，请重启 pi-webapp。": "Cancel timed out: backend local file I/O may be stalled. Restart pi-webapp.",
 };
 
 export function updateErrorMessage(cause: unknown, locale: "zh" | "en", action: "check" | "install"): string {

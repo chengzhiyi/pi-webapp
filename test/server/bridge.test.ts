@@ -339,6 +339,55 @@ test("/api/update/version reports 503 io_stalled when version disk read stalls",
   } finally { await bridge.close(); }
 });
 
+test("update endpoints fail fast with 503 io_stalled instead of hanging when disk I/O stalls", async () => {
+  let prepareCalls = 0;
+  let checkCalls = 0;
+  let channelCalls = 0;
+  let cancelCalls = 0;
+  const bridge = await startBridge({
+    ...capabilities, snapshot: () => ({ ...fixture(), idle: true }), send() {}, abort() {}, async newSession() {},
+    selfUpdate: {
+      async check() { checkCalls++; return new Promise(() => {}); },
+      runningVersion() { return new Promise(() => {}); },
+      async setChannel() { channelCalls++; return { channel: "alpha" }; },
+      async cancel() { cancelCalls++; },
+      async prepare() { prepareCalls++; return new Promise(() => {}); },
+      async requestRestart() {},
+    },
+  }, webRoot, undefined, { versionCheckTimeoutMs: 40 });
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+
+    const getUpdate = await fetch(`${url.origin}/api/update`, { headers });
+    assert.equal(getUpdate.status, 503);
+    assert.equal((await getUpdate.json()).code, "io_stalled");
+    assert.equal(checkCalls, 0);
+
+    const postUpdate = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(postUpdate.status, 503);
+    const postUpdateBody = await postUpdate.json();
+    assert.equal(postUpdateBody.code, "io_stalled");
+    assert.match(postUpdateBody.error, /重启 pi-webapp/);
+    assert.equal(prepareCalls, 0);
+
+    // Retry must not be permanently locked by a leaked preparingUpdate flag.
+    const retryUpdate = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(retryUpdate.status, 503);
+    assert.equal((await retryUpdate.json()).code, "io_stalled");
+
+    const postChannel = await fetch(`${url.origin}/api/update/channel`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", channel: "alpha" }) });
+    assert.equal(postChannel.status, 503);
+    assert.equal((await postChannel.json()).code, "io_stalled");
+    assert.equal(channelCalls, 0);
+
+    const postCancel = await fetch(`${url.origin}/api/update/cancel`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
+    assert.equal(postCancel.status, 503);
+    assert.equal((await postCancel.json()).code, "io_stalled");
+    assert.equal(cancelCalls, 0);
+  } finally { await bridge.close(); }
+});
+
 test("/api/runtime/activity reports in-memory idle state and subscriber count", async () => {
   let idle = true;
   let busyWorkspaces: string[] = [];
