@@ -305,6 +305,35 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, hasActiveHostedJobs, activeLogins, subscriberCount };
   };
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
+  const versionTimeoutMs = options.versionCheckTimeoutMs ?? 3000;
+  const probeVersionIo = async (route: string, correlation: ErrorCorrelation): Promise<{ stalled: true; activity: ReturnType<typeof runtimeActivity> } | { stalled: false; current: string | null }> => {
+    if (!host.selfUpdate?.runningVersion) return { stalled: false, current: null };
+    const timeoutSentinel = Symbol("io_stalled");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = host.selfUpdate.runningVersion();
+      void pending.catch(() => {});
+      const current = await Promise.race([
+        pending,
+        new Promise<typeof timeoutSentinel>((resolveTimeout) => {
+          timer = setTimeout(() => resolveTimeout(timeoutSentinel), versionTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (current === timeoutSentinel) {
+        const activity = runtimeActivity();
+        console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "bridge_health_io_stalled", level: "error", pid: process.pid, timeoutMs: versionTimeoutMs, idle: activity.idle, subscriberCount: activity.subscriberCount }));
+        telemetry.breadcrumb("health_io_stalled", { ...correlation, route, timeoutMs: versionTimeoutMs, idle: activity.idle });
+        return { stalled: true, activity };
+      }
+      return { stalled: false, current };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const replyIoStalled = (res: ServerResponse, activity: ReturnType<typeof runtimeActivity>, error: string) => {
+    json(res, 503, { error, code: "io_stalled", idle: activity.idle, subscriberCount: activity.subscriberCount });
+  };
   const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;
   let origin = "";
   let restarting = false;
@@ -444,37 +473,26 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         json(res, 200, runtimeActivity()); return;
       }
       if (req.method === "GET" && path === "/api/update/version") {
-        const versionTimeoutMs = options.versionCheckTimeoutMs ?? 3000;
-        const timeoutSentinel = Symbol("io_stalled");
-        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          let current: string | null | typeof timeoutSentinel = null;
-          if (host.selfUpdate) {
-            const pending = host.selfUpdate.runningVersion();
-            void pending.catch(() => {});
-            current = await Promise.race([
-              pending,
-              new Promise<typeof timeoutSentinel>((resolveTimeout) => {
-                timer = setTimeout(() => resolveTimeout(timeoutSentinel), versionTimeoutMs);
-                timer.unref?.();
-              }),
-            ]);
-          }
-          if (current === timeoutSentinel) {
-            const activity = runtimeActivity();
-            console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "bridge_health_io_stalled", level: "error", pid: process.pid, timeoutMs: versionTimeoutMs, idle: activity.idle, subscriberCount: activity.subscriberCount }));
-            telemetry.breadcrumb("health_io_stalled", { ...correlation, route: path, timeoutMs: versionTimeoutMs, idle: activity.idle });
-            json(res, 503, { error: "本地文件 I/O 无响应，后台可能已卡死", code: "io_stalled", idle: activity.idle, subscriberCount: activity.subscriberCount });
+          const probe = await probeVersionIo(path, correlation);
+          if (probe.stalled) {
+            replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死");
             return;
           }
-          json(res, 200, { current, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) });
+          json(res, 200, { current: probe.current, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) });
         }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "无法读取版本"); }
-        finally { clearTimeout(timer); }
         return;
       }
       if (req.method === "GET" && path === "/api/update") {
-        try { json(res, 200, await host.selfUpdate?.check() ?? { canRestart: false, reason: "当前扩展不支持在线升级" }); }
+        try {
+          const probe = await probeVersionIo(path, correlation);
+          if (probe.stalled) {
+            replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再检查更新。");
+            return;
+          }
+          json(res, 200, await host.selfUpdate?.check() ?? { canRestart: false, reason: "当前扩展不支持在线升级" });
+        }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "检查更新失败"); }
         return;
       }
@@ -695,12 +713,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("channel" in body) || (body.channel !== "stable" && body.channel !== "alpha")) { json(res, 400, { error: "更新通道无效" }); return; }
             if (!host.selfUpdate?.setChannel) { json(res, 409, { error: "当前后台不支持更新偏好，请先升级" }); return; }
+            const probe = await probeVersionIo(path, correlation);
+            if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
             json(res, 200, await host.selfUpdate.setChannel(body.channel));
             return;
           }
           if (path === "/api/update/cancel") {
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!host.selfUpdate?.cancel) { json(res, 409, { error: "当前后台不支持取消更新" }); return; }
+            if (!preparingUpdate) {
+              const probe = await probeVersionIo(path, correlation);
+              if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
+            }
             await host.selfUpdate.cancel();
             json(res, 200, { cancelled: true, dataPreserved: true }); return;
           }
@@ -722,6 +746,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             const confirm = (reasons: string[]) => json(res, 409, { error: reasons.join("；"), reason: "update_confirm_required" });
             const pending = pluginRegistry.restartConfirmations();
             if (pending.length && !force) { confirm(pending); return; }
+            // Probe disk I/O before entering preparingUpdate so a stalled backend fails fast
+            // instead of hanging indefinitely in "Installing..." and locking out retries.
+            const probe = await probeVersionIo(path, correlation);
+            if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再升级。"); return; }
             // Downloads own staged code only. Current chats and plugin management
             // remain available until the short, reversible restart checkpoint.
             preparingUpdate = true;

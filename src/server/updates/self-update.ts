@@ -70,6 +70,7 @@ export class SelfUpdater {
   /** The transaction this process is working on; every other record is history to settle. */
   private ownTransaction?: string;
   private readonly beforeRestart?: (force?: boolean) => Promise<void | (() => Promise<void>)>;
+  private readonly cancelTimeoutMs: number;
 
   private async resumeUnacceptedRestart(accepted: boolean, resume: void | (() => Promise<void>)): Promise<void> {
     if (accepted || !resume) return;
@@ -85,7 +86,9 @@ export class SelfUpdater {
     /** Best-effort download of plugin releases compatible with the target. Failures never reach the update. */
     prefetchPlugins?: (version: string, signal?: AbortSignal) => Promise<void>;
     /** Drain hosted workers/views while authenticated HTTP is still available, before launcher EOF. */
-    beforeRestart?: (force?: boolean) => Promise<void | (() => Promise<void>)> }) {
+    beforeRestart?: (force?: boolean) => Promise<void | (() => Promise<void>)>;
+    /** Upper bound for waiting on an aborted preparation to unwind before failing cancel. */
+    cancelTimeoutMs?: number }) {
     this.agentDir = options.agentDir;
     this.packageRoot = options.packageRoot;
     this.launcherNonce = options.launcherNonce;
@@ -105,6 +108,7 @@ export class SelfUpdater {
     this.pluginWarnings = options.pluginWarnings;
     this.prefetchPlugins = options.prefetchPlugins;
     this.beforeRestart = options.beforeRestart;
+    this.cancelTimeoutMs = options.cancelTimeoutMs ?? 5_000;
   }
 
   launcherIdentity() {
@@ -210,7 +214,25 @@ export class SelfUpdater {
   private async cancelUpdate(): Promise<void> {
     if (this.savingPreference) throw new Error("偏好保存中，请稍后取消");
     if (this.restartPending) throw new Error("重启已交给启动器；新版本启动失败时会自动恢复当前版本");
-    if (this.preparing) { this.downloadAbort?.abort(new Error("Update cancelled")); await this.preparation?.catch(() => {}); }
+    if (this.preparing) {
+      this.downloadAbort?.abort(new Error("Update cancelled"));
+      if (this.preparation) {
+        const timeoutSentinel = Symbol("cancel_timeout");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const outcome = await Promise.race([
+            this.preparation.then(() => undefined, () => undefined),
+            new Promise<typeof timeoutSentinel>(resolve => {
+              timer = setTimeout(() => resolve(timeoutSentinel), this.cancelTimeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+          if (outcome === timeoutSentinel) throw new Error("取消超时：后台本地文件 I/O 可能已卡死，请重启 pi-webapp。");
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
     const transaction = await this.transaction(), candidate = await readCandidate(this.agentDir);
     if (candidate && (!transaction || candidate.id === transaction.id)) await retireCandidate(this.agentDir, candidate.id, "cancelled");
     if (transaction && !terminal(transaction.phase)) await this.record({ ...transaction, phase: "cancelled", message: "更新已取消；原版本及插件数据保留" });
@@ -244,8 +266,10 @@ export class SelfUpdater {
     return { channel };
   }
 
-  async check(): Promise<UpdateStatus> {
+  async check(signal?: AbortSignal): Promise<UpdateStatus> {
+    signal?.throwIfAborted();
     const current = await this.runningVersion();
+    signal?.throwIfAborted();
     const channel = await this.channel();
     const sourceCheckout = existsSync(join(this.packageRoot, ".git"));
     const status: UpdateStatus = { current, channel, latest: null, available: false, canRestart: Boolean(this.launcherNonce) && !sourceCheckout };
@@ -266,7 +290,7 @@ export class SelfUpdater {
       if (status.canRestart) status.reason = "业务包更新安装到用户目录，不修改 pi.app。请先结束所有聊天任务并关闭终端，再升级并重启后台。";
     }
     try {
-      const result: unknown = JSON.parse((await this.runNpm(["view", "pi-webapp", channel === "alpha" ? "dist-tags" : "dist-tags.latest", "--json", "--prefer-online"])).trim());
+      const result: unknown = JSON.parse((await this.runNpm(["view", "pi-webapp", channel === "alpha" ? "dist-tags" : "dist-tags.latest", "--json", "--prefer-online"], signal)).trim());
       // npm 12 wraps scalar/object JSON results in an array.
       const value = Array.isArray(result) && result.length === 1 ? result[0] : result;
       const tags: Record<string, unknown> | null = channel === "alpha" ? value as Record<string, unknown> | null : { latest: value };
@@ -292,6 +316,7 @@ export class SelfUpdater {
         status.reason = "当前桌面外壳尚不支持切回低于内置包的版本，请先安装支持更新通道的新版桌面应用。";
       }
     } catch (error) {
+      if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Update cancelled");
       throw new Error(`检查 npm 更新失败：${error instanceof Error ? error.message : String(error)}`);
     }
     return status;
@@ -322,7 +347,7 @@ export class SelfUpdater {
     }
     this.preparing = true; this.downloadAbort = new AbortController();
     try {
-      const status = await this.check();
+      const status = await this.check(this.downloadAbort.signal);
       if (request && (request.channel !== status.channel || request.version !== status.latest)) throw new Error("更新目标或偏好已变化，请重新检查更新");
       if (!status.canRestart) throw new Error(status.reason ?? "当前运行方式不支持更新");
       if (!status.available || !status.latest) throw new Error("当前已是最新版本");

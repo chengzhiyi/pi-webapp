@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { UpdateStatus, UpdateChannel, UpdateRequest } from "#client/bridge/pi-bridge.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { updateErrorMessage } from "./update-error.ts";
 import { reportError } from "#client/app/telemetry/telemetry.ts";
@@ -114,7 +115,11 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       if (mounted.current) setError(updateErrorMessage(cause, locale, "install"));
       // A rejected checkpoint can leave recoverable staged state. Refresh status
       // without clearing the failure so its real cancellation action is visible.
-      try { const next = await getUpdate(); if (mounted.current) setStatus(next); } catch {}
+      // Skip the follow-up probe when the backend already reported 503 (e.g. io_stalled)
+      // so the UI unlocks immediately instead of waiting on a second stalled probe.
+      if (!(cause instanceof HttpError && cause.status === 503)) {
+        try { const next = await getUpdate(); if (mounted.current) setStatus(next); } catch {}
+      }
     }
     finally { installLock.current = false; if (mounted.current) setInstalling(false); }
   };
