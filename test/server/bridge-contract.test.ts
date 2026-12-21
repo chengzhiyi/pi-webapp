@@ -57,6 +57,13 @@ test("optional fields and opaque plugin payloads survive without changing the wi
   assert.deepEqual(parseBridgeEvent(event), event);
   assert.deepEqual(roundtrip({ type: "snapshot", session: { ...session, streaming: null } }), { type: "snapshot", session: { ...session, streaming: null } });
   assert.deepEqual(parseBridgeEvent({ type: "stream", message: { ...message, futureField: true } }), { type: "stream", message: { ...message, futureField: true } });
+  const timedMessage: ViewMessage = {
+    ...message,
+    usage: { ...message.usage!, ttftMs: 820, decodeMs: 6_140 },
+    liveTokPerSec: 64.5,
+  };
+  assert.deepEqual(roundtrip({ type: "stream", message: timedMessage }), { type: "stream", message: timedMessage });
+  assert.deepEqual(roundtrip({ type: "snapshot", session: { ...session, messages: [timedMessage] } }), { type: "snapshot", session: { ...session, messages: [timedMessage] } });
 });
 
 test("rejects missing, unknown and incompatible event envelopes", () => {
@@ -78,6 +85,9 @@ test("validates nested snapshot fields before they reach browser state", () => {
     { messages: [{ ...message, role: "invalid" }] }, { messages: [{ ...message, blocks: [{ kind: "text" }] }] },
     { messages: [{ ...message, blocks: [{ kind: "invalid", text: "" }] }] },
     { messages: [{ ...message, usage: { ...message.usage, cost: Infinity } }] },
+    { messages: [{ ...message, usage: { ...message.usage, ttftMs: -1 } }] },
+    { messages: [{ ...message, usage: { ...message.usage, decodeMs: Number.NaN } }] },
+    { messages: [{ ...message, liveTokPerSec: -5 }] },
     { messages: [{ ...message, isError: "yes" }] }, { messages: [{ ...message, toolName: 7 }] },
     { contextUsage: {} }, { contextUsage: { tokens: 1, contextWindow: "1000", percent: 1 } },
     { pluginEntries: [{}] }, { interactions: [{}] }, { interactions: "pending" }, { streaming: {} },

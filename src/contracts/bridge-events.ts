@@ -22,6 +22,7 @@ function message(value: unknown): value is ViewMessage {
       && string(block.text) && optionalStrings(block, ["toolName", "toolCallId"]))(value.blocks)
     && optionalStrings(value, ["toolName", "toolCallId", "model", "error"])
     && optional(value, "isError", boolean)
+    && optional(value, "liveTokPerSec", rate => number(rate) && (rate as number) >= 0)
     && optional(value, "subagentInput", input => value.role === "user" && (input === "dispatch" || input === "steering"))
     && optional(value, "subagentNotice", notice => value.role === "notice" && record(notice)
       && ["completed", "failed", "cancelled", "unknown"].includes(notice.status as string)
@@ -30,7 +31,9 @@ function message(value: unknown): value is ViewMessage {
       && string(summary.fromId))
     && optional(value, "usage", usage => record(usage)
       && ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"].every(key => number(usage[key]))
-      && optional(usage, "reasoning", number));
+      && optional(usage, "reasoning", number)
+      && optional(usage, "ttftMs", ms => number(ms) && (ms as number) >= 0)
+      && optional(usage, "decodeMs", ms => number(ms) && (ms as number) >= 0));
 }
 
 function session(value: unknown): value is SessionView {
