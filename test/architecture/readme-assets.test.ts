@@ -21,8 +21,9 @@ test("both READMEs have accessible, packaged product images and localized diagra
     const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
     const visual = images(tree);
     assert.deepEqual(visual.map(image => image.url), [
-      "assets/readme/workbench.png", "assets/readme/excalidraw.png", "assets/readme/openpencil.png", "assets/readme/video.png",
-      "assets/readme/sheets.png", "assets/readme/git-review.png", "assets/readme/terminal.png", `assets/readme/architecture-${locale}.png`,
+      "assets/readme/workbench.png", "assets/readme/stage-3d.png", "assets/readme/openpencil.png", "assets/readme/video.png",
+      "assets/readme/excalidraw.png", "assets/readme/sheets.png", "assets/readme/git-review.png", "assets/readme/terminal.png",
+      `assets/readme/architecture-${locale}.png`,
     ]);
     for (const image of visual) {
       assert.ok(image.alt && image.alt.length > 20, `${file}: descriptive alt text for ${image.url}`);
@@ -36,7 +37,8 @@ test("both READMEs have accessible, packaged product images and localized diagra
 test("screenshots are high-resolution PNGs and diagrams have no external dependencies", async () => {
   for (const [name, width, height] of [
     ["workbench", 2160, 1140], ["git-review", 1044, 1140], ["terminal", 1044, 1140],
-    ["excalidraw", 2160, 1290], ["openpencil", 2160, 1290], ["video", 2160, 1290], ["sheets", 2160, 1215],
+    ["stage-3d", 2160, 1290], ["openpencil", 2160, 1290], ["video", 2160, 1290],
+    ["excalidraw", 2160, 1290], ["sheets", 2160, 1290],
     ["architecture-en", 2184, 1981], ["architecture-zh", 2181, 1981],
   ] as const) {
     const png = await readFile(new URL(`../../assets/readme/${name}.png`, import.meta.url));
