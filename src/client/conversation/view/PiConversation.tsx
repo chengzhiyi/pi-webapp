@@ -16,7 +16,7 @@ import { ReasoningRow } from "#client/conversation/message/ReasoningRow.tsx";
 import { AgentActivity } from "#client/conversation/message/AgentActivity.tsx";
 import { conversationActivity, conversationIsWorking } from "../model/conversation-activity.ts";
 import { useActivityElapsed } from "../model/use-activity-elapsed.ts";
-import { ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
+import { StreamingSpeedRow, ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
 import { useHostedTranscript } from "../../plugins/hosted/ui/transcript.ts";
 import { cardAwaitsUser, conversationTurns, sameTurn, sameTurnResults, toolResults, toolViewCalls, toolViewTurnKey, type ConversationTurn } from "../model/conversation-turns.ts";
 import { PiTrajectory } from "#client/conversation/trajectory/PiTrajectory.tsx";
@@ -239,6 +239,8 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
   const latestAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant");
   const recovered = superseded || Boolean(latestAssistant && !latestAssistant.error && latestAssistant.id !== failedMessages.at(-1)?.id);
   const failures = recovered ? [] : failedMessages.filter((message) => !dismissedFailures.has(message.id));
+  const streamingMessage = running ? turn.messages.find((message) => message.id === "stream") : undefined;
+  const timedCallCount = turn.messages.filter((message) => message.role === "assistant" && message.usage?.ttftMs !== undefined).length;
   return <div className="pi-turn" data-turn={turn.index}>
     {turn.messages.filter((message) => message.role === "user" || message.role === "notice").map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} />)}
     {process.length > 0 && <>
@@ -251,7 +253,8 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
     {answerBlocks.length > 0 && lastAssistant && <PiMessage message={{ ...lastAssistant, blocks: answerBlocks }} results={results} loadImage={loadImage} running={lastAssistant.id === "stream"} />}
     {turn.messages.filter((message) => message.role === "tool" && (!message.toolCallId || !results.has(message.toolCallId))).map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} />)}
     {failures.map((message) => <ModelErrorCard key={`${message.id}-error`} error={message.error!} onDismiss={() => setDismissedFailures(current => new Set(current).add(message.id))} />)}
-    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} />}
+    {running && streamingMessage?.liveTokPerSec !== undefined && <StreamingSpeedRow tokPerSec={streamingMessage.liveTokPerSec} />}
+    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} timedCallCount={timedCallCount} />}
     {renderPluginSlot("turn.tail", { id: turn.id, completed: !running, messageIds: turn.messages.map((message) => message.id), toolCallIds: turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)) })}
   </div>;
 }, (previous, next) => {

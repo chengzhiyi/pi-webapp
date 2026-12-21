@@ -17,6 +17,10 @@ export function conversationTurns(messages: ViewMessage[]): ConversationTurn[] {
     turn.messages.push(message);
     if (message.usage) {
       const previous = turn.usage;
+      const hasMissingTiming = (previous !== null && previous.output > 0 && previous.decodeMs === undefined)
+        || (message.usage.output > 0 && message.usage.decodeMs === undefined);
+      const hasAnyTtft = previous?.ttftMs !== undefined || message.usage.ttftMs !== undefined;
+      const hasAnyDecode = previous?.decodeMs !== undefined || message.usage.decodeMs !== undefined;
       turn.usage = {
         input: (previous?.input ?? 0) + message.usage.input,
         output: (previous?.output ?? 0) + message.usage.output,
@@ -26,6 +30,10 @@ export function conversationTurns(messages: ViewMessage[]): ConversationTurn[] {
         cost: (previous?.cost ?? 0) + message.usage.cost,
         ...(previous?.reasoning !== undefined || message.usage.reasoning !== undefined
           ? { reasoning: (previous?.reasoning ?? 0) + (message.usage.reasoning ?? 0) } : {}),
+        ...(!hasMissingTiming && hasAnyTtft
+          ? { ttftMs: (previous?.ttftMs ?? 0) + (message.usage.ttftMs ?? 0) } : {}),
+        ...(!hasMissingTiming && hasAnyDecode
+          ? { decodeMs: (previous?.decodeMs ?? 0) + (message.usage.decodeMs ?? 0) } : {}),
       };
     }
   }
@@ -65,7 +73,9 @@ function sameUsage(previous: ViewUsage | null | undefined, next: ViewUsage | nul
     && previous.cacheWrite === next.cacheWrite
     && previous.totalTokens === next.totalTokens
     && previous.cost === next.cost
-    && previous.reasoning === next.reasoning;
+    && previous.reasoning === next.reasoning
+    && previous.ttftMs === next.ttftMs
+    && previous.decodeMs === next.decodeMs;
 }
 
 function sameBlock(previous: ViewBlock, next: ViewBlock): boolean {
@@ -86,6 +96,7 @@ export function sameMessage(previous: ViewMessage, next: ViewMessage): boolean {
     || previous.isError !== next.isError
     || previous.model !== next.model
     || previous.error !== next.error
+    || previous.liveTokPerSec !== next.liveTokPerSec
     || previous.subagentInput !== next.subagentInput
     || previous.branchSummary?.fromId !== next.branchSummary?.fromId
     || previous.subagentNotice?.status !== next.subagentNotice?.status

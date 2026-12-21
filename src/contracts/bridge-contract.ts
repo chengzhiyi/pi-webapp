@@ -18,6 +18,10 @@ export interface ViewUsage {
   reasoning?: number;
   totalTokens: number;
   cost: number;
+  /** Milliseconds from request start to first streamed content delta (includes network & queue). */
+  ttftMs?: number;
+  /** Milliseconds spent decoding tokens (first delta to message end; excludes tool execution). */
+  decodeMs?: number;
 }
 export interface SubagentNotice {
   status: "completed" | "failed" | "cancelled" | "unknown";
@@ -43,6 +47,8 @@ export interface ViewMessage {
   usage?: ViewUsage;
   model?: string;
   error?: string;
+  /** Transient live-stream rate estimate (tokens/sec), present only on active streaming snapshots. */
+  liveTokPerSec?: number;
 }
 /** Runtime delivery policy, not an interruption or a new concurrent run. */
 export type PromptDelivery = "steer" | "followUp";

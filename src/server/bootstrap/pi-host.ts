@@ -6,6 +6,7 @@ import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, Setti
 import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
 import { contentBlocks, projectSession, sessionTitleFromPrompt, sessionSummaryFromBranch, PAUSED_ENTRY, type SessionMeta, type ViewMessage } from "../sessions/view.ts";
+import { MessageTimingTracker } from "../sessions/message-timing.ts";
 import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
@@ -58,6 +59,7 @@ interface SharedState {
   replacementSessionId: string | null;
   lastStreamAt: number;
   tuiStreaming: ViewMessage | null;
+  tuiTimings: MessageTimingTracker;
   tuiPrompts: EditablePromptQueue;
   tuiPromptSessionId: string | null;
   tuiAgentError: boolean;
@@ -96,6 +98,7 @@ if (!sharedSlot[stateKey]) {
     replacementSessionId: null,
     lastStreamAt: 0,
     tuiStreaming: null,
+    tuiTimings: new MessageTimingTracker(),
     tuiPrompts: new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); }),
     tuiPromptSessionId: null,
     tuiAgentError: false,
@@ -123,6 +126,7 @@ shared.tuiGeneration ??= 0;
 shared.defaultsRevision ??= 0;
 shared.tuiDefaultsRevision ??= 0;
 shared.stopChanged ??= null;
+shared.tuiTimings ??= new MessageTimingTracker();
 shared.tuiWaitController ??= new AbortController();
 shared.tuiStreaming ??= null;
 shared.tuiPrompts ??= new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); });
@@ -189,7 +193,7 @@ function snapshot() {
 }
 function tuiSnapshot() {
   if (shared.current === null) throw new Error("没有活动会话");
-  return { ...projectSession(shared.current, shared.current.sessionManager.getSessionName(), shared.tuiCatalog?.ids() ?? []), idle: shared.current.isIdle() && !shared.tuiPrompts.sending,
+  return { ...projectSession(shared.current, shared.current.sessionManager.getSessionName(), shared.tuiCatalog?.ids() ?? [], shared.tuiTimings), idle: shared.current.isIdle() && !shared.tuiPrompts.sending,
     streaming: shared.tuiStreaming, queuedPrompts: shared.tuiPrompts.view(), hasPendingPrompts: shared.current.hasPendingMessages?.() ?? false,
     interactions: shared.interactions?.pending(shared.current.sessionManager.getSessionId()) ?? [] };
 }
@@ -559,13 +563,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     applyGitCoAuthorGuideline(event?.systemPromptOptions);
   });
   pi.on("agent_start", (_event, ctx) => { shared.tuiAgentError = false; shared.bridge?.breadcrumb?.("agent_start", diagnosticContext(ctx)); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
+  pi.on("turn_start", () => { shared.tuiTimings.onTurnStart(); });
+  pi.on("message_start", (event) => {
+    if (event.message.role === "assistant") shared.tuiTimings.onAssistantStart();
+  });
   pi.on("agent_end", (_event, ctx) => publishSnapshot(ctx));
-  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
+  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("tool_execution_start", (event, ctx) => { shared.tools?.start(event, diagnosticContext(ctx)); });
   pi.on("tool_execution_end", (event, ctx) => { shared.tools?.end(event, diagnosticContext(ctx)); });
   pi.on("model_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("thinking_level_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("message_end", (event, ctx) => {
+    if (event.message.role === "user" || event.message.role === "toolResult") shared.tuiTimings.onUserOrToolMessageEnd();
+    if (event.message.role === "assistant") shared.tuiTimings.onAssistantEnd(event.message);
     if (event.message.role === "assistant" && event.message.stopReason === "error") {
       shared.tuiAgentError = true;
       const errorId = shared.bridge?.reportError?.(new Error("Agent response failed"), { ...shared.operation, stage: "agent", code: "agent_failed", piVersion: VERSION });
@@ -580,6 +590,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
   pi.on("session_tree", (_event, ctx) => {
     shared.tuiStreaming = null;
+    shared.tuiTimings.onSettled();
     if (shared.selected === "tui") shared.bridge?.publish({ type: "stream", message: null });
     publishSnapshot(ctx);
     scheduleWorkspacesPublish(120);
@@ -587,8 +598,14 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("message_update", (event, ctx) => {
     shared.current = ctx;
     if (event.message.role !== "assistant") return;
+    const blocks = contentBlocks(event.message.content);
+    const liveTokPerSec = shared.tuiTimings.onAssistantUpdate(blocks);
     shared.tuiStreaming = {
-      id: "stream", role: "assistant", timestamp: new Date(event.message.timestamp).toISOString(), blocks: contentBlocks(event.message.content),
+      id: "stream",
+      role: "assistant",
+      timestamp: new Date(event.message.timestamp).toISOString(),
+      blocks,
+      ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
     };
     if (shared.selected !== "tui" || shared.bridge === null) return;
     const now = Date.now();
@@ -601,6 +618,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   });
   pi.on("session_shutdown", async (event) => {
     shared.tuiStreaming = null;
+    shared.tuiTimings.onSettled();
     shared.tools?.clear();
     shared.operation = undefined;
     shared.tuiWaitController.abort();

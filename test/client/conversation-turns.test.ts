@@ -95,6 +95,21 @@ test("keeps turn usage separate and pairs only matching tool results", () => {
   assert.equal(turns.length, 2);
   assert.deepEqual(turns[0]?.usage, { input: 9, output: 11, cacheRead: 4, cacheWrite: 5, totalTokens: 29, cost: 0.03 });
   assert.equal(turns[1]?.usage, null);
+
+  const timedTurns = conversationTurns([
+    { id: "u1", role: "user", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "Run" }] },
+    { id: "a1", role: "assistant", timestamp: "2026-01-01", blocks: [{ kind: "toolCall", toolCallId: "c1", toolName: "bash", text: "{}" }],
+      usage: { input: 100, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 140, cost: 0.01, ttftMs: 800, decodeMs: 500 } },
+    { id: "r1", role: "tool", timestamp: "2026-01-01", toolCallId: "c1", blocks: [{ kind: "text", text: "ok" }] },
+    { id: "a2", role: "assistant", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "All good" }],
+      usage: { input: 200, output: 300, cacheRead: 0, cacheWrite: 0, totalTokens: 500, cost: 0.02, ttftMs: 900, decodeMs: 4_000 } },
+  ]);
+  assert.equal(timedTurns[0]?.usage?.ttftMs, 1_700);
+  assert.equal(timedTurns[0]?.usage?.decodeMs, 4_500);
+  assert.equal(sameMessages(
+    [{ id: "s", role: "assistant", timestamp: "2026-01-01", blocks: [], liveTokPerSec: 40 }],
+    [{ id: "s", role: "assistant", timestamp: "2026-01-01", blocks: [], liveTokPerSec: 55 }],
+  ), false);
   assert.equal(toolResults(messages).get("call-1")?.id, "r1");
   assert.equal(toolResults(messages).has("orphan"), false);
   assert.equal(sessionTitle(undefined, messages), "Inspect");
