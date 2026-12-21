@@ -21,6 +21,8 @@ import {
   validateHubUrl,
 } from "../../src/plugins/builtin/hub/server/auth-controller.ts";
 import {
+  compareSemver,
+  parsePiLinkVersion,
   PiLinkProvisioner,
   platformKey,
   UnsupportedPlatformError,
@@ -659,5 +661,308 @@ test("provisioner_verifies_sha256_cleans_tmp_and_deduplicates", async () => {
     await rm(hubDirOk, { recursive: true, force: true });
     await rm(hubDirBad, { recursive: true, force: true });
     await rm(hubDirUnsupported, { recursive: true, force: true });
+  }
+});
+
+async function writeFakeVersionBinary(filePath: string, version: string): Promise<void> {
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "pi-link ${version}"
+  exit 0
+fi
+echo "pi-link-run ${version}"
+`;
+  await writeFile(filePath, script, "utf8");
+  await chmod(filePath, 0o755);
+}
+
+async function createVersionArchive(fixtureDir: string, version: string): Promise<{ buffer: Buffer; sha256: string }> {
+  const versionDir = join(fixtureDir, `v-${version}`);
+  await import("node:fs/promises").then(({ mkdir }) => mkdir(versionDir, { recursive: true }));
+  const binPath = join(versionDir, "pi-link");
+  await writeFakeVersionBinary(binPath, version);
+  const archivePath = join(fixtureDir, `pi-link-${version}.tar.gz`);
+  await execFileAsync("tar", ["-czf", archivePath, "-C", versionDir, "pi-link"]);
+  const buffer = await readFile(archivePath);
+  const sha256 = createHash("sha256").update(buffer).digest("hex");
+  return { buffer, sha256 };
+}
+
+test("provisioner_upgrades_cached_binary_when_manifest_version_is_newer", async () => {
+  assert.equal(parsePiLinkVersion("pi-link 0.1.0"), "0.1.0");
+  assert.equal(parsePiLinkVersion("pi-link 0.2.0\n"), "0.2.0");
+  assert.equal(parsePiLinkVersion("v1.2.3"), "1.2.3");
+  assert.equal(parsePiLinkVersion("not-a-version"), null);
+  assert.equal(compareSemver("0.1.0", "0.2.0"), -1);
+  assert.equal(compareSemver("0.2.0", "0.10.0"), -1);
+  assert.equal(compareSemver("0.2.0", "0.2.0"), 0);
+  assert.equal(compareSemver("1.0.0", "0.9.9"), 1);
+
+  const fixtureDir = await makeTempDir("pi-hub-upgrade-fixture-");
+  const hubDir = await makeTempDir("pi-hub-upgrade-cache-");
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    const binDir = join(hubDir, "bin");
+    await mkdir(binDir, { recursive: true });
+    const cachedBin = join(binDir, "pi-link");
+    await writeFakeVersionBinary(cachedBin, "0.1.0");
+
+    const archive = await createVersionArchive(fixtureDir, "0.2.0");
+    const currentKey = platformKey();
+    let manifestHits = 0;
+    let downloadHits = 0;
+
+    const server = await startServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        manifestHits += 1;
+        sendJson(res, 200, {
+          version: "0.2.0",
+          platforms: {
+            [currentKey]: {
+              url: `${server.url}/pi-link-0.2.0.tar.gz`,
+              sha256: archive.sha256,
+              size: archive.buffer.length,
+            },
+          },
+        });
+        return;
+      }
+      if (req.url === "/pi-link-0.2.0.tar.gz") {
+        downloadHits += 1;
+        res.writeHead(200, {
+          "content-type": "application/gzip",
+          "content-length": archive.buffer.length,
+        });
+        res.end(archive.buffer);
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    try {
+      const provisioner = new PiLinkProvisioner({ hubDir, env: {} });
+      const statuses: HubProvisionStatus[] = [];
+      const resolved = await provisioner.ensureBinary(`${server.url}/manifest.json`, (s) => statuses.push(s));
+
+      assert.equal(manifestHits, 1);
+      assert.equal(downloadHits, 1);
+      assert.equal(resolved.path, cachedBin);
+      assert.equal(resolved.source, "cache");
+      assert.equal(resolved.version, "0.2.0");
+      assert.equal(resolved.upgraded, true);
+      assert.deepEqual(await readdir(binDir), ["pi-link"]);
+      const { stdout } = await execFileAsync(cachedBin, ["--version"]);
+      assert.equal(stdout.trim(), "pi-link 0.2.0");
+      assert.ok(statuses.some((s) => s.state === "downloading"));
+      assert.equal(statuses.at(-1)?.state, "ready");
+      assert.equal(statuses.at(-1)?.version, "0.2.0");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
+  }
+});
+
+test("provisioner_keeps_cached_binary_when_up_to_date_or_offline", async () => {
+  const fixtureDir = await makeTempDir("pi-hub-keep-fixture-");
+  const hubDir = await makeTempDir("pi-hub-keep-cache-");
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    const binDir = join(hubDir, "bin");
+    await mkdir(binDir, { recursive: true });
+    const cachedBin = join(binDir, "pi-link");
+    await writeFakeVersionBinary(cachedBin, "0.2.0");
+
+    let servedVersion = "0.2.0";
+    let servePlatform = true;
+    let downloadHits = 0;
+    const currentKey = platformKey();
+
+    const server = await startServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        sendJson(res, 200, {
+          version: servedVersion,
+          platforms: servePlatform
+            ? {
+              [currentKey]: {
+                url: `${server.url}/pi-link.tar.gz`,
+                sha256: "a".repeat(64),
+                size: 123,
+              },
+            }
+            : {},
+        });
+        return;
+      }
+      if (req.url === "/pi-link.tar.gz") {
+        downloadHits += 1;
+        res.writeHead(500);
+        res.end();
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    const closedUrl = server.url;
+    const provisioner = new PiLinkProvisioner({ hubDir, env: {} });
+    try {
+      // Same version skips tarball download.
+      const same = await provisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(downloadHits, 0);
+      assert.equal(same.source, "cache");
+      assert.equal(same.version, "0.2.0");
+      assert.equal(Boolean(same.upgraded), false);
+
+      // Older manifest version skips tarball download.
+      servedVersion = "0.1.0";
+      const older = await provisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(downloadHits, 0);
+      assert.equal(older.version, "0.2.0");
+      assert.equal(Boolean(older.upgraded), false);
+
+      // Missing platform in newer manifest falls back cleanly.
+      servedVersion = "0.3.0";
+      servePlatform = false;
+      const missingPlatform = await provisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(downloadHits, 0);
+      assert.equal(missingPlatform.version, "0.2.0");
+      assert.equal(Boolean(missingPlatform.upgraded), false);
+    } finally {
+      await server.close();
+    }
+
+    // Unreachable manifest falls back to existing 0.1.0 without throwing.
+    await writeFakeVersionBinary(cachedBin, "0.1.0");
+    const offlineStatuses: HubProvisionStatus[] = [];
+    const offline = await provisioner.ensureBinary(`${closedUrl}/manifest.json`, (s) => offlineStatuses.push(s));
+    assert.equal(offline.source, "cache");
+    assert.equal(offline.version, "0.1.0");
+    assert.equal(Boolean(offline.upgraded), false);
+    assert.equal(offlineStatuses.at(-1)?.state, "ready");
+    const { stdout } = await execFileAsync(cachedBin, ["--version"]);
+    assert.equal(stdout.trim(), "pi-link 0.1.0");
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
+  }
+});
+
+test("provisioner_keeps_cached_binary_on_transient_error_and_rejects_tamper", async () => {
+  const fixtureDir = await makeTempDir("pi-hub-err-fixture-");
+  const hubDir = await makeTempDir("pi-hub-err-cache-");
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    const binDir = join(hubDir, "bin");
+    await mkdir(binDir, { recursive: true });
+    const cachedBin = join(binDir, "pi-link");
+    await writeFakeVersionBinary(cachedBin, "0.1.0");
+
+    const archive = await createVersionArchive(fixtureDir, "0.2.0");
+    const currentKey = platformKey();
+    let mode: "http503" | "tamper" = "http503";
+
+    const server = await startServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        sendJson(res, 200, {
+          version: "0.2.0",
+          platforms: {
+            [currentKey]: {
+              url: `${server.url}/pi-link-0.2.0.tar.gz`,
+              sha256: mode === "tamper" ? "0".repeat(64) : archive.sha256,
+              size: archive.buffer.length,
+            },
+          },
+        });
+        return;
+      }
+      if (req.url === "/pi-link-0.2.0.tar.gz") {
+        if (mode === "http503") {
+          res.writeHead(503);
+          res.end("unavailable");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/gzip",
+          "content-length": archive.buffer.length,
+        });
+        res.end(archive.buffer);
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    try {
+      const provisioner = new PiLinkProvisioner({ hubDir, env: {} });
+
+      // Transient download failure preserves cached 0.1.0 without throwing.
+      const transientStatuses: HubProvisionStatus[] = [];
+      const fallback = await provisioner.ensureBinary(`${server.url}/manifest.json`, (s) => transientStatuses.push(s));
+      assert.equal(fallback.version, "0.1.0");
+      assert.equal(Boolean(fallback.upgraded), false);
+      assert.equal(transientStatuses.at(-1)?.state, "ready");
+      assert.deepEqual(await readdir(binDir), ["pi-link"]);
+      assert.equal((await execFileAsync(cachedBin, ["--version"])).stdout.trim(), "pi-link 0.1.0");
+
+      // SHA256 mismatch rejects clearly and leaves cached 0.1.0 untouched.
+      mode = "tamper";
+      const tamperStatuses: HubProvisionStatus[] = [];
+      await assert.rejects(
+        () => provisioner.ensureBinary(`${server.url}/manifest.json`, (s) => tamperStatuses.push(s)),
+        /sha256/i,
+      );
+      assert.equal(tamperStatuses.at(-1)?.state, "error");
+      assert.deepEqual(await readdir(binDir), ["pi-link"]);
+      assert.equal((await execFileAsync(cachedBin, ["--version"])).stdout.trim(), "pi-link 0.1.0");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
+  }
+});
+
+test("provisioner_never_overwrites_env_or_bundled_binary", async () => {
+  const fixtureDir = await makeTempDir("pi-hub-tier1-");
+  const hubDir = await makeTempDir("pi-hub-tier1-cache-");
+  try {
+    const envBin = join(fixtureDir, "env-pi-link");
+    const bundledBin = join(fixtureDir, "bundled-pi-link");
+    await writeFakeVersionBinary(envBin, "0.1.0");
+    await writeFakeVersionBinary(bundledBin, "0.1.0");
+
+    let fetchCalls = 0;
+    const fetchSpy: typeof fetch = async () => {
+      fetchCalls += 1;
+      throw new Error("manifest must never be fetched for env/bundled binaries");
+    };
+
+    const envProvisioner = new PiLinkProvisioner({
+      hubDir,
+      env: { PI_LINK_BIN: envBin },
+      fetchImpl: fetchSpy,
+    });
+    const envResolved = await envProvisioner.ensureBinary("https://hub.example/manifest.json");
+    assert.equal(envResolved.source, "env");
+    assert.equal(envResolved.path, envBin);
+    assert.equal(fetchCalls, 0);
+    assert.equal((await execFileAsync(envBin, ["--version"])).stdout.trim(), "pi-link 0.1.0");
+
+    const bundledProvisioner = new PiLinkProvisioner({
+      hubDir,
+      env: {},
+      bundledBinaryPath: bundledBin,
+      fetchImpl: fetchSpy,
+    });
+    const bundledResolved = await bundledProvisioner.ensureBinary("https://hub.example/manifest.json");
+    assert.equal(bundledResolved.source, "bundled");
+    assert.equal(bundledResolved.path, bundledBin);
+    assert.equal(fetchCalls, 0);
+    assert.equal((await execFileAsync(bundledBin, ["--version"])).stdout.trim(), "pi-link 0.1.0");
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
   }
 });

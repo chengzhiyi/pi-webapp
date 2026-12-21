@@ -12,6 +12,17 @@ const execFileAsync = promisify(execFile);
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const VERSION_CHECK_TIMEOUT_MS = 3_000;
+const MANIFEST_CHECK_TIMEOUT_MS = 5_000;
+const PI_LINK_VERSION_RE = /^(?:pi-link\s+)?v?(\d+\.\d+\.\d+)$/i;
+const SEMVER_TRIPLET_RE = /^v?(\d+)\.(\d+)\.(\d+)$/i;
+
+class ArchiveIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ArchiveIntegrityError";
+  }
+}
 
 export class UnsupportedPlatformError extends Error {
   readonly platform: string;
@@ -26,6 +37,7 @@ export interface BinaryResolution {
   path: string;
   source: "env" | "bundled" | "cache";
   version: string | null;
+  upgraded?: boolean;
 }
 
 export interface PiLinkManifestPlatformEntry {
@@ -51,6 +63,28 @@ export interface PiLinkProvisionerOptions {
 
 export function platformKey(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
   return `${platform}-${arch}`;
+}
+
+export function parsePiLinkVersion(stdout: string): string | null {
+  const firstLine = stdout.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const match = PI_LINK_VERSION_RE.exec(firstLine);
+  return match?.[1] ?? null;
+}
+
+function parseSemverTriplet(value: string): [number, number, number] | null {
+  const match = SEMVER_TRIPLET_RE.exec(value.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function compareSemver(a: string, b: string): number {
+  const left = parseSemverTriplet(a);
+  const right = parseSemverTriplet(b);
+  if (!left || !right) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,43 +195,41 @@ export class PiLinkProvisioner {
     return job;
   }
 
-  private async runEnsureBinary(
-    manifestUrl: string,
-    onProgress?: (update: HubProvisionStatus) => void,
-  ): Promise<BinaryResolution> {
-    onProgress?.(status("checking"));
-    const existing = await this.resolveExistingBinary();
-    if (existing) {
-      onProgress?.(status("ready", { progressPercent: 100, version: existing.version, binaryPath: existing.path }));
-      return existing;
+  private async readBinaryVersion(binaryPath: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync(binaryPath, ["--version"], {
+        timeout: VERSION_CHECK_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+      });
+      return parsePiLinkVersion(stdout);
+    } catch {
+      return null;
     }
+  }
 
-    let suffix = "";
+  private async fetchManifest(manifestUrl: string, timeoutMs: number): Promise<PiLinkManifest> {
+    const safeManifestUrl = validateHubUrl(manifestUrl);
+    const manifestRes = await this.fetchImpl(safeManifestUrl, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!manifestRes.ok) {
+      throw new Error(`Failed to fetch pi-link manifest (HTTP ${manifestRes.status})`);
+    }
+    return parseManifest(await manifestRes.json());
+  }
+
+  private async downloadAndInstallArchive(
+    manifest: PiLinkManifest,
+    entry: PiLinkManifestPlatformEntry,
+    onProgress?: (update: HubProvisionStatus) => void,
+  ): Promise<void> {
     let archiveTmpPath = "";
     let extractDirTmp = "";
-    let unsupportedEmitted = false;
-
     try {
-      const safeManifestUrl = validateHubUrl(manifestUrl);
-      const manifestRes = await this.fetchImpl(safeManifestUrl, {
-        method: "GET",
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
-      });
-      if (!manifestRes.ok) {
-        throw new Error(`Failed to fetch pi-link manifest (HTTP ${manifestRes.status})`);
-      }
-      const manifest = parseManifest(await manifestRes.json());
-      const key = platformKey(this.platform, this.arch);
-      const entry = manifest.platforms[key];
-      if (!entry) {
-        const error = new UnsupportedPlatformError(key);
-        unsupportedEmitted = true;
-        onProgress?.(status("unsupported", { version: manifest.version, error: error.message }));
-        throw error;
-      }
-
       await mkdir(this.binDir, { recursive: true, mode: 0o755 });
-      suffix = `${process.pid}.${randomBytes(6).toString("hex")}`;
+      const suffix = `${process.pid}.${randomBytes(6).toString("hex")}`;
       archiveTmpPath = join(this.binDir, `.pi-link-${suffix}.tar.gz.tmp`);
       extractDirTmp = join(this.binDir, `.pi-link-extract-${suffix}.tmp`);
 
@@ -221,7 +253,7 @@ export class PiLinkProvisioner {
           if (done) break;
           bytesWritten += value.byteLength;
           if (bytesWritten > MAX_ARCHIVE_BYTES) {
-            throw new Error("Downloaded pi-link archive exceeds maximum allowed size");
+            throw new ArchiveIntegrityError("Downloaded pi-link archive exceeds maximum allowed size");
           }
           hash.update(value);
           await fileHandle.writeFile(value);
@@ -238,11 +270,15 @@ export class PiLinkProvisioner {
 
       onProgress?.(status("verifying", { progressPercent: 100, version: manifest.version }));
       if (bytesWritten !== entry.size) {
-        throw new Error(`Downloaded pi-link archive size mismatch (expected ${entry.size}, got ${bytesWritten})`);
+        throw new ArchiveIntegrityError(
+          `Downloaded pi-link archive size mismatch (expected ${entry.size}, got ${bytesWritten})`,
+        );
       }
       const actualSha256 = hash.digest("hex");
       if (!sha256Matches(actualSha256, entry.sha256)) {
-        throw new Error(`pi-link archive SHA256 mismatch (expected ${entry.sha256}, got ${actualSha256})`);
+        throw new ArchiveIntegrityError(
+          `pi-link archive SHA256 mismatch (expected ${entry.sha256}, got ${actualSha256})`,
+        );
       }
 
       onProgress?.(status("extracting", { progressPercent: 100, version: manifest.version }));
@@ -257,7 +293,7 @@ export class PiLinkProvisioner {
         .filter((line) => line.length > 0 && line !== "." && line !== "./")
         .map((line) => line.replace(/^\.\//, ""));
       if (entries.length !== 1 || entries[0] !== "pi-link") {
-        throw new Error(`Unexpected pi-link archive entries: ${entries.join(", ") || "(empty)"}`);
+        throw new ArchiveIntegrityError(`Unexpected pi-link archive entries: ${entries.join(", ") || "(empty)"}`);
       }
 
       await mkdir(extractDirTmp, { recursive: true, mode: 0o700 });
@@ -270,12 +306,79 @@ export class PiLinkProvisioner {
       const extractedPath = join(extractDirTmp, "pi-link");
       const extractedStat = await lstat(extractedPath);
       if (!extractedStat.isFile()) {
-        throw new Error("Extracted pi-link entry is not a regular file");
+        throw new ArchiveIntegrityError("Extracted pi-link entry is not a regular file");
       }
       await chmod(extractedPath, 0o755);
       await rename(extractedPath, this.cacheBinaryPath);
       await chmod(this.cacheBinaryPath, 0o755);
+    } finally {
+      if (archiveTmpPath) await rm(archiveTmpPath, { force: true }).catch(() => {});
+      if (extractDirTmp) await rm(extractDirTmp, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 
+  private async runEnsureBinary(
+    manifestUrl: string,
+    onProgress?: (update: HubProvisionStatus) => void,
+  ): Promise<BinaryResolution> {
+    onProgress?.(status("checking"));
+    const existing = await this.resolveExistingBinary();
+    if (existing) {
+      if (existing.source !== "cache") {
+        onProgress?.(status("ready", { progressPercent: 100, version: existing.version, binaryPath: existing.path }));
+        return existing;
+      }
+
+      const localVersion = await this.readBinaryVersion(existing.path);
+      const cached: BinaryResolution = { ...existing, version: localVersion };
+      if (!localVersion) {
+        onProgress?.(status("ready", { progressPercent: 100, version: cached.version, binaryPath: cached.path }));
+        return cached;
+      }
+
+      let manifest: PiLinkManifest;
+      try {
+        manifest = await this.fetchManifest(manifestUrl, Math.min(this.requestTimeoutMs, MANIFEST_CHECK_TIMEOUT_MS));
+      } catch {
+        onProgress?.(status("ready", { progressPercent: 100, version: cached.version, binaryPath: cached.path }));
+        return cached;
+      }
+
+      const entry = manifest.platforms[platformKey(this.platform, this.arch)];
+      if (!entry || compareSemver(manifest.version, localVersion) <= 0) {
+        onProgress?.(status("ready", { progressPercent: 100, version: cached.version, binaryPath: cached.path }));
+        return cached;
+      }
+
+      try {
+        await this.downloadAndInstallArchive(manifest, entry, onProgress);
+        onProgress?.(status("ready", { progressPercent: 100, version: manifest.version, binaryPath: this.cacheBinaryPath }));
+        return { path: this.cacheBinaryPath, source: "cache", version: manifest.version, upgraded: true };
+      } catch (error) {
+        if (error instanceof ArchiveIntegrityError) {
+          onProgress?.(
+            status("error", { version: cached.version, binaryPath: cached.path, error: error.message }),
+          );
+          throw error;
+        }
+        onProgress?.(status("ready", { progressPercent: 100, version: cached.version, binaryPath: cached.path }));
+        return cached;
+      }
+    }
+
+    let unsupportedEmitted = false;
+    try {
+      const manifest = await this.fetchManifest(manifestUrl, this.requestTimeoutMs);
+      const key = platformKey(this.platform, this.arch);
+      const entry = manifest.platforms[key];
+      if (!entry) {
+        const error = new UnsupportedPlatformError(key);
+        unsupportedEmitted = true;
+        onProgress?.(status("unsupported", { version: manifest.version, error: error.message }));
+        throw error;
+      }
+
+      await this.downloadAndInstallArchive(manifest, entry, onProgress);
       onProgress?.(status("ready", { progressPercent: 100, version: manifest.version, binaryPath: this.cacheBinaryPath }));
       return { path: this.cacheBinaryPath, source: "cache", version: manifest.version };
     } catch (error) {
@@ -283,9 +386,6 @@ export class PiLinkProvisioner {
         onProgress?.(status("error", { error: error instanceof Error ? error.message : String(error) }));
       }
       throw error;
-    } finally {
-      if (archiveTmpPath) await rm(archiveTmpPath, { force: true }).catch(() => {});
-      if (extractDirTmp) await rm(extractDirTmp, { recursive: true, force: true }).catch(() => {});
     }
   }
 }

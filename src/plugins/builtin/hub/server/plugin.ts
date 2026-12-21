@@ -21,7 +21,7 @@ import {
   type HubDaemonSupervisorOptions,
   redactHubSecrets,
 } from "./daemon-supervisor.ts";
-import { PiLinkProvisioner } from "./pi-link-provisioner.ts";
+import { type BinaryResolution, PiLinkProvisioner } from "./pi-link-provisioner.ts";
 import {
   type HubState,
   HubStateStore,
@@ -41,6 +41,7 @@ const HUB_ACTIONS = [
 ] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_UPGRADE_CHECK_COOLDOWN_MS = 60 * 60 * 1000;
 
 export const metadata: PluginMetadata = {
   id: BUILTIN_IDS.hub,
@@ -72,6 +73,7 @@ export interface HubPluginOptions {
   spawnImpl?: typeof spawn;
   defaultHubUrl?: string;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  upgradeCheckCooldownMs?: number;
   supervisorOptions?: Omit<HubDaemonSupervisorOptions, "agentDir" | "bridgePort" | "env" | "fetchImpl" | "spawnImpl">;
 }
 
@@ -105,12 +107,15 @@ class HubPluginController {
   private readonly provisioner: PiLinkProvisioner;
   private readonly supervisor: HubDaemonSupervisor;
   private readonly defaultHubUrl: string;
+  private readonly upgradeCheckCooldownMs: number;
 
   private closed = false;
   private lifecycleEpoch = 0;
   private reconcileEpoch = 0;
   private reconcileChain: Promise<void> = Promise.resolve();
   private inFlightRefresh: Promise<HubRefreshResult> | null = null;
+  private lastUpgradeCheck: { manifestUrl: string; at: number } | null = null;
+  private upgradeCheckInFlight = false;
   private revoked = false;
   private revokedError: string | null = null;
   private lastAuthError: string | null = null;
@@ -123,6 +128,7 @@ class HubPluginController {
     const env = options.env ?? process.env;
     const hubDir = options.hubDir ?? resolveHubDir(env);
     this.defaultHubUrl = options.defaultHubUrl ?? DEFAULT_HUB_URL;
+    this.upgradeCheckCooldownMs = options.upgradeCheckCooldownMs ?? DEFAULT_UPGRADE_CHECK_COOLDOWN_MS;
     this.store = new HubStateStore(hubDir);
     this.provisioner = new PiLinkProvisioner({
       hubDir,
@@ -379,6 +385,7 @@ class HubPluginController {
     this.cachedRelayUrls = [];
     this.provisionStatus = idleProvision();
     this.inFlightRefresh = null;
+    this.lastUpgradeCheck = null;
     await this.runSerialized(async () => {
       await this.supervisor.stop();
       await this.store.clearLogoutState();
@@ -620,7 +627,24 @@ class HubPluginController {
       if (existingBridge?.mode === "managed") await this.supervisor.stop();
       return;
     }
-    if (existingBridge !== null) return;
+    if (existingBridge !== null) {
+      if (
+        (existingBridge.mode === "managed" || existingBridge.mode === "external") &&
+        this.shouldCheckUpgrade(manifestUrl)
+      ) {
+        const existingBinary = await this.provisioner.resolveExistingBinary();
+        if (
+          existingBinary?.source === "cache" &&
+          !this.closed &&
+          !this.revoked &&
+          lifeEpoch === this.lifecycleEpoch &&
+          recEpoch === this.reconcileEpoch
+        ) {
+          this.maybeScheduleCachedUpgrade(manifestUrl, config, lifeEpoch, recEpoch, existingBinary);
+        }
+      }
+      return;
+    }
 
     // 2. If binary already exists locally, start/verify synchronously.
     const existingBinary = await this.provisioner.resolveExistingBinary();
@@ -628,7 +652,9 @@ class HubPluginController {
       this.provisionStatus = {
         state: "ready",
         progressPercent: 100,
-        version: existingBinary.version,
+        version:
+          existingBinary.version ??
+          (this.provisionStatus.binaryPath === existingBinary.path ? this.provisionStatus.version : null),
         binaryPath: existingBinary.path,
         error: null,
       };
@@ -643,6 +669,10 @@ class HubPluginController {
         },
         { passive },
       );
+      if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+        return;
+      }
+      this.maybeScheduleCachedUpgrade(manifestUrl, config, lifeEpoch, recEpoch, existingBinary);
       return;
     }
 
@@ -701,6 +731,84 @@ class HubPluginController {
             error: this.redact(error instanceof Error ? error.message : String(error)),
           };
         }
+      });
+  }
+
+  private shouldCheckUpgrade(manifestUrl: string): boolean {
+    if (this.upgradeCheckInFlight) return false;
+    if (!this.lastUpgradeCheck || this.lastUpgradeCheck.manifestUrl !== manifestUrl) return true;
+    return Date.now() - this.lastUpgradeCheck.at >= this.upgradeCheckCooldownMs;
+  }
+
+  private maybeScheduleCachedUpgrade(
+    manifestUrl: string,
+    config: PiLinkConfig,
+    lifeEpoch: number,
+    recEpoch: number,
+    existingBinary: BinaryResolution,
+  ): void {
+    if (existingBinary.source !== "cache" || !this.shouldCheckUpgrade(manifestUrl)) {
+      return;
+    }
+    this.lastUpgradeCheck = { manifestUrl, at: Date.now() };
+    this.upgradeCheckInFlight = true;
+    void this.provisioner
+      .ensureBinary(manifestUrl, (update) => {
+        if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+          return;
+        }
+        this.provisionStatus = {
+          ...update,
+          version: update.version ?? existingBinary.version,
+          binaryPath: update.binaryPath ?? existingBinary.path,
+          error: update.error ? this.redact(update.error) : null,
+        };
+      })
+      .then(async (resolved) => {
+        if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+          return;
+        }
+        this.provisionStatus = {
+          state: "ready",
+          progressPercent: 100,
+          version: resolved.version,
+          binaryPath: resolved.path,
+          error: null,
+        };
+        if (!resolved.upgraded) return;
+        await this.runSerialized(async () => {
+          if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+            return;
+          }
+          if (this.supervisor.snapshot().mode !== "managed") return;
+          await this.supervisor.stop();
+          if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+            return;
+          }
+          await this.supervisor.ensureRunning(
+            {
+              binaryPath: resolved.path,
+              configPath: this.store.piLinkConfigPath,
+              machineId: config.machine_id,
+            },
+            { passive: false },
+          );
+        });
+      })
+      .catch((error) => {
+        if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
+          return;
+        }
+        this.provisionStatus = {
+          state: "error",
+          progressPercent: null,
+          version: this.provisionStatus.version ?? existingBinary.version,
+          binaryPath: existingBinary.path,
+          error: this.redact(error instanceof Error ? error.message : String(error)),
+        };
+      })
+      .finally(() => {
+        this.upgradeCheckInFlight = false;
       });
   }
 }
