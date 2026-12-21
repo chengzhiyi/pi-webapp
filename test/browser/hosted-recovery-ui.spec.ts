@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { boxes, hostedParity, pluginId } from "../helpers/hosted-parity.ts";
 
 const journal = "pi:hosted:unconfirmed-views:v1";
@@ -80,6 +81,7 @@ for (const [width, locale, theme] of [[320, "zh", "dark"], [1440, "en", "light"]
       return rejectDiscard && input.operation === "discard" ? route.fulfill({ status: 503, json: { error: "Fixture recovery offline" } }) : route.continue();
     });
     await page.goto(h.bridge.url);
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: locale === "zh" ? "插件" : "Plugins", exact: true }).click();
     const trigger = page.getByRole("button", { name: locale === "zh" ? "插件视图恢复 · 20" : "Plugin view recovery · 20", exact: true });
     await expect(trigger).toBeVisible();

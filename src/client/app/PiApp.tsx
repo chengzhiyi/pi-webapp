@@ -107,6 +107,7 @@ export function PiApp() {
   const openSettings = useCallback((sectionId?: string) => {
     setSettingsSection(sectionId);
     setSettingsOpen(true);
+    setLayout(previous => previous.sidebarDrawerOpen ? { ...previous, sidebarDrawerOpen: false } : previous);
   }, []);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -322,6 +323,7 @@ export function PiApp() {
     if (key === "sidebar") return <SidebarRoot
       collapsed={owner.collapsed}
       width={owner.width}
+      hideToggle={owner.hideToggle}
       startSession={() => { void navigate(bridge.newSession).catch(() => {}); }}
       sessionBusy={navigationBusy || bridge.connection !== "connected" || bridge.session === null}
       toggleSidebar={actions.toggleSidebar}

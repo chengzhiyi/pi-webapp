@@ -1230,6 +1230,7 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
                 type="button"
                 className="pi-tree-trigger"
                 disabled={connection !== "connected" || summarizing !== null}
+                aria-label={t("打开会话树 (/tree)", "Open session tree (/tree)")}
                 title={t("打开会话树 (/tree)", "Open session tree (/tree)")}
                 onClick={() => openTree()}
               >

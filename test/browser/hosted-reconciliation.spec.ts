@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
@@ -26,6 +27,7 @@ for (const locale of ["zh", "en"] as const) for (const width of [390, 1440]) tes
     await page.goto(bridge.url);
     const notice = page.locator("[data-hosted-recovery]");
     await expect(notice).toHaveCount(0);
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: t("插件", "Plugins"), exact: true }).click();
     const trigger = notice.getByRole("button");
     await expect(trigger).toContainText("2"); expect(writes).toEqual([]);
@@ -50,6 +52,7 @@ for (const locale of ["zh", "en"] as const) for (const width of [390, 1440]) tes
     await expect(dialog.locator("[data-unconfirmed-view]")).toHaveCount(1);
     expect(writes.at(-1)).toMatchObject({ operation: "discard", viewToken: "token-0", confirmation: "discard-unconfirmed-edits" });
     await page.reload();
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: t("插件", "Plugins"), exact: true }).click();
     await expect(trigger).toContainText("1"); await trigger.click();
     await discard.click(); await confirm.getByRole("button", { name: t("确认丢弃", "Discard edits"), exact: true }).click();

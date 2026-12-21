@@ -76,6 +76,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
 export function SidebarRoot({
   collapsed,
   width,
+  hideToggle = false,
   startSession,
   sessionBusy = false,
   toggleSidebar,
@@ -189,8 +190,9 @@ export function SidebarRoot({
           </button>
         )}
         {/* On macOS desktop, the fixed sidebar toggle lives in AppFrame right next
-            to the traffic lights so its position never shifts across states. */}
-        {!isMacDesktop && (
+            to the traffic lights so its position never shifts across states. On mobile
+            with the rail hidden, AppFrame renders the single top-left drawer button. */}
+        {!isMacDesktop && !hideToggle && (
           <Tooltip label={collapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
             <button
               type="button"

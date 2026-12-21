@@ -17,6 +17,9 @@ export const SIDEBAR_MAX = 420
 export const SIDEBAR_DEFAULT = 280
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56
+/** Viewport width below which the collapsed rail hides to 0px so mobile
+ * phones get full content width and open navigation via the topbar drawer button. */
+export const MOBILE_BREAKPOINT = 767
 /** Viewport width below which the sidebar auto-collapses to the rail; a manual
  * toggle below it re-expands over the squeezed center. */
 export const SIDEBAR_AUTO_COLLAPSE = 1024
@@ -81,7 +84,8 @@ export function clampWidth(px: number, min: number, max: number): number {
  *   without that track may the center fall below its minimum, down to zero.
  */
 export function computeColumns(viewport: number, sidebar: number, rightbar: number): Columns {
-  const s = sidebar === 0 ? SIDEBAR_COLLAPSED : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
+  const collapsedWidth = viewport < MOBILE_BREAKPOINT ? 0 : SIDEBAR_COLLAPSED
+  const s = sidebar === 0 ? collapsedWidth : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
   const available = viewport - s - CENTER_MIN
   const r = rightbar === 0 || available < RIGHTBAR_MIN
     ? 0

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,20 +23,23 @@ for (const width of [1440, 768, 390]) test(`plugin manager applies durable switc
   const showManager = async () => {
     const collapse = page.getByRole("button", { name: "Collapse right sidebar", exact: true });
     if (width < 767 && await collapse.isVisible()) await collapse.click();
+    await ensureSidebarVisible(page);
     const button = page.getByRole("button", { name: "Plugins", exact: true });
     await button.click();
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
-    await expect(button).toHaveAttribute("aria-current", "page");
+    if (width >= 767) await expect(button).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("button", { name: "‹ Back to conversation", exact: true })).toHaveCount(0);
   };
   try {
     await page.goto(bridge.url);
     await page.getByRole("textbox", { name: "Send a message to the current Pi session" }).fill("Keep this draft while managing plugins");
+    await ensureSidebarVisible(page);
     const newSessionRow = await page.getByRole("button", { name: "New session", exact: true }).last().boundingBox();
     const pluginRow = await page.getByRole("button", { name: "Plugins", exact: true }).boundingBox();
     const workspaceRow = await page.getByRole("button", { name: "Add workspace", exact: true }).boundingBox();
     expect(pluginRow!.y).toBeGreaterThanOrEqual(newSessionRow!.y + newSessionRow!.height);
     expect(pluginRow!.y + pluginRow!.height).toBeLessThanOrEqual(workspaceRow!.y);
+    if (width < 767) await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Open right sidebar", exact: true }).click();
     const sidebar = page.locator("[data-sidebar-right-session]");
     await sidebar.getByRole("button", { name: "Workspace files", exact: true }).click();
@@ -52,7 +56,7 @@ for (const width of [1440, 768, 390]) test(`plugin manager applies durable switc
     const expand = page.getByRole("button", { name: "Expand sidebar", exact: true });
     if (await expand.isVisible()) await expand.click();
     await page.getByRole("button", { name: "Terminal A", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Plugins", exact: true })).not.toHaveAttribute("aria-current", "page");
+    if (width >= 767) await expect(page.getByRole("button", { name: "Plugins", exact: true })).not.toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("textbox", { name: "Send a message to the current Pi session" })).toContainText("Keep this draft while managing plugins");
     await page.getByRole("button", { name: "Open right sidebar", exact: true }).click();
     await expect(sidebar.getByRole("button", { name: "Workspace files", exact: true })).toHaveCount(0);
@@ -82,6 +86,7 @@ for (const width of [1440, 768, 390]) test(`plugin manager applies durable switc
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
     const dimensions = await page.locator("[data-plugin-panel]").evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
     expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: "Pi Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Pi Settings", exact: true });
     await expect(settings.getByRole("button", { name: "Plugins", exact: true })).toHaveCount(0);

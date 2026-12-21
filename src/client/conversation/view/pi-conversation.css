@@ -139,3 +139,17 @@
 .pi-tree-notice-action:hover {
   text-decoration: underline;
 }
+@media (max-width: 766px) {
+  .pi-header-state {
+    display: none;
+  }
+  .pi-tree-trigger {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .pi-tree-trigger > span {
+    display: none;
+  }
+}
