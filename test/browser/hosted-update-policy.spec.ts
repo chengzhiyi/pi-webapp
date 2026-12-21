@@ -34,7 +34,9 @@ test("independent plugin check/update and compatible host synchronization preser
     expect(await integration.manager.reconcileHostUpgrade()).toBe(true); expect(downloads).toBe(0);
     await panel.getByRole("button", { name: "Update", exact: true }).click();
     await expect(panel).toContainText("Installed · Disabled 0.2.0"); expect(downloads).toBe(1);
+    const refreshed = page.waitForResponse(response => response.url().endsWith("/api/hosted-plugins") && response.ok());
     await page.getByRole("button", { name: "Refresh plugins", exact: true }).click();
+    await refreshed;
     await expect(panel).toContainText("Installed · Disabled 0.2.0"); await expect(panel.getByRole("combobox")).toHaveCount(0);
   } finally { await bridge?.close(); await integration.shutdown(); await rm(root, { recursive: true, force: true }); }
 });
