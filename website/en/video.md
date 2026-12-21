@@ -26,11 +26,11 @@ Describe the video you want in the conversation. Pi reads OpenFilm's manual (`vi
 
 On the first run, pi-webapp prepares the OpenFilm toolchain and downloads its headless browser once into the host's toolchain cache. Later runs reuse that cache.
 
-## 3. Refine in OpenFilm Studio
+## 3. Refine multi-track cuts in OpenFilm Studio
 
-Open the tool panel in the conversation and choose **Video** under **Drawing & design** (or click the tool panel entry). The embedded **OpenFilm Studio** lets you scrub the timeline, preview scenes, and make manual adjustments—including in fullscreen with the bottom-right Floating Chat window open.
+Open the tool panel in the conversation and choose **Video** under **Drawing & design** (or click the tool panel entry). The embedded **OpenFilm Studio** lets you layer real 3D footage exported from [3D Stage](./3d), transparent HTML title and subtitle overlays, and locked audio tracks (`<section locked>`), scrubbing the timeline and adjusting fades or timing visually—including in fullscreen with the bottom-right Floating Chat bar open.
 
-![Fullscreen OpenFilm Studio with dark-gradient teaser scenes, timeline strip, and floating chat window](/images/video-studio.png)
+![Fullscreen OpenFilm Studio editing a multi-track 3D short film with transparent cinema title overlay, 3D video clips on V1, locked soundtrack on A1, and Properties inspector](/images/video-studio.png)
 
 Because Studio settles and merges external changes with your workspace edits, you can keep asking Pi to tweak animations, text, or pacing without wiping out adjustments you made in Studio.
 

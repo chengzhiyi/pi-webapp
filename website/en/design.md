@@ -8,7 +8,7 @@ OpenPencil is an official plugin built on the open-source [OpenPencil](https://g
 OpenPencil needs pi-webapp 0.1.55 or later. Opening files from your computer needs a newer version still: see [Desktop build 18](./changelog#build-18) in the changelog.
 :::
 
-![Fullscreen OpenPencil canvas showing three FinTech screens with the Undo toast and bottom-right Floating Chat window](/images/openpencil.webp)
+![Fullscreen OpenPencil canvas displaying the Aura Studio dark desktop dashboard and Aura Mobile companion with interactive toggle variants, Agent revision history, and Undo banner](/images/openpencil.webp)
 
 ## 1. Install and enable the plugin
 

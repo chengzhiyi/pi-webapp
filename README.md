@@ -27,74 +27,79 @@ npx pi-webapp
 
 ## Shape your workbench with interactive plugins
 
-Most Agent extensions only add headless tools behind a chat box. In **pi-webapp**, optional plugins bring **both Agent actions and a full interactive workspace**—so you can switch from conversation to direct hands-on refinement without losing context.
+Most Agent extensions only add headless tools behind a chat box. In **pi-webapp**, optional plugins bring **both Agent actions and a full interactive workspace**—so you can direct 3D scenes, design real software interfaces, edit multi-track videos, sketch architectures, and model spreadsheets right beside your conversation, switching seamlessly from prompting to direct hands-on craft without losing context.
 
-### Excalidraw: turn ideas into editable diagrams
+### 3D Stage: direct interactive 3D scenes, character animations, and video exports
 
-**Describe it → refine it → keep it.** Ask your Agent for an architecture diagram, flowchart, or concept sketch. The drawing appears in the conversation; **Edit** opens the native Excalidraw canvas—not a flattened image.
+**Start from a blank canvas or bundled 3D film → prompt or drop `.glb` models → pose & lock → export HD PNG/MP4.** Powered by MIT Three.js (`@chengzhiyi/pi-3d`), 3D Stage lets you co-create declarative 3D stages, 98-track keyframe animations, and click-to-toggle part interactions—or drag and drop local `.glb` / `.gltf` / `.obj` / `.stl` models straight into `scenes/`. Open the bundled **Light in the Palm · 3D Film** or **EV Concept Showroom** starter examples in one click to explore real 3D character animation and interactive doors right out of the box.
 
-[![Fullscreen Excalidraw canvas showing a three-zone architecture diagram alongside the bottom-right Floating Chat window](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
+[![Fullscreen 3D Stage running the bundled Light in the Palm 3D animated short scene with 128 objects, timeline readout, and bottom-right Floating Chat bar](assets/readme/stage-3d.png)](assets/readme/stage-3d.png)
 
-*Real plugin UI with a seeded example, not a live model transcript. Click the image for full size.*
+*Real 3D Stage plugin UI rendering the bundled **Light in the Palm** 3D short-film example (128 objects, 4 GLB models, 98 keyframe tracks) with a scripted prompt, not a live model transcript. Click for full size.*
 
-- **Create in context:** describe the visual right in your conversation, grounded in your local workspace files.
-- **Make it yours:** move shapes, edit labels, adjust layout with native undo/redo—and when you ask the Agent to iterate afterward, review proposed changes side by side instead of overwriting your manual edits.
-- **Keep the result:** save editable `.excalidraw` source to your workspace or export PNG/SVG directly from the canvas.
+- **100% local & offline:** bundled Three.js stage with zero `eval` and zero external CDN requests; models and exports commit cleanly into workspace `scenes/`.
+- **Built-in animations, sub-parts & interactions:** play embedded `.glb` `AnimationClip` tracks, double-click named sub-nodes to pose them with `W`/`E`/`R` gizmos, or press **`I`** (Interact Mode) to click doors, hoods, and switches directly on canvas.
+- **Human-priority locks:** lock camera poses or individual objects; conflicting Agent patches pause in a review banner (**Keep Mine / Apply Proposal**) instead of overwriting your framing.
+- **Direct `pi-video` handoff:** export 1080p/4K PNGs or deterministic, zero-drop-frame MP4/WebM clips straight into `@chengzhiyi/pi-video`.
 
-**Optional plugin:** explicitly install and enable `@chengzhiyi/pi-excalidraw` in **Plugins → Official plugins**, using an available compatible release. It is not bundled or auto-installed, and needs no drawing-service account. [Setup, saving & recovery](docs/diagrams.md).
+**Optional plugin:** install and enable `@chengzhiyi/pi-3d` (**3D Stage**) in **Plugins → Official plugins**. Built on MIT Three.js; not bundled or auto-installed. [Setup, bundled examples & 3D-to-video workflow](website/en/3d.md).
 
-### OpenPencil: design screens with your Agent on a real canvas
+### OpenPencil: design real desktop & mobile software with your Agent
 
-**Ask → see it land → undo or refine.** Ask for a landing screen, a dashboard, or a reusable component. Changes appear live on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas with modified frames selected and an instant **Undo** for the latest step.
+**Prompt the product → watch screens land live → lock layers, preview interactively, or undo.** Ask for a full desktop SaaS dashboard, a companion mobile app, or an interactive component set. Changes appear live on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas with auto-layout frames, live component variants, an instant **Undo** toast, and an **Agent** access panel where you control exactly which layers Pi may touch.
 
-[![Fullscreen OpenPencil canvas displaying three FinTech screens with the Undo toast and bottom-right Floating Chat window](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![Fullscreen OpenPencil canvas displaying the Aura Studio dark desktop dashboard and Aura Mobile companion with interactive toggle variants, Agent revision history, and Undo banner](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
-*Real plugin UI with a scripted agent turn, not a live model transcript. Click the image for full size.*
+*Real OpenPencil plugin UI displaying a desktop SaaS dashboard (`1080 × 700`) and companion mobile app (`360 × 700`) with scripted turns, not a live model transcript. Click for full size.*
 
-- **A full design editor:** frames, auto layout, components, pen, text, boolean operations, pages and layers, plus Code (JSX / React + Tailwind / HTML) and Lint panels and PNG/JPG/WebP/SVG export.
-- **Stay in charge:** the Agent sends typed design operations, never arbitrary overwrites. Lock layers or scope edits to your selection; undo, saving, and locking belong to you alone.
-- **Preview it live:** **Preview** runs the design interactively on canvas—buttons, switches, sliders, tabs, and inputs all work as real controls.
-- **Keep it local:** save designs as `.fig` files under `designs/` in your workspace so they version cleanly alongside everything else.
+- **Production-grade design editor:** frames, auto layout, reusable component variants, pen, text, boolean operations, pages & layers, **Code** (JSX / React + Tailwind / HTML) and **Lint** panels, plus PNG/JPG/WebP/SVG export.
+- **Stay in charge:** the Agent sends typed design operations, never arbitrary overwrites. Lock layers or scope edits to your selection in the **Agent** tab; undo, saving, and locking belong to you alone.
+- **Interactive live Preview:** press **Preview** to run buttons, switches, sliders, tabs, and inputs as real working controls right on the canvas.
+- **Local `.fig` workflow:** import `.fig`, `.jam`, `.pen`, or `.drawio` files and save back to `designs/` in your workspace so designs version cleanly alongside code.
 
-**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. It is not bundled or auto-installed, runs locally, and needs no account; OpenPencil's own AI chat is left out because Pi handles that role. Not in a stable release yet. [Install, design & save](website/en/design.md).
+**Optional plugin:** install and enable `@chengzhiyi/pi-pencil` (**OpenPencil**) in **Plugins → Official plugins**. Not bundled or auto-installed, runs locally with WebAssembly, needs no account; OpenPencil's own AI chat is left out because Pi handles that role. Not in a stable release yet. [Install, design & save](website/en/design.md).
 
-### Video: direct and refine films with OpenFilm
+### Video: direct and edit multi-track films with OpenFilm Studio
 
-**Pitch the story → fine-tune in Studio → keep iterating.** Ask your Agent to assemble a narrated or animated video in HTML, inspect frame previews, and render MP4/MOV/WebM. Open the embedded **OpenFilm Studio** to adjust pacing and layout yourself—subsequent Agent edits merge and preserve your manual tweaks.
+**Cut real footage & motion graphics → lock audio tracks → refine in Studio → render up to 4K.** Assemble real 3D renders exported from `pi-3d`, animated HTML title cards, lower-third captions, and locked soundtrack tracks on an embedded **OpenFilm Studio** timeline. Adjust cuts, fades, timing, or layout visually in Studio—subsequent Agent edits merge cleanly and preserve your manual tweaks and locked tracks.
 
-[![Fullscreen OpenFilm Studio with dark-gradient teaser scenes, timeline strip, and bottom-right Floating Chat window](assets/readme/video.png)](assets/readme/video.png)
+[![Fullscreen OpenFilm Studio editing a multi-track 3D short film with transparent cinema title overlay, 3D video clips on V1, locked soundtrack on A1, and Properties inspector](assets/readme/video.png)](assets/readme/video.png)
 
-*Real OpenFilm Studio UI with a seeded two-scene teaser, not a live model transcript. Click the image for full size.*
+*Real OpenFilm Studio UI editing a multi-track 3D film project (V2 transparent title/caption overlays, V1 3D rendered clips, A1 locked soundtrack) with a seeded workspace, not a live model transcript. Click for full size.*
 
-- **Agent + Studio together:** your Agent generates and updates scenes while you direct timing and layout visually in Studio without losing edits.
-- **Inspect and render:** capture frame previews (`video_look`) and run multi-worker renders up to 4K (`video_render`).
-- **Workspace native:** film projects live directly in your local folder so you can iterate and version them on your own terms.
+- **True multi-track co-creation:** layer HTML motion titles, subtitles, 3D/MP4 footage, and locked audio tracks (`<section locked>`) in declarative `film.html` while tweaking visually in Studio.
+- **Inspect before you render:** let Pi visually verify frames (`video_look`) and run multi-worker renders up to 4K MP4/MOV/WebM (`video_render`).
+- **Workspace native:** every scene, asset, and `film.html` lives inside your local project directory for clean versioning and iteration.
 
-**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & workflow](website/en/video.md).
+**Optional plugin:** install and enable `@chengzhiyi/pi-video` (**Video**) in **Plugins → Official plugins**. Requires `ffmpeg`/`ffprobe` on your system; OpenFilm and its headless browser (~130 MB) download automatically on first use. [Setup & multi-track workflow](website/en/video.md).
 
-### Sheets: clean CSVs, compute live formulas, and never lose hand-edited cells
+### Excalidraw: turn complex architectures into editable diagrams
 
-**Import CSV/XLSX → edit directly → merge without overwriting.** Let your Agent normalize local `.csv` or `.xlsx` files into multi-tab workbooks with real Excel formulas (`=SUMIF`, `=SUM`, `=IF`, cross-sheet references) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit manually locks automatically, and follow-up Agent updates stop at a conflict banner so you can review and apply only non-conflicting changes before exporting formula-preserving `.xlsx` locally.
+**Describe the system → refine by hand → keep the `.excalidraw` source.** Ask your Agent for a layered architecture diagram, workflow map, or concept sketch grounded in your local repository. The drawing appears right in chat; **Edit** opens the full native Excalidraw canvas—never a flattened image.
 
-[![Fullscreen Sheets editor showing the conflict banner comparing Your value (protected) with Agent proposed and Apply non-conflicting changes button](assets/readme/sheets.png)](assets/readme/sheets.png)
+[![Fullscreen Excalidraw canvas showing a four-zone local-first AI workbench architecture diagram with CAS conflict guard loop and bottom-right Floating Chat bar](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
 
-*Real plugin UI with seeded demo data, not a live model transcript. Click the image for full size.*
+*Real Excalidraw plugin UI with a seeded four-zone architecture diagram, not a live model transcript. Click for full size.*
 
-- **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files on disk without uploading raw spreadsheets to external cloud spreadsheet apps; all bundled assets load offline.
-- **Protected manual edits:** hand-edited cells stay locked with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
-- **Live formulas out:** export `.xlsx` (with live Excel formulas and cached values), `.csv`, or `.pisheet` back to `sheets/` in your workspace.
+- **Create in context:** generate structured diagrams directly from your codebase or design conversation without leaving the workbench.
+- **Make it yours:** rearrange boxes, re-route arrows, and tweak copy with native undo/redo—follow-up Agent iterations present a side-by-side candidate diff instead of overwriting manual changes.
+- **Keep editable files:** save `.excalidraw` source or export 1×/2×/3× PNG and SVG locally.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-excalidraw` in **Plugins → Official plugins**. Not bundled or auto-installed, needs no drawing-service account. [Setup, saving & recovery](website/en/diagrams.md).
+
+### Sheets: model live Excel formulas and protect hand-edited cells
+
+**Import CSV/XLSX → compute real formulas → merge updates without overwriting.** Turn raw local `.csv` or `.xlsx` files into structured multi-tab financial or operational models with real Excel formulas (`=SUM`, `=SUMIF`, `=IF`, cross-sheet rollups) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit locks automatically; follow-up Agent batches pause in a conflict diff banner so you can merge safe updates while keeping your overrides untouched.
+
+[![Fullscreen Sheets editor showing a 12-line Q4 SaaS Revenue and Unit Economics model with live MRR and margin formulas plus the conflict banner protecting two hand-edited cells](assets/readme/sheets.png)](assets/readme/sheets.png)
+
+*Real Sheets plugin UI with a seeded Q4 SaaS Revenue & Unit Economics model and conflict-protection banner, not a live model transcript. Click for full size.*
+
+- **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files without uploading sensitive spreadsheets to cloud spreadsheet apps; all bundled assets load offline.
+- **Protected manual edits:** hand-edited cells lock automatically with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
+- **Formula-preserving export:** export `.xlsx` (retaining live Excel formulas and cached values), `.csv`, or `.pisheet` back to `sheets/` in your workspace.
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
-
-### 3D Stage: build interactive 3D scenes, pose sub-parts, and export for `pi-video`
-
-**Blank 3D studio → drop models or prompt → interact & lock → export HD PNG/MP4.** Start from a clean theme-synced Three.js canvas (`@chengzhiyi/pi-3d`): ask your Agent to build declarative 3D scenes, animations, and click-to-toggle interactions (such as opening car doors or lifting roofs), or drag and drop `.glb` / `.gltf` / `.obj` / `.stl` models straight into `scenes/`. Play embedded `.glb` animations, double-click named sub-parts to pose them directly, lock your camera or objects against overwrites, and export 1080p/4K PNGs or zero-drop-frame MP4/WebM clips into `@chengzhiyi/pi-video`.
-
-- **Local-first & offline:** bundled Three.js stage with zero `eval` and zero external CDN requests; imports convert and commit cleanly into workspace `scenes/`.
-- **Interactive parts & embedded animations:** toggle **Interact Mode (`I`)** to click doors/switches directly on canvas, switch `.glb` `AnimationClip` tracks, and animate sub-parts via `"<objectId>::<subNodeName>"`.
-- **Human-priority locks:** lock camera poses or individual objects; conflicting Agent patches pause in a review banner (**Keep Mine / Apply Proposal**) instead of overwriting your adjustments.
-
-**Optional plugin:** install and enable `@chengzhiyi/pi-3d` (**3D Stage**) in **Plugins → Official plugins**. Built on MIT Three.js; not bundled or auto-installed. [Setup & workflow](website/en/3d.md).
 
 ## Built-in workspace tools for engineering
 
@@ -137,7 +142,7 @@ On headless machines, it prints the local address. Set `PI_WEBAPP_AUTO_OPEN=0` t
 
 1. Open **Settings → Models** to configure a provider and choose a model you have access to.
 2. Select or add a local workspace folder, then start a conversation.
-3. Open **Plugins → Official plugins** to install interactive plugins (**Excalidraw**, **OpenPencil**, **Video**, **Sheets**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
+3. Open **Plugins → Official plugins** to install interactive plugins (**3D Stage**, **OpenPencil**, **Video**, **Excalidraw**, **Sheets**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
 
 Model access is required separately; a local interface does not mean offline inference. Keep token-bearing local URLs private and do not expose the service directly to the public internet.
 
@@ -203,7 +208,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | **Guardrails at the host boundary** | Loopback transport uses token/origin checks; file previews enforce workspace and symlink boundaries. Git writes reject stale state and coordinate known chats sharing the worktree. These checks are not an OS sandbox. |
 | **One UI across entry points** | React + TypeScript power the workbench, Vite/esbuild bundle the app, and Electron provides the desktop shell without a separate conversation UI. |
 
-**Optional, not built in:** drawings belong to the official `@chengzhiyi/pi-excalidraw` plugin, UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), and spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install it on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
+**Optional, not built in:** 3D stages belong to `@chengzhiyi/pi-3d` (3D Stage), UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), drawings to `@chengzhiyi/pi-excalidraw` (Excalidraw), and spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install them on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
 
 ### Source map
 
@@ -220,7 +225,7 @@ Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin
 
 ## Guides & development
 
-- **New users:** [Quick start](website/en/getting-started.md) · [Conversations](website/en/conversation.md) · [Sessions and workspaces](website/en/sessions.md) · [Files, terminal and Git](website/en/workspace-tools.md) · [Diagrams](website/en/diagrams.md) · [UI design](website/en/design.md) · [Video](website/en/video.md)
+- **New users:** [Quick start](website/en/getting-started.md) · [Conversations](website/en/conversation.md) · [Sessions and workspaces](website/en/sessions.md) · [Files, terminal and Git](website/en/workspace-tools.md) · [3D Stage](website/en/3d.md) · [UI design](website/en/design.md) · [Video](website/en/video.md) · [Diagrams](website/en/diagrams.md) · [Spreadsheets](website/en/sheets.md)
 - **Configuration:** [Overview](website/en/configuration.md) · [Models and providers](website/en/models.md) · [Packages, skills and plugins](website/en/extensions.md) · [Updates](website/en/updates.md) · [Security and privacy](website/en/security.md)
 - **Help and reference:** [Troubleshooting](website/en/troubleshooting.md) · [FAQ](website/en/faq.md) · [Command line](website/en/reference/cli.md) · [Environment variables](website/en/reference/environment.md)
 - **Contributors:** [Architecture](docs/architecture.md) · [Web plugins](docs/web-plugins.md) · [Desktop builds](docs/desktop.md) · [Developers](website/en/developers.md)

@@ -36,7 +36,7 @@ When you ask Pi to change a drawing that you have also edited by hand, the propo
 
 Click **Edit**. The native Excalidraw canvas opens in the right sidebar with its normal toolbar: select, rectangle, diamond, ellipse, arrow, line, freehand, text, eraser and more shapes. You can move shapes, rewrite labels, change colors and use native undo and redo—or expand to fullscreen and keep steering Pi from the bottom-right Floating Chat window.
 
-![The native Excalidraw editor opened in fullscreen with a floating chat window](/images/diagram-editor.png)
+![Fullscreen native Excalidraw editor displaying a four-zone local-first AI workbench architecture diagram with CAS conflict loop and Floating Chat bar](/images/diagram-editor.png)
 
 The right sidebar's start page also has an **Excalidraw** entry (**Editable drawings**). It opens a blank canvas, and works without any model.
 
