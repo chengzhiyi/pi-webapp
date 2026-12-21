@@ -24,7 +24,7 @@ Open **Sheets** from the tool panel (or switch to fullscreen with the bottom-rig
 
 If a later Agent turn proposes changes (`sheet_patch` or `sheet_import_csv`) that touch any protected cell, Sheets blocks the conflicting write and opens a review banner at the top of the workbook:
 
-![Fullscreen Sheets editor showing the conflict banner comparing Your value (protected) with Agent proposed and Apply non-conflicting changes button](/images/sheets-conflict.png)
+![Fullscreen Sheets editor displaying a 12-line Q4 SaaS Revenue and Unit Economics model with live formulas and the conflict banner comparing protected cells with Agent proposals](/images/sheets-conflict.png)
 
 - Click **Apply non-conflicting changes** to merge safe additions and formula updates while keeping your protected cells untouched.
 - Click **Keep original** to reject the entire proposal.
