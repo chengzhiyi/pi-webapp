@@ -68,6 +68,7 @@ export class HostedPluginManager {
   private readonly packages = new Map<string, HostedPackage>();
   private readonly assetTokens = new Map<string, string>();
   private readonly operations = new Map<string, Promise<unknown>>();
+  private readonly reads = new Set<Promise<unknown>>();
   private readonly errors = new Map<string, ReturnType<typeof failure>>();
   private readonly available = new Map<string, RegistryRelease>();
   private readonly assetLeases = new Map<string, Map<string, number>>();
@@ -278,7 +279,17 @@ export class HostedPluginManager {
     }
     throw incompatibility ?? new HostedPluginError("incompatible_plugin", "No usable installed release for the target host");
   }
-  async inventory(): Promise<{ plugins: ManagedHostedPlugin[]; errors: string[] }> {
+  private trackRead<T>(run: () => Promise<T>): Promise<T> {
+    const task = run();
+    this.reads.add(task);
+    void task.then(() => { this.reads.delete(task); }, () => { this.reads.delete(task); });
+    return task;
+  }
+  private async drainReads(): Promise<void> {
+    while (this.reads.size) await Promise.allSettled([...this.reads]);
+  }
+  inventory(): Promise<{ plugins: ManagedHostedPlugin[]; errors: string[] }> {
+    return this.trackRead(async () => {
     const installed = await this.installer.inventory(), policies = await this.policies(), diagnostics = await this.diagnostics();
     const plugins = await Promise.all(this.installer.catalog.map(async plugin => {
       const s = this.supervisor(plugin.id), active = await s.broker.active(), pkg = this.packages.get(plugin.id);
@@ -311,6 +322,7 @@ export class HostedPluginManager {
       };
     }));
     return { plugins, errors: [] };
+    });
   }
   get tools(): Array<{ pluginId: string; generation: number; descriptors: HostedToolDescriptor[] }> {
     return [...this.supervisors].flatMap(([pluginId, s]) => s.phase === "active" && s.generation !== null ? [{ pluginId, generation: s.generation, descriptors: s.tools }] : []);
@@ -581,6 +593,7 @@ export class HostedPluginManager {
   async shutdown(): Promise<void> {
     this.closing = true;
     await Promise.allSettled(this.operations.values());
+    await this.drainReads();
     // One plugin at a time, each through the reversible suspension. If a later plugin refuses (unsaved work,
     // a view that doesn't flush), the plugins already stopped get their worker and views back, so the host keeps
     // running as before and the next stop can freeze them again. Stopping them for good left their view
@@ -590,6 +603,7 @@ export class HostedPluginManager {
       for (const [id, s] of this.supervisors) restores.push(await this.lifecycle(id, () => s.suspendForRestart(), true));
       this.scheduler.stopAll();
       this.packages.clear(); this.assetTokens.clear();
+      await this.drainReads();
     } catch (error) {
       await Promise.allSettled(restores.reverse().map(restore => restore()));
       this.closing = false; throw error;
@@ -601,6 +615,7 @@ export class HostedPluginManager {
   async suspendForRestart(force = false): Promise<() => Promise<void>> {
     this.closing = true;
     await Promise.allSettled(this.operations.values());
+    await this.drainReads();
     const resumes: Array<() => Promise<void>> = [];
     const resume = async () => {
       const results = await Promise.allSettled(resumes.map(restore => restore()));
