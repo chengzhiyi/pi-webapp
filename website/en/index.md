@@ -1,10 +1,10 @@
 ---
 layout: home
-title: pi-webapp user guide
+title: pi-webapp — Personal Customizable Agent Workbench
 
 release:
   label: Desktop build 22
-  text: One-click hung recovery, launcher watchdog self-healing & idle-quit cleanup
+  text: 3D Stage & Official Plugins showcase, one-click hung recovery & self-healing launcher
   link: /changelog#build-22
 
 hero:
@@ -14,38 +14,38 @@ hero:
 features:
   - icon:
       src: /icons/shapes.svg
-    title: Shape your own Agent with interactive plugins
-    details: Install isolated plugins that pair Agent actions with real editable canvases—Excalidraw diagrams, OpenPencil UI design, OpenFilm videos, Univer spreadsheets, and Three.js 3D stages—without overwriting manual edits.
+    title: Five official interactive plugins
+    details: Install isolated plugins that pair Agent actions with real editable canvases—Three.js 3D stages, OpenPencil UI design, OpenFilm multi-track video, Univer spreadsheets, and Excalidraw diagrams—without overwriting your manual edits.
     link: /extensions#official-plugins
-    linkText: Official plugins
+    linkText: Explore plugins
   - icon:
       src: /icons/panels.svg
-    title: Unified borderless co-creation workbench
-    details: Local files, real PTY terminals, Git diff staging, and floating chat live beside your fullscreen canvases in one 44px chrome workspace.
+    title: 44px borderless co-creation workbench
+    details: Local files, real PTY terminals, line-level Git staging, and floating chat live beside fullscreen creative canvases in one fast workspace.
     link: /workspace-tools
     linkText: Workspace tools
   - icon:
       src: /icons/layers.svg
-    title: Branching /tree & multi-project daemon
-    details: Navigate full conversation trees, rewind prompts, and keep multiple project sessions running in the background across tabs.
+    title: Native /tree branching & multi-project daemon
+    details: Navigate full conversation trees, bookmark checkpoints, rewind prompts, and keep multiple project sessions running cleanly in the background.
     link: /sessions
-    linkText: Sessions and workspaces
+    linkText: Sessions & workspaces
   - icon:
       src: /icons/terminal.svg
-    title: Browser daemon or native desktop app
-    details: Launch instantly with <code>npx pi-webapp</code> or run the standalone desktop app with Node.js and Pi bundled out of the box.
+    title: Native desktop app or one-line CLI
+    details: Install the standalone desktop app with Node.js and Pi bundled out of the box, or launch instantly in any browser with <code>npx pi-webapp</code>.
     link: /desktop
-    linkText: Desktop app
+    linkText: Download desktop
   - icon:
       src: /icons/help.svg
-    title: Full turn-by-turn trajectory
-    details: Inspect every tool call, payload, duration, and token count in a dedicated Trajectory view so agent work stays transparent.
+    title: Transparent turn-by-turn trajectory
+    details: Inspect every tool call, payload, duration, and token count in a dedicated Trajectory view so Agent work stays auditable.
     link: /conversation
     linkText: Conversations & trajectory
   - icon:
       src: /icons/shield.svg
-    title: Local-first, zero lock-in
-    details: Listens on <code>127.0.0.1</code> with per-request token auth, uses your own model providers, and collects no telemetry by default.
+    title: Local-first, bring your own models
+    details: Listens only on <code>127.0.0.1</code> with per-request token auth, connects to any model provider you choose, and sends zero telemetry by default.
     link: /security
-    linkText: Security and privacy
+    linkText: Security & privacy
 ---
