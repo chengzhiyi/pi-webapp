@@ -28,7 +28,7 @@ export default defineWebPlugin<WorkbenchPluginDefinition>({
     },
     drawer: {
       suppressForKind: "files",
-      label: { zh: "文件目录", en: "Workspace files" },
+      label: { zh: "文件目录", en: "File explorer" },
       icon: IconFolderCloseRegular,
       component: FloatingFileDrawer,
     },
