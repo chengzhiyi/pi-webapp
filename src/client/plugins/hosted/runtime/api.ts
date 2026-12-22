@@ -19,4 +19,18 @@ export const hostedApi = {
   signIn: (input: { auth: "start"; pluginId: string; name: string } | { auth: "poll" | "cancel"; deviceId: string }) => hostedRequest<{ deviceId: string; userCode: string; verificationUri: string; interval: number; expiresIn: number } & { status?: "pending" | "denied" | "expired" | "granted" | "cancelled"; catalog?: HostedPluginCatalog }>("/secrets", input),
   pendingViews: (pluginId: string) => hostedRequest<{ views: HostedPendingView[] }>("/views", { operation: "list-pending", pluginId }),
   view: (input: HostedViewInput, signal?: AbortSignal) => hostedRequest<HostedViewReply>("/views", input, signal),
+  /** Best-effort keepalive close/cancel during pagehide; server still rejects dirty/busy/barrier views. */
+  closeViewKeepalive: (input: HostedViewInput) => {
+    const token = accessToken();
+    void fetch("/api/hosted-plugins/views", {
+      method: "POST",
+      keepalive: true,
+      credentials: "same-origin",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    }).catch(() => {});
+  },
 };

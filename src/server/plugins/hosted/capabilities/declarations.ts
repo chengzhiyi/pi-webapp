@@ -8,6 +8,10 @@ export interface CapabilityDeclarations {
   sessions: boolean;
   /** Host-run toolchain jobs; which toolchain and commands is the host's reviewed policy, never the manifest. */
   jobs: boolean;
+  /** Workspace asset index & CAS poster/snapshot service. */
+  workspaceAssets: boolean;
+  /** Workflow deterministic job dispatch & peer discovery. */
+  workflowJobs: boolean;
 }
 export const MIN_SCHEDULE_SEC = 30;
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -35,5 +39,13 @@ export function parseDeclarations(manifest: unknown): CapabilityDeclarations {
     return { id: s.id, intervalSec: s.intervalSec!, action: s.action };
   }) : [];
   if (new Set(schedules.map(s => s.id)).size !== schedules.length) bad("Duplicate schedule id");
-  return { secrets, networkHosts, schedules, sessions: caps.has("sessions"), jobs: caps.has("jobs") };
+  return {
+    secrets,
+    networkHosts,
+    schedules,
+    sessions: caps.has("sessions"),
+    jobs: caps.has("jobs"),
+    workspaceAssets: caps.has("workspace.assets"),
+    workflowJobs: caps.has("workflow.jobs"),
+  };
 }

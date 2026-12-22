@@ -11,7 +11,8 @@ import css from "#ui/shared/sidebar/SidebarRight.module.css";
 import expandCss from "#ui/shared/sidebar/ExpandButton.module.css";
 import { PluginBoundary, PluginSlot, type LoadedPlugin, type PluginHostProps } from "./plugin-runtime.tsx";
 import { randomUUID } from "../bridge/random-uuid.ts";
-import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchPanelProps } from "../../contracts/workbench.ts";
+import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchFileOpenOption, type WorkbenchOpenFileOptions, type WorkbenchPanelProps, type WorkbenchReturnBreadcrumb } from "../../contracts/workbench.ts";
+import { parseHostedFileTabPath } from "./file-handlers.ts";
 import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import { hostedFrames } from "./hosted/runtime/frame-adapter.ts";
@@ -22,6 +23,10 @@ interface SessionDock {
   controller: DockController; resources: Map<string, TabResource>; owners: Map<string, string>;
   /** What each tab last reported about its content, for the floating composer's context. */
   contexts: Map<string, TabContextReport>; reporters: Map<string, (context: TabContextReport | null) => void>;
+  /** Optional 1-click "Return to Canvas" breadcrumb per opened child tab. */
+  breadcrumbs: Map<string, WorkbenchReturnBreadcrumb>;
+  /** Optional node ID to focus when returning to a tab. */
+  focusHints: Map<string, string>;
 }
 /** Generic tab ownership: a capability supplies its model, cleanup and activation hooks. */
 export function usePluginPanel(sessionId: string | undefined, disabledPlugins: readonly string[] = []) {
@@ -31,7 +36,7 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     let value = controllers.current.get(key);
     if (!value) {
       const guide = (id: TabId) => ({ id, kind: "guide", contentId: "guide", title: "开始" });
-      value = { controller: new DockController({ makeInitialTab: guide, makePaneTab: guide }), resources: new Map(), owners: new Map(), contexts: new Map(), reporters: new Map() };
+      value = { controller: new DockController({ makeInitialTab: guide, makePaneTab: guide }), resources: new Map(), owners: new Map(), contexts: new Map(), reporters: new Map(), breadcrumbs: new Map(), focusHints: new Map() };
       const scope = value;
       if (key) {
         const persisted = loadPanelLayout(key);
@@ -43,6 +48,8 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
         for (const [id, resource] of scope.resources) if (!tabs[id as TabId]) { resource.dispose?.(); scope.resources.delete(id); }
         for (const id of scope.owners.keys()) if (!tabs[id as TabId]) scope.owners.delete(id);
         for (const id of scope.reporters.keys()) if (!tabs[id as TabId]) { scope.reporters.delete(id); scope.contexts.delete(id); }
+        for (const id of scope.breadcrumbs.keys()) if (!tabs[id as TabId]) scope.breadcrumbs.delete(id);
+        for (const id of scope.focusHints.keys()) if (!tabs[id as TabId]) scope.focusHints.delete(id);
         if (key) savePanelLayout(key, currentState, scope.owners);
       });
       controllers.current.set(key, value);
@@ -51,6 +58,7 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
   }, [sessionId]);
   const { controller, resources, owners } = owned;
   const [contextVersion, setContextVersion] = useState(0);
+  const [navVersion, setNavVersion] = useState(0);
   // One stable reporter per tab, deduplicated, so a panel can report from an effect without looping.
   const reporterFor = useCallback((tabId: string) => {
     let reporter = owned.reporters.get(tabId);
@@ -78,7 +86,7 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     if (!Object.keys(controller.getSnapshot().state.tabs).length) controller.openContent({ kind: "guide", contentId: "guide", title: "开始" });
     controller.setExpanded(true);
   };
-  const openContent = useCallback((kind: string, contentId: string, title: string, paneId?: PaneId, pluginId?: string) => {
+  const openContent = useCallback((kind: string, contentId: string, title: string, paneId?: PaneId, pluginId?: string, nav?: { returnTo?: WorkbenchReturnBreadcrumb; focusNodeId?: string }) => {
     const current = controller.getSnapshot().state;
     const target = paneId && getPane(current, paneId).host === "dock" ? paneId : activeDockPaneId(current);
     const pane = getPane(current, target);
@@ -86,12 +94,15 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     const existing = pane.tabs.find(id => current.tabs[id]?.kind === kind && current.tabs[id]?.contentId === contentId);
     const opened = existing ?? controller.openContent({ kind, contentId, title, paneId: target, revealIfOpened: kind !== "files" });
     if (pluginId) owners.set(opened, pluginId);
+    if (nav?.returnTo) owned.breadcrumbs.set(opened, nav.returnTo);
+    if (nav?.focusNodeId) owned.focusHints.set(opened, nav.focusNodeId);
+    if (nav?.returnTo || nav?.focusNodeId) setNavVersion(v => v + 1);
     if (existing) controller.focusTab(existing);
     if (guide) controller.closeTab(guide);
     controller.setExpanded(true);
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-dockkit-content="${opened}"]`)?.focus());
     return opened;
-  }, [controller, owners]);
+  }, [controller, owners, owned]);
   const resourceFor = useCallback((tabId: string): WorkbenchPanelProps["resource"] => (create, dispose, activate) => {
     let existing = resources.get(tabId);
     if (!existing) {
@@ -102,18 +113,21 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     return existing.value as ReturnType<typeof create>;
   }, [resources]);
   const contexts = owned.contexts;
-  return { controller, snapshot, panelId, owners, contexts, contextVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
+  return { controller, snapshot, panelId, owners, contexts, contextVersion, breadcrumbs: owned.breadcrumbs, focusHints: owned.focusHints, navVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
-export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, hostedCards }: {
+export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, hostedCards, openWorkspaceFile, matchingFileHandlers }: {
   fillComposer?: WorkbenchPanelProps["fillComposer"];
   hostedCards?: ReadonlyMap<string, HostedPluginCard>;
+  openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
   panel: ReturnType<typeof usePluginPanel>; width: number; narrow: boolean; focus: boolean; onExitFocus: () => void;
   plugins: readonly LoadedPlugin[]; props: PluginHostProps; cwd?: string;
 }) {
   const { controller, snapshot, openContent: open } = panel;
   const { state } = snapshot;
   const [desktopPlugin, setDesktopPlugin] = useState<LoadedPlugin>();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const previewAvailable = Boolean(desktopWebPreview());
   useEffect(() => {
     if (!previewAvailable) return;
@@ -155,7 +169,20 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
     items: launchers.filter(({ entry }) => (isWorkbenchEntryCategory(entry.category) ? entry.category : "other") === category),
   })).filter(group => group.items.length);
   const panels = workbenchPlugins.flatMap(plugin => (plugin.definition.workbench?.panels ?? []).map(contribution => ({ plugin, contribution })));
-  const collapse = () => { onExitFocus(); controller.setExpanded(false); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[data-sidebar-right-expand]")?.focus()); };
+  const drawers = workbenchPlugins.flatMap(plugin => {
+    const drawer = plugin.definition.workbench?.drawer;
+    return drawer ? [{ plugin, drawer }] : [];
+  });
+  const primaryDrawer = drawers[0];
+  const activeTabId = getPane(state, state.activePaneId).activeTabId;
+  const activeTab = activeTabId ? getTab(state, activeTabId) : undefined;
+  const activeBreadcrumb = activeTabId ? panel.breadcrumbs.get(activeTabId) : undefined;
+  const activeHostedFilePath = activeTab && activeTab.kind.startsWith("hosted:") ? parseHostedFileTabPath(activeTab.contentId) : null;
+  const showDrawerButton = Boolean(primaryDrawer && cwd && props.session && openWorkspaceFile && matchingFileHandlers && activeTab?.kind !== primaryDrawer.drawer.suppressForKind);
+  useEffect(() => {
+    if (!showDrawerButton) setDrawerOpen(false);
+  }, [showDrawerButton, props.session?.sessionId]);
+  const collapse = () => { setDrawerOpen(false); onExitFocus(); controller.setExpanded(false); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[data-sidebar-right-expand]")?.focus()); };
   const panelWidth = narrow ? "100vw" : width;
   return <div ref={panelRoot} className={css.panel} style={{ width: panelWidth, "--dsh-sidebar-width": typeof panelWidth === "number" ? `${panelWidth}px` : panelWidth } as CSSProperties}
     data-sidebar-right-session={props.session?.sessionId} data-sidebar-right-panel={fullscreen ? "fullscreen" : focus ? "focus" : "push"} data-sidebar-right-open={panel.shown || undefined} aria-hidden={!panel.shown || undefined}>
@@ -194,7 +221,8 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
           const { plugin, contribution } = registered;
           panel.owners.set(tab.id, plugin.id);
           const Component = contribution.component;
-          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} fillComposer={visible ? fillComposer : undefined} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} /></PluginBoundary>;
+          const focusNodeId = panel.focusHints.get(tab.id);
+          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} fillComposer={visible ? fillComposer : undefined} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} focusNodeId={focusNodeId} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} openWorkspaceFile={openWorkspaceFile} matchingFileHandlers={matchingFileHandlers} /></PluginBoundary>;
         }
         return <PluginSlot plugins={plugins} slot="rightbar.panel" props={{ ...props, panelId: tab.contentId }} />;
       }}
@@ -205,9 +233,40 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
         if (tab.kind.startsWith("hosted:")) return <span className={filesCss.title}>{tab.title}</span>;
         return <PluginSlot plugins={plugins} slot="rightbar.title" props={{ ...props, panelId: tab.contentId }} />;
       }}
-      chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} badge={(() => {
-        const activeTabId = getPane(state, state.activePaneId).activeTabId;
-        const activeTab = activeTabId ? getTab(state, activeTabId) : undefined;
+      chrome={<PanelChrome sessionId={props.session?.sessionId ?? ""} fullscreen={fullscreen || focus} focus={focus} shortcuts={[]} t={t} actions={{ toggleExpanded: collapse }} toggleFullscreen={() => focus ? onExitFocus() : narrow ? collapse() : controller.setMode(fullscreen ? "push" : "fullscreen")} extraControls={<>
+        {activeBreadcrumb && (
+          <Tooltip label={`${t("chrome.returnTo")} ${activeBreadcrumb.title}`} side="bottom" delayMs={400}>
+            <button type="button" className={css.returnBreadcrumb} data-workbench-return-breadcrumb=""
+              onClick={() => {
+                setDrawerOpen(false);
+                open(activeBreadcrumb.kind, activeBreadcrumb.contentId, activeBreadcrumb.title, undefined, activeBreadcrumb.sourcePluginId, activeBreadcrumb.focusNodeId ? { focusNodeId: activeBreadcrumb.focusNodeId } : undefined);
+              }}>
+              <span aria-hidden="true">←</span>
+              <span>{t("chrome.returnTo")} {activeBreadcrumb.title}</span>
+            </button>
+          </Tooltip>
+        )}
+        {activeHostedFilePath && openWorkspaceFile && (
+          <Tooltip label={t("chrome.viewSource")} side="bottom" delayMs={500}>
+            <button type="button" className={css.iconButton} aria-label={t("chrome.viewSource")} data-workbench-view-source=""
+              onClick={() => { setDrawerOpen(false); openWorkspaceFile(activeHostedFilePath, { forceSource: true }); }}>
+              <span aria-hidden="true" style={{ fontSize: 11, fontFamily: "var(--ds-font-family-code)", fontWeight: 600 }}>{"</>"}</span>
+            </button>
+          </Tooltip>
+        )}
+        {showDrawerButton && primaryDrawer && (() => {
+          const DrawerIcon = primaryDrawer.drawer.icon;
+          const drawerLabel = text(primaryDrawer.drawer.label);
+          return <Tooltip label={drawerLabel} side="bottom" delayMs={500}>
+            <button type="button" className={css.iconButton} aria-label={drawerLabel} aria-expanded={drawerOpen}
+              data-workbench-drawer-toggle=""
+              style={drawerOpen ? { background: "var(--dsw-alias-interactive-bg-hover)", color: "var(--dsw-alias-label-primary)" } : undefined}
+              onClick={() => setDrawerOpen(value => !value)}>
+              <DrawerIcon size={15} />
+            </button>
+          </Tooltip>;
+        })()}
+      </>} badge={(() => {
         if (!activeTab) return undefined;
         const ownerId = panel.owners.get(activeTab.id) ?? hostedPluginIdFromKind(activeTab.kind);
         const card = ownerId ? hostedCards?.get(ownerId) : undefined;
@@ -226,6 +285,13 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
         const tone = card.viewBarrierPending ? "danger" : card.pendingVersion || card.source === "dev" ? "info" : undefined;
         return <span className={css.versionBadge} data-tone={tone} data-hosted-panel-version={running} title={tooltip}>{label}</span>;
       })()} />} />
+      {showDrawerButton && primaryDrawer && props.session && openWorkspaceFile && matchingFileHandlers && (() => {
+        const DrawerComponent = primaryDrawer.drawer.component;
+        return <PluginBoundary id={`${primaryDrawer.plugin.id}:drawer`}>
+          <DrawerComponent session={props.session} locale={props.locale} open={drawerOpen} selectedPath={activeHostedFilePath ?? undefined}
+            onClose={() => setDrawerOpen(false)} openWorkspaceFile={openWorkspaceFile} matchingFileHandlers={matchingFileHandlers} />
+        </PluginBoundary>;
+      })()}
     </div>
   </div>;
 }

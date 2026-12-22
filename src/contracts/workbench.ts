@@ -4,14 +4,76 @@ import type { SessionView, ViewBlock, ViewMessage } from "./bridge-contract.ts";
 
 export interface ToolViewProps extends WebSlotProps { call: ViewBlock; result?: ViewMessage; running: boolean }
 export interface TabResource { value: unknown; dispose?(): void; activate?(active: boolean): void }
+export interface WorkbenchFileHandler {
+  /** Lowercase extensions including leading dot, e.g. `[".excalidraw"]`. */
+  extensions: readonly string[];
+  /** `"default"` opens automatically when clicked; `"option"` appears in Open With only. */
+  mode: "default" | "option";
+  /** Target workbench panel kind to open (e.g. `hosted:@example/plugin:editor`). */
+  kind: string;
+  label: WebLocalizedText;
+  icon?: ComponentType<{ size?: number }>;
+}
+export interface WorkbenchFileOpenOption {
+  pluginId: string;
+  kind: string;
+  label: WebLocalizedText;
+  mode: "default" | "option";
+  icon?: ComponentType<{ size?: number }>;
+}
+export interface WorkbenchReturnBreadcrumb {
+  kind: string;
+  contentId: string;
+  title: string;
+  focusNodeId?: string;
+  sourcePluginId?: string;
+}
+export interface WorkbenchOpenFileOptions {
+  /** Skip default plugin handlers and open in the built-in source/text viewer. */
+  forceSource?: boolean;
+  /** Only act if a matching plugin handler takes over; leave built-in Files handling untouched otherwise. */
+  onlyIfPlugin?: boolean;
+  /** Explicitly open with a specific matching plugin handler. */
+  handler?: WorkbenchFileOpenOption;
+  /** Preferred plugin ID when multiple or optional handlers match (e.g. `@example/plugin` for `.md`). */
+  pluginHint?: string;
+  /** Explicit open mode requested via `openResource`. */
+  openMode?: "auto" | "local" | "remote-proxy" | "source";
+  /** Owner peer node hint if the asset lives on a remote peer. */
+  ownerNode?: string;
+  /** Breadcrumb metadata so the host renders a 1-click "Return to Canvas" pill in PanelChrome. */
+  returnTo?: WorkbenchReturnBreadcrumb;
+}
+export interface WorkbenchDrawerProps {
+  session: SessionView;
+  locale: "zh" | "en";
+  open: boolean;
+  selectedPath?: string;
+  onClose(): void;
+  openWorkspaceFile(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  matchingFileHandlers(path: string): readonly WorkbenchFileOpenOption[];
+}
+export interface WorkbenchDrawerContribution {
+  /** Panel kind that already embeds this drawer's content when active (e.g. `"files"`). */
+  suppressForKind?: string;
+  label: WebLocalizedText;
+  icon: ComponentType<{ size?: number }>;
+  component: ComponentType<WorkbenchDrawerProps>;
+}
 export interface WorkbenchPanelProps {
   session: SessionView;
   locale: "zh" | "en";
   visible: boolean;
   contentId: string;
   title: string;
+  /** Optional node ID to focus when returning to an orchestration view from a child editor tab. */
+  focusNodeId?: string;
   renderMarkdown(text: string, pathImages?: { resolve(value: string): string | undefined }): ReactNode;
   open(kind: string, contentId: string, title: string): void;
+  /** Route a workspace-relative file through registered plugin file handlers (or built-in preview). */
+  openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  /** Return enabled plugin file handlers that can open a workspace-relative file. */
+  matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
   sendMessage(text: string): Promise<void>;
   /** Fill the focused workspace composer's draft without sending it. */
   fillComposer?(text: string): void;
@@ -52,6 +114,11 @@ export interface WorkbenchCommandHost {
   cwd: string;
   locale: "zh" | "en";
   open(kind: string, contentId: string, title: string): string;
+  openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  /** Locate an already-open tab of the given kind (preferring the active tab). */
+  findTab?(kind: string): { tabId: string; contentId: string } | null;
+  /** Dispatch a prompt to the main conversation (queues as followUp if busy). */
+  sendMessage?(text: string): Promise<void>;
   resourceFor(tabId: string): WorkbenchPanelProps["resource"];
 }
 export interface WorkbenchEntry {
@@ -107,6 +174,10 @@ export interface WorkbenchPluginDefinition extends WebPluginDefinition {
     beforeSend?(sessionId: string): Promise<void>;
     /** Resolve a plugin-owned artifact link into a typed, owned workbench tab. */
     resolvePanel?(panelId: string): { kind: string; contentId: string; title: string } | null;
+    /** Optional workspace file extensions this plugin can open interactively. */
+    fileHandlers?: readonly WorkbenchFileHandler[];
+    /** Optional floating overlay drawer accessible from the panel chrome (e.g. workspace file tree). */
+    drawer?: WorkbenchDrawerContribution;
     /** Handle slash command invocation (with optional args); defaults to opening workbench.entry. */
     onCommand?(args: string, host: WorkbenchCommandHost): void | Promise<void>;
   };

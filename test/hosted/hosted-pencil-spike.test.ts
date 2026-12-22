@@ -32,8 +32,8 @@ test("H1: a package must declare both browser.wasm and the capability; policy is
   assert.equal(DEFAULT_POLICIES.get(PENCIL_ID)?.browser?.wasm, true);
 });
 
-test("H3 policy: excalidraw keeps the historical rule; pencil gets binary .fig and a bounded timeout", () => {
-  assert.deepEqual(workspaceRulesFor(DEFAULT_POLICIES, EXCALIDRAW_ID), DEFAULT_WORKSPACE_FILES);
+test("H3 policy: excalidraw gets 4 MiB .excalidraw rule; pencil gets binary .fig and a bounded timeout", () => {
+  assert.deepEqual(workspaceRulesFor(DEFAULT_POLICIES, EXCALIDRAW_ID), [{ extension: ".excalidraw", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "diagrams" }]);
   assert.deepEqual(workspaceRulesFor(DEFAULT_POLICIES, "@example/unlisted"), DEFAULT_WORKSPACE_FILES);
   assert.deepEqual(workspaceRulesFor(DEFAULT_POLICIES, PENCIL_ID).map(r => [r.extension, r.binary]), [[".fig", true]]);
   assert.equal(invokeTimeoutFor(DEFAULT_POLICIES, EXCALIDRAW_ID), undefined);

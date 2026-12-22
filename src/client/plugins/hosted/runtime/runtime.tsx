@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
-import type { WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
+import type { TabContextReport, WorkbenchOpenFileOptions, WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
 import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedSafeAreaInsets, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
 import {
   HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
@@ -17,6 +17,8 @@ import { notification, toolHeight, toolPresentation } from "../ui/tool-ui.ts";
 import { HostedPluginIcon } from "../ui/PluginIcon.tsx";
 import { hostedPluginArtwork } from "../ui/LauncherArtwork.tsx";
 import { HostedDeclarativeViewRenderer } from "../views/DeclarativeView.tsx";
+import { normalizeReturnBreadcrumb, parseHostedFileTabPath } from "../../file-handlers.ts";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
 
@@ -26,16 +28,16 @@ const viewRecovered = viewFailures.recovered;
 
 interface HostedCallbacks { current: { openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> } }
 
-function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, reconnect, abort }: {
+function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }: {
   card: HostedPluginCard; mount: HostedMount; update?: unknown;
-  open(kind: string, id: string, title: string): void; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reconnect(): void; abort?(): Promise<void>;
+  open(kind: string, id: string, title: string): void; openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reportContext?(context: TabContextReport | null): void; reconnect(): void; abort?(): Promise<void>;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
   const adapter = useRef<FrameAdapter | null>(null);
   const viewClient = useRef<HostedViewClient | null>(null);
   const ready = useRef<Promise<unknown>>(Promise.resolve());
-  const callbacks = useRef({ open, sendMessage, fillComposer, reconnect, abort }); callbacks.current = { open, sendMessage, fillComposer, reconnect, abort };
+  const callbacks = useRef({ open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }); callbacks.current = { open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort };
   const owner = useRef({}).current;
   const mounted = useRef(false);
   const [attempt, setAttempt] = useState(0);
@@ -96,10 +98,32 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         if (typeof value?.kind !== "string" || !card.contribution?.panels.includes(value.kind) || typeof value.contentId !== "string") throw new Error("Undeclared panel");
         callbacks.current.open(value.kind, value.contentId, typeof value.title === "string" ? value.title : card.name); return null;
       }
+      if (method === "openResource") {
+        if (typeof value?.path !== "string" || !value.path.trim()) throw new Error("Invalid resource path");
+        const openMode = value.openMode === "auto" || value.openMode === "local" || value.openMode === "remote-proxy" || value.openMode === "source" ? value.openMode : undefined;
+        const pluginHint = typeof value.pluginHint === "string" && value.pluginHint.trim() ? value.pluginHint.trim() : undefined;
+        const ownerNode = typeof value.ownerNode === "string" && value.ownerNode.trim() ? value.ownerNode.trim() : undefined;
+        const returnTo = normalizeReturnBreadcrumb(value.returnTo, card.pluginId) ?? undefined;
+        const opened = callbacks.current.openWorkspaceFile?.(value.path.trim(), {
+          ...(pluginHint ? { pluginHint } : {}),
+          ...(openMode ? { openMode } : {}),
+          ...(ownerNode ? { ownerNode } : {}),
+          ...(returnTo ? { returnTo } : {}),
+        }) ?? false;
+        return { opened };
+      }
       if (method === "sendMessage" && typeof value?.text === "string") { await callbacks.current.sendMessage(value.text); return null; }
       if (method === "fillComposer" && callbacks.current.fillComposer) {
         if (typeof value?.text !== "string" || !value.text.trim() || value.text.length > 8_000) throw new Error("Invalid composer draft");
         callbacks.current.fillComposer(value.text); return null;
+      }
+      if (method === "reportContext") {
+        if (input === null) { callbacks.current.reportContext?.(null); return null; }
+        if (!value || typeof value !== "object") throw new Error("Invalid tab context");
+        const detail = typeof value.detail === "string" ? value.detail.slice(0, 200) : undefined;
+        const reference = typeof value.reference === "string" ? value.reference.slice(0, 2_000) : undefined;
+        callbacks.current.reportContext?.(detail || reference ? { ...(detail ? { detail } : {}), ...(reference ? { reference } : {}) } : null);
+        return null;
       }
       if (method === "toggleComposer") {
         const target = container.current?.closest("[data-sidebar-right-session]") ?? window;
@@ -140,6 +164,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
     });
     return () => {
       alive = false; remove(); adapter.current = null; viewClient.current = null;
+      callbacks.current.reportContext?.(null);
       // Navigation/tab closure preflushes through FrameRegistry; generation changes freeze first.
       // React has removed/replaced the iframe here, so its realm/pagehide owns remote cleanup.
       // Do not issue a dispose RPC into a destroyed realm and retain a doomed timeout/port.
@@ -160,7 +185,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
       }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
-  }, [update, mount.locale, currentTheme, mount.visible, mount.title, tracksSafeArea, safeAreaInsets, workspaceAssetBase]);
+  }, [update, mount.locale, currentTheme, mount.visible, mount.title, mount.focusNodeId, tracksSafeArea, safeAreaInsets, workspaceAssetBase]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
@@ -201,7 +226,16 @@ function hostedCommandFromCard(card: HostedPluginCard) {
   const aliases = [nameSlug, card.name.toLowerCase().replace(/\s+/g, "")].filter(
     (alias, index, all) => alias && alias !== name && /^[a-z0-9-_]+$/i.test(alias) && all.indexOf(alias) === index,
   );
-  return { name, ...(aliases.length ? { aliases } : {}), section: "tools" as const };
+  return {
+    name,
+    ...(aliases.length ? { aliases } : {}),
+    section: "tools" as const,
+    acceptsArgs: true,
+    hint: {
+      zh: `　输入需求用 ${card.name} 生成，或直接回车打开面板…`,
+      en: `  Describe what to create in ${card.name}, or press Enter to open…`,
+    },
+  };
 }
 
 function definition(card: HostedPluginCard, reconnect: () => void, callbacks: HostedCallbacks): LoadedPlugin {
@@ -209,17 +243,59 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
   const panelKind = (kind: string) => `hosted:${card.pluginId}:${kind}`;
   const declarative = card.frontendMode === "declarative";
   const command = hostedCommandFromCard(card);
+  const icon = (props: { size?: number }) => <HostedPluginIcon card={card} {...props} />;
+  const fileHandlers = contribution.fileHandlers?.map(handler => ({
+    extensions: handler.extensions,
+    mode: handler.mode,
+    kind: panelKind(handler.panelKind ?? contribution.panelAlias.kind),
+    label: contribution.entry.label,
+    icon,
+  }));
   return { id: card.pluginId, instanceId: `${card.pluginId}/${card.generation}`, definition: {
     id: card.pluginId, apiVersion: 1, activate() {},
     artifactTools: contribution.artifactTools,
     workbench: {
       apiVersion: 1,
-      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon: props => <HostedPluginIcon card={card} {...props} />,
+      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon,
         artwork: hostedPluginArtwork(card) },
-      panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => declarative
-        ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
-        : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-          mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} /> })),
+      ...(fileHandlers?.length ? { fileHandlers } : {}),
+      async onCommand(args, host) {
+        const entryKind = panelKind(contribution.entry.kind);
+        const title = typeof contribution.entry.label === "string" ? contribution.entry.label : contribution.entry.label[host.locale];
+        host.open(entryKind, "workspace", title);
+        const prompt = args.trim();
+        if (prompt && host.sendMessage) {
+          const instruction = host.locale === "zh"
+            ? `请使用 ${card.name} 工具完成以下任务：\n${prompt}`
+            : `Use ${card.name} to complete the following request:\n${prompt}`;
+          await host.sendMessage(instruction);
+        }
+      },
+      panels: contribution.panels.map(kind => ({
+        kind: panelKind(kind),
+        title: (contentId, fallback) => {
+          const filePath = parseHostedFileTabPath(contentId);
+          return filePath ? <><FileTypeIcon path={filePath} size={16} /><span>{fallback}</span></> : fallback;
+        },
+        component: (props: WorkbenchPanelProps) => {
+          const filePath = parseHostedFileTabPath(props.contentId) ?? undefined;
+          const mount = {
+            kind: (kind === contribution.entry.kind ? "workspace" : "editor") as "workspace" | "editor",
+            sessionId: props.session.sessionId,
+            contentId: props.contentId,
+            ...(filePath ? { filePath } : {}),
+            ...(props.focusNodeId ? { focusNodeId: props.focusNodeId } : {}),
+            title: props.title,
+            visible: props.visible,
+            locale: props.locale,
+            theme: theme(),
+          };
+          return declarative
+            ? <HostedDeclarativeViewRenderer card={card} mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
+            : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
+              mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} openWorkspaceFile={props.openWorkspaceFile} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} reportContext={props.reportContext} />;
+        },
+      })),
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session
         ? (declarative
           ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} tool={props} open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} renderMarkdown={props.renderMarkdown} />

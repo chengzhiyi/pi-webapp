@@ -483,6 +483,116 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
         return;
       }
+      if (path.startsWith("/api/workspace-assets/blobs/")) {
+        const hash = path.slice("/api/workspace-assets/blobs/".length);
+        if (!/^[a-f0-9]{64}$/.test(hash)) { json(res, 400, { error: "无效的 sha256 哈希" }); return; }
+        const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
+        if (req.method === "GET") {
+          try {
+            const opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
+            if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
+            res.writeHead(200, {
+              "Content-Type": opened.mime,
+              "Content-Length": String(opened.size),
+              "Cache-Control": "private, max-age=31536000, immutable",
+              "X-Content-Type-Options": "nosniff",
+            });
+            const stream = opened.handle.createReadStream();
+            stream.on("error", () => { void opened.handle.close().catch(() => {}); if (!res.writableEnded) res.end(); });
+            stream.on("end", () => { void opened.handle.close().catch(() => {}); });
+            stream.pipe(res);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+        if (req.method === "POST") {
+          try {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            const MAX_BLOB_UPLOAD = 128 * 1024 * 1024;
+            for await (const chunk of req) {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              total += buf.length;
+              if (total > MAX_BLOB_UPLOAD) { json(res, 413, { error: "资产对象超过大小限制" }); return; }
+              chunks.push(buf);
+            }
+            const result = await host.hosted?.putWorkspaceBlob?.(hash, sessionId, Buffer.concat(chunks));
+            if (!result) { json(res, 503, { error: "资产服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+      }
+      if (path === "/api/workflow-jobs/dispatch" && req.method === "POST") {
+        let body: unknown;
+        try { body = await readJson(req, 2 * 1024 * 1024); }
+        catch { json(res, 400, { error: "工作流任务请求无效" }); return; }
+        try {
+          const result = await host.hosted?.workflowJobDispatch?.((body ?? {}) as Record<string, unknown>);
+          if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
+      }
+      if (path.startsWith("/api/workflow-jobs/")) {
+        const rest = path.slice("/api/workflow-jobs/".length);
+        const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
+        if (req.method === "POST" && rest.endsWith("/cancel")) {
+          const jobId = decodeURIComponent(rest.slice(0, -"/cancel".length));
+          try {
+            const result = await host.hosted?.workflowJobCancel?.(jobId, sessionId);
+            if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+        if (req.method === "GET" && rest && !rest.includes("/")) {
+          const jobId = decodeURIComponent(rest);
+          try {
+            const result = await host.hosted?.workflowJobStatus?.(jobId, sessionId);
+            if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+      }
+      if (path === "/api/peers/remote-open" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        let body: Record<string, unknown>;
+        try { body = (await readJson(req, 64 * 1024)) as Record<string, unknown>; }
+        catch { json(res, 400, { error: "远端打开请求无效" }); return; }
+        const peerId = typeof body?.peerId === "string" ? body.peerId.trim() : "";
+        const assetPath = typeof body?.path === "string" ? body.path.trim() : "";
+        if (!peerId || !assetPath) { json(res, 400, { error: "缺少 peerId 或 path" }); return; }
+        try {
+          const result = await host.hosted?.resolveRemoteOpen?.({
+            sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+            peerId,
+            path: assetPath,
+            pluginHint: typeof body.pluginHint === "string" ? body.pluginHint : undefined,
+          });
+          if (!result) { json(res, 503, { error: "未配置本机 Peer Adapter" }); return; }
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
+      }
       if (req.method === "GET" && path === "/api/telemetry/config") {
         json(res, 200, telemetry.config.browser); return;
       }

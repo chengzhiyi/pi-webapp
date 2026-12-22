@@ -18,6 +18,31 @@ export class HostedViewClient {
   private frozen = false;
   private localCloseCheckpoint = false;
   private frameStarted = false;
+  private dirty = true;
+  private busy = true;
+  private pageHideBound = false;
+  private readonly onPageHide = () => {
+    if (this.closed || this.stopped || !this.token) return;
+    if (this.mount.kind !== "controller" && !this.frameStarted) {
+      hostedApi.closeViewKeepalive({ ...this.identity, viewToken: this.token, operation: "cancel-initialization" });
+      return;
+    }
+    // Only retire provably clean, idle views on abrupt window close/reload;
+    // dirty/busy views intentionally stay registered for explicit recovery.
+    if (this.mount.kind === "controller" || (!this.dirty && !this.busy)) {
+      hostedApi.closeViewKeepalive({ ...this.identity, viewToken: this.token, operation: "close" });
+    }
+  };
+  private attachPageHide() {
+    if (this.pageHideBound || typeof globalThis.window === "undefined" || typeof globalThis.window.addEventListener !== "function") return;
+    globalThis.window.addEventListener("pagehide", this.onPageHide);
+    this.pageHideBound = true;
+  }
+  private detachPageHide() {
+    if (!this.pageHideBound || typeof globalThis.window === "undefined" || typeof globalThis.window.removeEventListener !== "function") return;
+    globalThis.window.removeEventListener("pagehide", this.onPageHide);
+    this.pageHideBound = false;
+  }
   connecting() {
     const recorded = markViewConnecting(this.token);
     if (!recorded && this.mount.kind !== "controller") throw new Error("Cannot protect the editor recovery journal; download local drafts before opening another editor");
@@ -32,6 +57,8 @@ export class HostedViewClient {
   private poller: HostedViewPoller;
   constructor(identity: HostedViewIdentity, adapter: FrameAdapter, mount: HostedMount, reconnect: () => void, failed: (error: unknown) => void, poller: HostedViewPoller = hostedViewPoller) {
     this.poller = poller; this.identity = identity; this.adapter = adapter; this.mount = mount; this.reconnect = reconnect; this.failed = failed;
+    this.dirty = mount.kind !== "controller";
+    this.busy = mount.kind !== "controller";
   }
   async start() {
     this.token = crypto.randomUUID();
@@ -44,6 +71,7 @@ export class HostedViewClient {
       forgetView(this.token); this.token = registered.viewToken;
       rememberView(this.identity, this.token, this.mount);
     }
+    this.attachPageHide();
   }
   listen() {
     if (this.stopped || this.unlisten) return;
@@ -70,6 +98,8 @@ export class HostedViewClient {
     const status = input as { dirty?: unknown; busy?: unknown };
     if (typeof status?.dirty !== "boolean" || typeof status.busy !== "boolean") throw new Error("Invalid frame status");
     await this.request({ operation: "change", dirty: status.dirty, busy: status.busy });
+    this.dirty = status.dirty;
+    this.busy = status.busy;
   }
   private async receive(reply: HostedViewReply) {
     for (const command of reply.commands) {
@@ -133,6 +163,7 @@ export class HostedViewClient {
         throw error;
       }
       this.closed = true;
+      this.detachPageHide();
       forgetView(this.token);
     })().catch(error => { this.closing = undefined; throw error; });
     return this.closing;

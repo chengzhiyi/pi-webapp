@@ -5,6 +5,9 @@ import { ExecuteApprovals } from "./execute-approvals.ts";
 import { FileSecretStore } from "./secrets.ts";
 import { workspaceSessionsHost } from "./workspace-sessions-host.ts";
 import { HostedJobRunner } from "./jobs.ts";
+import { WorkspaceAssetService } from "#server/assets/workspace-asset-service.ts";
+import { WorkflowJobService } from "#server/assets/workflow-job-service.ts";
+import { PeerAdapterClient } from "#server/peers/peer-adapter-client.ts";
 import { DEFAULT_POLICIES } from "../catalog/official-catalog.ts";
 import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
 
@@ -21,6 +24,9 @@ export interface HostedCapabilityWiring {
   /** Active workspace directory, or null when none is selected. */
   activeWorkspace(): string | null;
   trustedScope(cwd: string, sessionId: string): HostedScope;
+  /** Optional lazy hook to invoke a hosted plugin action/tool locally for deterministic workflow jobs. */
+  invokePluginAction?(pluginId: string, scope: HostedScope, action: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  isAllowedWorkflowAction?(pluginId: string, action: string): boolean;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -37,9 +43,28 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): { capabiliti
     releaseDetached: async id => { approvals.forget(id); await need().releaseDetached(id); },
     detachedEvents: (...a) => need().detachedEvents(...a),
   };
+  const peerAdapter = new PeerAdapterClient();
+  const assets = new WorkspaceAssetService({ peerAdapter });
+  const workflowJobs = new WorkflowJobService({
+    assets,
+    peerAdapter,
+    isAllowedAction: (pluginId, action) => {
+      if (wiring.isAllowedWorkflowAction) return wiring.isAllowedWorkflowAction(pluginId, action);
+      const policy = DEFAULT_POLICIES.get(pluginId);
+      if (!policy) return false;
+      return policy.actions.includes(action) || Object.values(policy.tools).includes(action);
+    },
+    invokePluginAction: async (pluginId, scope, action, params, signal) => {
+      if (!wiring.invokePluginAction) throw Object.assign(new Error("Workflow job invocation is unavailable"), { code: "hosted_unavailable", status: 503 });
+      return wiring.invokePluginAction(pluginId, scope, action, params, signal);
+    },
+  });
   return {
     approvals,
     capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
+      assets,
+      workflowJobs,
+      peerAdapter,
       // Inert unless a reviewed policy names a toolchain (pi-video's OpenFilm); installs on first use, not at startup.
       jobs: new HostedJobRunner({ root: join(wiring.root, "toolchains"), policy: id => DEFAULT_POLICIES.get(id)?.jobs,
         // Set by the person running the host: a registry mirror and an offline folder of tarballs (integrity still decides),

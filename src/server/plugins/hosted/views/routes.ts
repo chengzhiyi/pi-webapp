@@ -27,6 +27,16 @@ export interface HostedBridgeHandlers {
   asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
   /** Capability-qualified read-only workspace binary/text asset stream; null when token, session, or file is absent. */
   workspaceAsset?(rawPath: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Open a CAS blob by sha256 for loopback/peer transfer. */
+  openWorkspaceBlob?(sha256: string, sessionId?: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Store a verified CAS blob by sha256 from loopback/peer transfer. */
+  putWorkspaceBlob?(sha256: string, sessionId: string | undefined, bytes: Buffer): Promise<{ ok: true; sha256: string; bytes: number }>;
+  /** Dispatch/query/cancel deterministic workflow jobs over authenticated loopback API (for local or peer-adapter callers). */
+  workflowJobDispatch?(input: Record<string, unknown>): Promise<unknown>;
+  workflowJobStatus?(jobId: string, sessionId?: string): Promise<unknown>;
+  workflowJobCancel?(jobId: string, sessionId?: string): Promise<unknown>;
+  /** Resolve a remote-proxy loopback URL for opening a heavy remote asset in-place via Peer Adapter. */
+  resolveRemoteOpen?(input: { sessionId?: string; peerId: string; path: string; pluginHint?: string }): Promise<unknown>;
 }
 export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */

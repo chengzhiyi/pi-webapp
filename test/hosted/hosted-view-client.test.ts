@@ -204,3 +204,64 @@ test("controller committed generation closes and reconnects without an authoring
   assert.deepEqual(errors, []); assert.deepEqual(frameCalls, []);
   assert.deepEqual(operations, ["register", "pollMany", "ack", "close"]);
 });
+
+test("pagehide sends keepalive close only for clean views and leaves dirty views for explicit recovery", async t => {
+  const originalFetch = globalThis.fetch;
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const listeners = new Map<string, Set<() => void>>();
+  const fakeWindow = {
+    addEventListener: (type: string, fn: () => void) => {
+      let set = listeners.get(type);
+      if (!set) { set = new Set(); listeners.set(type, set); }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+  };
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+    else Reflect.deleteProperty(globalThis, "location");
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+
+  const keepaliveCalls: Array<{ mountId: string; operation: string; keepalive: boolean }> = [];
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string);
+    if (init?.keepalive) {
+      keepaliveCalls.push({ mountId: input.mountId, operation: input.operation, keepalive: true });
+    }
+    return Response.json({ viewToken: input.viewToken ?? "tok", commands: [] });
+  }) as typeof fetch;
+
+  const adapter = { call: async () => ({}) } as unknown as FrameAdapter;
+  const cleanClient = new HostedViewClient(
+    { pluginId: "official", sessionId: "s1", generation: 1, mountId: "clean-doc" },
+    adapter,
+    { kind: "editor", sessionId: "s1", locale: "en", theme: "light" },
+    assert.fail,
+    cause => assert.fail(String(cause)),
+  );
+  const dirtyClient = new HostedViewClient(
+    { pluginId: "official", sessionId: "s1", generation: 1, mountId: "dirty-doc" },
+    adapter,
+    { kind: "editor", sessionId: "s1", locale: "en", theme: "light" },
+    assert.fail,
+    cause => assert.fail(String(cause)),
+  );
+
+  await cleanClient.start(); cleanClient.connecting();
+  await cleanClient.changed({ dirty: false, busy: false });
+  await dirtyClient.start(); dirtyClient.connecting();
+  await dirtyClient.changed({ dirty: true, busy: false });
+
+  for (const fn of [...(listeners.get("pagehide") ?? [])]) fn();
+  assert.deepEqual(keepaliveCalls, [{ mountId: "clean-doc", operation: "close", keepalive: true }]);
+
+  await cleanClient.close();
+  await dirtyClient.close();
+  assert.equal(listeners.get("pagehide")?.size ?? 0, 0, "pagehide listeners detach cleanly on close");
+});

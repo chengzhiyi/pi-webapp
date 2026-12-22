@@ -94,7 +94,18 @@ export class HostedPluginManager {
   }
   private attachPlugin(plugin: OfficialPlugin): void {
     if (this.supervisors.has(plugin.id)) return;
-    const broker = new HostedStateBroker(join(this.options.root, "data"), plugin.id, this.options.legacy?.(plugin.id), undefined, this.options.workspaceRules?.(plugin.id));
+    const assets = this.options.capabilities?.assets;
+    const broker = new HostedStateBroker(
+      join(this.options.root, "data"),
+      plugin.id,
+      this.options.legacy?.(plugin.id),
+      undefined,
+      this.options.workspaceRules?.(plugin.id),
+      assets ? {
+        onBeforeCommit: (cwd, relPath) => assets.preserveInCas(cwd, relPath),
+        onAfterCommit: (cwd, workspaceId, relPath) => assets.recordFileChange(cwd, workspaceId, relPath),
+      } : undefined,
+    );
     const hooks = this.options.hooks(plugin.id);
     this.supervisors.set(plugin.id, new HostedPluginSupervisor(broker, this.options.workerEntry, {
       validateCandidate: tools => hooks.validateCandidate?.(tools),

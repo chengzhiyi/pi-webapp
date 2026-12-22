@@ -101,6 +101,15 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
 
+### Docs: co-author Markdown in a distraction-free paper canvas
+
+**Open `.md` or start from a template → highlight for 1-click AI rewrites → review red/green diffs → auto-save cleanly.** Built on BlockNote/Tiptap (`@chengzhiyi/pi-docs`), Docs separates a dedicated Docs Home from a focused single-column paper canvas with default-closed drawers, floating right-edge outline, and live `π` orb selection context.
+
+- **Never silently overwrites your prose:** Agent edits (`doc_patch`) queue as inline red/green suggestions alongside comment threads, so you accept or dismiss each change explicitly.
+- **Lossless workspace `.md` sync:** preserves YAML frontmatter, leading H1 headings, and Callout blocks (`NOTE` / `TIP` / `WARNING` / `CAUTION`) with silent auto-save and external disk-conflict recovery.
+
+**Optional plugin:** install and enable `@chengzhiyi/pi-docs` (**Docs**) in **Plugins → Official plugins**. Built on BlockNote/Tiptap; all assets bundle offline, not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/docs.md).
+
 ## Built-in workspace tools for engineering
 
 Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files**, **Terminal**, and **Git** panels (plus multi-tab **Web Preview** in the desktop app) for software engineering workflows—so inspecting files, reviewing diffs, and running tests stay right beside your conversation.
@@ -117,7 +126,7 @@ Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files
 | Capability | What you can do |
 | --- | --- |
 | **Live personal Agent** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project folders before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
-| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, **3D Stage** interactive Three.js scenes, and compatible third-party Web plugins). |
+| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, **Docs** collaborative Markdown, **3D Stage** interactive Three.js scenes, and compatible third-party Web plugins). |
 | **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and explore alternatives with native **`/tree` branch navigation** (bookmark labels, filters, rewind-and-edit, and docked Markdown preview). |
 | **Flexible co-creation layout** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen plugin canvases, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
 | **Local files beside the conversation** | Browse the workspace, search by name or content (`?`), follow file links from chat, **edit and save Markdown/text/code directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
@@ -142,7 +151,7 @@ On headless machines, it prints the local address. Set `PI_WEBAPP_AUTO_OPEN=0` t
 
 1. Open **Settings → Models** to configure a provider and choose a model you have access to.
 2. Select or add a local workspace folder, then start a conversation.
-3. Open **Plugins → Official plugins** to install interactive plugins (**3D Stage**, **OpenPencil**, **Video**, **Excalidraw**, **Sheets**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
+3. Open **Plugins → Official plugins** to install interactive plugins (**3D Stage**, **OpenPencil**, **Video**, **Excalidraw**, **Sheets**, **Docs**), or open the upper-right tool panel for built-in **Files**, **Terminal**, and **Git**.
 
 Model access is required separately; a local interface does not mean offline inference. Keep token-bearing local URLs private and do not expose the service directly to the public internet.
 
@@ -208,7 +217,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | **Guardrails at the host boundary** | Loopback transport uses token/origin checks; file previews enforce workspace and symlink boundaries. Git writes reject stale state and coordinate known chats sharing the worktree. These checks are not an OS sandbox. |
 | **One UI across entry points** | React + TypeScript power the workbench, Vite/esbuild bundle the app, and Electron provides the desktop shell without a separate conversation UI. |
 
-**Optional, not built in:** 3D stages belong to `@chengzhiyi/pi-3d` (3D Stage), UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), drawings to `@chengzhiyi/pi-excalidraw` (Excalidraw), and spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install them on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
+**Optional, not built in:** 3D stages belong to `@chengzhiyi/pi-3d` (3D Stage), UI designs to `@chengzhiyi/pi-pencil` (OpenPencil), video authoring to `@chengzhiyi/pi-video` (OpenFilm), drawings to `@chengzhiyi/pi-excalidraw` (Excalidraw), spreadsheets to `@chengzhiyi/pi-sheets` (Univer Sheets), and collaborative Markdown documents to `@chengzhiyi/pi-docs` (Docs), each installed and enabled explicitly in Plugins. The host ships no editor/fonts and does not auto-install them on offline startup. Hosted plugins use a separate Node process for lifecycle management—not a security sandbox. Development protocol/plugin artifacts on this branch are verification-only, not a published release. See [drawing migration and recovery](docs/diagrams.md) for update behavior and preserved backups.
 
 ### Source map
 

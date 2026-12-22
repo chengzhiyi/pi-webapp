@@ -31,6 +31,7 @@ export function builtInCommands(): ComposerCommand[] {
 function sectionHeading(section: ComposerCommand["section"]): string {
   if (section === "add") return t("添加", "Add");
   if (section === "tools") return t("侧边工具", "Side tools");
+  if (section === "skills") return t("技能", "Skills");
   return t("指令", "Commands");
 }
 

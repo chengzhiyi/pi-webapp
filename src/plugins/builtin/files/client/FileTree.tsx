@@ -22,6 +22,10 @@ export interface TreeProps {
   compact?: boolean;
   /** Git decoration; absent outside a repository. */
   status?: StatusIndex;
+  /** Optional predicate: true when clicking this file defaults to an enabled plugin tab. */
+  hasPluginHandler?(path: string): boolean;
+  /** Optional secondary action on plugin-handled files to inspect raw source in Files. */
+  openSource?(path: string): void;
   toggle(path: string): void;
   open(path: string): void;
 }
@@ -118,6 +122,14 @@ function DirectoryLevel({ path, depth, tree, showMenu }: { path: string; depth: 
             ? expanded ? <IconFolderOpen16 size={icon} className={css.folderIcon} /> : <IconFolderClose16 size={icon} className={css.folderIcon} />
             : <FileTypeIcon path={entry.name} size={icon} />}
           <span className={css.name}>{entry.name}</span>
+          {!directory && !disabled && tree.openSource && tree.hasPluginHandler?.(entry.path) && (
+            <button type="button" className={css.rowAction} tabIndex={-1}
+              aria-label={t(`查看 ${entry.name} 源码`, `View ${entry.name} source`)}
+              title={t("查看源码", "View source")}
+              onClick={event => { event.stopPropagation(); tree.openSource?.(entry.path); }}>
+              {"</>"}
+            </button>
+          )}
           {state && state !== "ignored" && <span className={css.statusDot} aria-hidden="true" />}
         </div>
         {expanded && <ul role="group" className={css.level}><DirectoryLevel path={entry.path} depth={depth + 1} tree={tree} showMenu={showMenu} /></ul>}
