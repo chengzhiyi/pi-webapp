@@ -6,7 +6,7 @@ This page shows how to use the three built-in tools next to a conversation: prev
 
 Click the panel icon in the upper right of a conversation to open the right sidebar. Its **Start** page groups compact cards by tool type (**Workspace** and **Drawing & design**):
 
-![The tool panel start page with Workspace files, Open terminal and Git changes](/images/tool-panel-start.png)
+![The tool panel start page with Workspace files, Open terminal and Git changes](/images/tool-panel-start.webp)
 
 Each tool opens in a tab. Use the **+** at the end of the tab bar to open more, **Split** to place two tools side by side, and **Fullscreen** to give the panel the whole window (with a floating message box you can drag or toggle with ⌘/Ctrl+J, and a sidebar toggle to jump between conversations without leaving fullscreen). Every chat keeps its own tabs while the page stays open; reloading the page resets them.
 
@@ -16,7 +16,7 @@ In the [desktop app](./desktop#web-preview), **Web Preview** also appears under 
 
 Choose **Workspace files** to browse the workspace. The folder tree sits on the right; click a file and its preview opens on the left of the same tab. The path above the preview is clickable: choose any folder in it to list that folder's contents and jump to another file. Use the panel button at the end of the toolbar to hide or show the tree. In a narrow panel the tree and the preview take turns. File links the agent writes in chat (paths inside the workspace) open the preview in its own tab, with the same clickable path.
 
-![The Files browser in fullscreen showing shipping.ts in the TypeScript editor, folder tree, and floating chat window](/images/files-preview.png)
+![The Files browser in fullscreen showing shipping.ts in the TypeScript editor, folder tree, and floating chat window](/images/files-preview.webp)
 
 | File type | Preview |
 | --- | --- |
@@ -40,7 +40,7 @@ Limits: up to 1,000 entries per folder, 5 MB or 200,000 lines of text, and 8 MB 
 
 Choose **Open terminal** for an interactive shell that starts in the workspace folder.
 
-![A fullscreen terminal tab running npm test in pi-checkout alongside the floating chat window](/images/terminal.png)
+![A fullscreen terminal tab running npm test in pi-checkout alongside the floating chat window](/images/terminal.webp)
 
 - The shell is your login shell (`$SHELL`, falling back to `/bin/sh`), started interactively. On Windows it is `%COMSPEC%`, usually `cmd.exe`. If that program is missing or not executable, the terminal reports an error and you fix `SHELL` (or `COMSPEC`) and restart the service.
 - Typing, **Ctrl+C**, resizing and full-screen programs work as in a normal terminal. Each terminal keeps 2,000 lines of scrollback.
@@ -57,7 +57,7 @@ Commands run with your user's permissions. The workspace is only the starting fo
 
 Choose **Git changes**. Git must be installed on the machine running the service.
 
-![The Git tool in fullscreen showing the diff for shipping.ts alongside the floating composer bar](/images/git-diff.png)
+![The Git tool in fullscreen showing the diff for shipping.ts alongside the floating composer bar](/images/git-diff.webp)
 
 **Changes** lists unstaged, staged and untracked files (up to 1,000). Click a file to see its diff beside the list, and step through change blocks with the arrows. Diffs over 512 KB or 10,000 lines, binary files, submodules and conflicted files may show only a notice.
 

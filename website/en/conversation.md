@@ -17,17 +17,17 @@ Pi's work appears inline between your message and its answer:
 - **Tool calls** are collapsed into a row such as **1 tool calls**. Click it to see each call and its result.
 - **Reasoning** from models that expose it appears as an expandable row.
 
-![A conversation with the tool-call row expanded](/images/tool-call-expanded.png)
+![A conversation with the tool-call row expanded](/images/tool-call-expanded.webp)
 
 For a turn-by-turn view, switch from **Chat** to **Trajectory** in the top bar. It lists every user message, tool call and assistant reply in order, with a timeline of where time went and per-call details (input, output, cache read and cache write tokens, and duration). Use the search box to filter, and choose between ordering by event or by recorded time.
 
-![The Trajectory tab](/images/trajectory.png)
+![The Trajectory tab](/images/trajectory.webp)
 
 ## Navigate conversation branches (`/tree`) {#session-tree}
 
 Click **`/tree`** in the top bar (or type `/tree` in the message box) to open the **Session Tree** view for the current chat. It shows every branch of the session—including user prompts, assistant replies, tool calls, compaction points, and branch summaries—with a docked Markdown preview pane at the bottom.
 
-![The Session Tree modal with a branched conversation and docked preview](/images/session-tree.png)
+![The Session Tree modal with a branched conversation and docked preview](/images/session-tree.webp)
 
 - **Move and filter:** use the arrow keys (`↑`/`↓` to move, `←`/`→` to fold, `Alt+←`/`→` to jump between sibling branches), type in the search box, or cycle filter modes (`Ctrl+O`: default, no-tools, user-only, labeled-only, all). Toggle the docked preview with `Space`.
 - **Switch or rewind:** press **Enter** (or double-click) on any entry to switch to that point in the tree. Selecting a **User** message rewinds before it and puts its text back in the message box so you can edit and branch from there; before leaving the current branch, you can optionally summarize the abandoned branch (automatically or with custom instructions).

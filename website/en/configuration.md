@@ -37,7 +37,7 @@ Open it with **Pi Settings** at the bottom of the sidebar. It has four sections:
 | **Packages** | Installed packages, standalone extensions, **Add package** and **Extension paths**. |
 | **Skills** | Discovered skills and manually configured paths. |
 
-![Pi Settings → General](/images/settings-general.png)
+![Pi Settings → General](/images/settings-general.webp)
 
 ::: warning Language and appearance are remembered by your browser, per address
 They are stored in the browser for the exact address you opened, and that includes the port. After the service restarts on a new port the browser can treat it as a new site and fall back to the defaults. Set them again if that happens.
