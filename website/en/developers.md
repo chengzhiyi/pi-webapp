@@ -33,7 +33,7 @@ Set `PI_WEBAPP_PLUGIN_DEV_ROOTS` to the folders of trusted local plugin sources.
 
 pi-webapp runs as a local modular host across five layers: launchers/shells, shared React workbench, local Node host server, capability plugins/contracts (plus optional isolated hosted workers for Excalidraw, OpenPencil, and Video), and the underlying Pi SDK and OS resources.
 
-![pi-webapp five-layer system architecture](/images/architecture-en.png)
+![pi-webapp five-layer system architecture](/images/architecture-en.webp)
 
 ## Engineering documents on GitHub
 

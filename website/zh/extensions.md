@@ -53,7 +53,7 @@
 
 点击侧栏里 **新会话** 下面的 **插件**。页面分两组，刷新按钮会读取两组的最新状态。
 
-![“插件”页面](/images/zh/plugins.png)
+![“插件”页面](/images/zh/plugins.webp)
 
 ### 内置能力 {#built-in-capabilities}
 

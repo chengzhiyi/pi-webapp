@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useData, withBase } from 'vitepress';
 
 const { lang } = useData();
@@ -150,9 +150,77 @@ const slides = computed<StudioSlide[]>(() => (zh.value
       },
     ]));
 
+const slideSrc = (slide: StudioSlide) => withBase(slide.file ?? `${imgDir.value}${slide.image}.webp`);
+
 const activeId = ref<StudioSlide['id']>('3d');
 const current = computed(() => slides.value.find((s) => s.id === activeId.value) ?? slides.value[0]);
-const currentSrc = computed(() => withBase(current.value.file ?? `${imgDir.value}${current.value.image}.png`));
+const targetSrc = computed(() => slideSrc(current.value));
+
+// Keep the last fully decoded image on screen while the next tab decodes so switches never flash black.
+const renderedSrc = ref(targetSrc.value);
+const renderedAlt = ref(`${current.value.label} — ${current.value.windowTitle}`);
+const isSwitching = ref(false);
+const preloadCache = new Map<string, Promise<void>>();
+let switchToken = 0;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function warmImage(url: string): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  const cached = preloadCache.get(url);
+  if (cached) return cached;
+  const task = new Promise<void>((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      img.decode().then(() => resolve(), () => resolve());
+    } else {
+      img.onload = () => resolve();
+      img.onerror = () => resolve();
+    }
+  });
+  preloadCache.set(url, task);
+  return task;
+}
+
+watch(targetSrc, (nextUrl) => {
+  const nextAlt = `${current.value.label} — ${current.value.windowTitle}`;
+  if (typeof window === 'undefined' || nextUrl === renderedSrc.value) {
+    renderedSrc.value = nextUrl;
+    renderedAlt.value = nextAlt;
+    isSwitching.value = false;
+    return;
+  }
+  const token = ++switchToken;
+  isSwitching.value = true;
+  void warmImage(nextUrl).then(() => {
+    if (token !== switchToken) return;
+    renderedSrc.value = nextUrl;
+    renderedAlt.value = nextAlt;
+    isSwitching.value = false;
+  });
+});
+
+onMounted(() => {
+  // Let the initial hero LCP image finish first, then silently warm the remaining 4 compact WebP slides.
+  const preloadRest = () => {
+    for (const slide of slides.value) {
+      if (slide.id !== activeId.value) void warmImage(slideSrc(slide));
+    }
+  };
+  idleTimer = setTimeout(() => {
+    const win = window as Window & { requestIdleCallback?: (cb: () => void) => number };
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(preloadRest);
+    } else {
+      preloadRest();
+    }
+  }, 450);
+});
+
+onBeforeUnmount(() => {
+  if (idleTimer !== undefined) clearTimeout(idleTimer);
+});
 
 function onKeydown(event: KeyboardEvent) {
   const list = slides.value;
@@ -182,6 +250,8 @@ function onKeydown(event: KeyboardEvent) {
         :aria-selected="slide.id === activeId"
         :class="{ on: slide.id === activeId }"
         @click="activeId = slide.id"
+        @pointerenter="warmImage(slideSrc(slide))"
+        @focus="warmImage(slideSrc(slide))"
       >
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path :d="slide.icon" />
@@ -197,14 +267,15 @@ function onKeydown(event: KeyboardEvent) {
         <a class="studio-win-link" :href="href(current.link)">{{ current.linkText }} →</a>
       </div>
 
-      <div class="studio-viewport">
+      <div class="studio-viewport" :class="{ switching: isSwitching }">
+        <div v-if="isSwitching" class="studio-loading-bar" aria-hidden="true"></div>
         <img
-          :key="currentSrc"
-          :src="currentSrc"
-          :alt="`${current.label} — ${current.windowTitle}`"
-          width="2160"
-          height="1290"
-          :loading="current.id === '3d' ? 'eager' : 'lazy'"
+          :src="renderedSrc"
+          :alt="renderedAlt"
+          width="1800"
+          height="1075"
+          loading="eager"
+          fetchpriority="high"
           decoding="async"
         />
       </div>

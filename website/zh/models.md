@@ -43,7 +43,7 @@ pi-webapp 显示的是 Pi 支持的提供方，它们来自 pi-webapp 所运行�
 
 3. 点 **保存并继续**，再填写服务要求的 **API Key**，点 **连接**。
 
-   ![添加自定义提供方](/images/zh/custom-provider.png)
+   ![添加自定义提供方](/images/zh/custom-provider.webp)
 
 提供方的条目会保存到 `models.json`，**不含** Key；Key 保存到 `auth.json`。要给同一个提供方添加更多模型，请使用它的 **编辑**（见下文）。
 
@@ -61,7 +61,7 @@ pi-webapp 显示的是 Pi 支持的提供方，它们来自 pi-webapp 所运行�
 
 如果没有 **移除认证** 按钮，说明该提供方的认证来自环境变量、模型配置，或 pi-webapp 之外的其他来源，请在设置它的地方移除。
 
-![设置完成后已连接的提供方](/images/zh/models-connected.png)
+![设置完成后已连接的提供方](/images/zh/models-connected.webp)
 
 对模型列表的修改会写入 Pi 的 `models.json`，随后模型选择器会刷新。
 
