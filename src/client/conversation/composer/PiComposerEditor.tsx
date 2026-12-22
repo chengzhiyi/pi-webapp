@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type KeyboardEventHandler, type CSSProperties } from 'react';
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type KeyboardEventHandler, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, $addUpdateTag, CLEAR_HISTORY_COMMAND, SKIP_DOM_SELECTION_TAG, createEditor, BLUR_COMMAND, SELECTION_CHANGE_COMMAND, RootNode, COMMAND_PRIORITY_CRITICAL } from 'lexical';
 import { registerPlainText } from '@lexical/plain-text';
@@ -12,6 +12,7 @@ export interface ComposerEditorHandle { focus(): void }
 interface Props {
   value: string;
   onChange(value: string): void;
+  leadingChip?: ReactNode;
   commandBadge: CommandBadgeView | null;
   hint: string | null;
   placeholder: string;
@@ -30,6 +31,21 @@ export const PiComposerEditor = forwardRef<ComposerEditorHandle, Props>(function
   const [editor] = useState(() => createEditor({ namespace: 'pi-composer', nodes: [CommandTokenNode], onError: error => { throw error; } }));
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [composing, setComposing] = useState(false);
+  const leadingChipRef = useRef<HTMLDivElement>(null);
+  const [leadingInset, setLeadingInset] = useState(0);
+  const hasLeadingChip = Boolean(props.leadingChip);
+  useLayoutEffect(() => {
+    const element = leadingChipRef.current;
+    if (!hasLeadingChip || !element) { setLeadingInset(0); return; }
+    const measure = () => {
+      const width = Math.ceil(element.getBoundingClientRect().width);
+      setLeadingInset(width > 0 ? width + 6 : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasLeadingChip]);
   // Lexical's focus() only restores its selection, and the guard below skips
   // that while focus is elsewhere; take DOM focus first so the call lands.
   useImperativeHandle(ref, () => ({ focus: () => { editor.getRootElement()?.focus({ preventScroll: true }); editor.focus(); } }), [editor]);
@@ -79,7 +95,8 @@ export const PiComposerEditor = forwardRef<ComposerEditorHandle, Props>(function
   }, [editor, props.value, badgeToken, composing]);
 
   return <div className={css.scroll} data-input-scroll>
-    <div className={css.grow}>
+    <div className={css.grow} style={leadingInset > 0 ? { '--pi-composer-leading-inset': `${leadingInset}px` } as CSSProperties : undefined}>
+      {props.leadingChip && <div ref={leadingChipRef} className={css.leadingChip} data-composer-leading-chip>{props.leadingChip}</div>}
       <ComposerContentEditable editor={editor} editable={props.editable} className={css.input}
         aria-label={props.ariaLabel} aria-disabled={!props.editable || undefined} aria-haspopup="listbox"
         aria-expanded={props.menuOpen} aria-activedescendant={props.activeOption}

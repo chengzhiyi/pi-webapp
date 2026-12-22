@@ -475,7 +475,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     // Inert for plugins that declare no secrets/network/scheduler/sessions (every shipped plugin today).
     ...hostedCapabilities({ root: hostedRoot, sessions: () => shared.workspaceSessions, activeWorkspace: () => shared.workspaceSessions?.path ?? null, trustedScope,
       sessionTitle: id => shared.workspaceSessions?.retainedSessions().find(session => session.sessionId === id)?.name,
-      changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }) }),
+      changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+      invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
+      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false }),
     hostVersion: (JSON.parse(readFileSync(resolve(webRoot, "../../package.json"), "utf8")) as { version: string }).version,
     packageRoot: resolve(webRoot, "../.."),
     workerEntry: resolve(webRoot, "../../dist/hosted-worker.js"),

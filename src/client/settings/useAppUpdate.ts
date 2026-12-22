@@ -14,46 +14,55 @@ export interface AppUpdateActions {
 }
 
 /** Shared by Settings and the one-click shortcut, including restart readiness. */
-export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, cancelUpdate, update }: AppUpdateActions) {
+export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, cancelUpdate, update }: AppUpdateActions, enabled = true) {
   const locale = useLocale();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(enabled);
   const [installing, setInstalling] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [targetVersion, setTargetVersion] = useState<string | null>(null);
   const [restartTimedOut, setRestartTimedOut] = useState(false);
   const [error, setError] = useState("");
+  const [errorKind, setErrorKind] = useState<"check" | "install" | null>(null);
   const installLock = useRef(false);
   const cancelLock = useRef(false);
   const checkSequence = useRef(0);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
+  const clearError = () => { setError(""); setErrorKind(null); };
+  const recordError = (message: string, kind: "check" | "install") => { setError(message); setErrorKind(kind); };
+
   const check = async () => {
     const sequence = ++checkSequence.current;
     setChecking(true);
-    setError("");
+    clearError();
     try { const result = await getUpdate(); if (mounted.current && sequence === checkSequence.current) setStatus(result); }
-    catch (cause) { if (mounted.current && sequence === checkSequence.current) { setStatus(null); setError(updateErrorMessage(cause, locale, "check")); } }
+    catch (cause) { if (mounted.current && sequence === checkSequence.current) { setStatus(null); recordError(updateErrorMessage(cause, locale, "check"), "check"); } }
     finally { if (mounted.current && sequence === checkSequence.current) setChecking(false); }
   };
   useEffect(() => {
+    if (!enabled) {
+      ++checkSequence.current;
+      setChecking(false);
+      return;
+    }
     void check();
     const refresh = () => { void check(); };
     window.addEventListener("pi-update-channel", refresh);
     return () => { window.removeEventListener("pi-update-channel", refresh); };
-  }, []);
+  }, [enabled]);
 
   const changeChannel = async (channel: UpdateChannel) => {
     if (!setUpdateChannel || checking || installing || targetVersion) return;
     ++checkSequence.current;
-    setChecking(true); setError("");
+    setChecking(true); clearError();
     try {
       await setUpdateChannel(channel);
       // Settings and the sidebar shortcut must never retain different targets.
       window.dispatchEvent(new Event("pi-update-channel"));
     } catch (cause) {
-      if (mounted.current) { setChecking(false); setError(updateErrorMessage(cause, locale, "check")); }
+      if (mounted.current) { setChecking(false); recordError(updateErrorMessage(cause, locale, "check"), "check"); }
     }
   };
 
@@ -69,6 +78,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       setTargetVersion(null);
       setRestartTimedOut(true);
       setError(textFor(locale, "新版未能及时就绪，后台可能已回退到旧版。请刷新页面检查当前版本；若无法连接，请重新打开应用。", "The new version was not ready in time; the backend may have rolled back. Refresh to check the running version, or reopen the app if disconnected."));
+      setErrorKind("install");
       reportError(new Error("Updated service did not become ready within 60 seconds"), { stage: "update_restart", code: "update_restart_timeout", route: "/api/update/version", timeoutMs: 60_000 });
     }, 60_000);
     const poll = async () => {
@@ -85,9 +95,9 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
 
   const cancel = async () => {
     if (!cancelUpdate || cancelLock.current || targetVersion) return;
-    cancelLock.current = true; setCancelling(true); setError("");
+    cancelLock.current = true; setCancelling(true); clearError();
     try { await cancelUpdate(); setRestartTimedOut(false); await check(); }
-    catch (cause) { if (mounted.current) setError(updateErrorMessage(cause, locale, "install")); }
+    catch (cause) { if (mounted.current) recordError(updateErrorMessage(cause, locale, "install"), "install"); }
     finally { cancelLock.current = false; if (mounted.current) setCancelling(false); }
   };
 
@@ -98,7 +108,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       `Switch from ${status.current} to stable ${status.latest}? Some new features may be unavailable. Back up important data before continuing.`))) return;
     installLock.current = true;
     setInstalling(true);
-    setError("");
+    clearError();
     const request: UpdateRequest | undefined = status.channel && status.latest ? { channel: status.channel, version: status.latest, ...(status.downgrade ? { allowDowngrade: true } : {}) } : undefined;
     try {
       let result: { version: string };
@@ -112,7 +122,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       if (mounted.current) setTargetVersion(result.version);
     }
     catch (cause) {
-      if (mounted.current) setError(updateErrorMessage(cause, locale, "install"));
+      if (mounted.current) recordError(updateErrorMessage(cause, locale, "install"), "install");
       // A rejected checkpoint can leave recoverable staged state. Refresh status
       // without clearing the failure so its real cancellation action is visible.
       // Skip the follow-up probe when the backend already reported 503 (e.g. io_stalled)
@@ -123,5 +133,5 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
     }
     finally { installLock.current = false; if (mounted.current) setInstalling(false); }
   };
-  return { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, check, install, changeChannel, cancel };
+  return { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, installError: errorKind === "install" ? error : "", check, install, changeChannel, cancel };
 }

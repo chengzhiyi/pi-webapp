@@ -4,7 +4,8 @@ import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { IconFolderCloseRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { workspacePreviewPath } from "#ui/workspace-path.ts";
 import { metadata } from "../contract/manifest.ts";
-import { WorkspaceFileTab, WorkspaceFiles, createWorkspaceTree } from "./WorkspaceFiles.tsx";
+import { FloatingFileDrawer } from "./FloatingFileDrawer.tsx";
+import { WorkspaceFileTab, WorkspaceFiles, workspaceTreeForSession } from "./WorkspaceFiles.tsx";
 import type { WorkspaceFileListing } from "../contract/workspace-files.ts";
 
 export default defineWebPlugin<WorkbenchPluginDefinition>({
@@ -25,21 +26,28 @@ export default defineWebPlugin<WorkbenchPluginDefinition>({
       },
       icon: IconFolderCloseRegular,
     },
+    drawer: {
+      suppressForKind: "files",
+      label: { zh: "文件目录", en: "File explorer" },
+      icon: IconFolderCloseRegular,
+      component: FloatingFileDrawer,
+    },
     onCommand(args, host) {
       const target = args.trim();
       if (target && host.cwd) {
         const relative = workspacePreviewPath(host.cwd, target);
         if (relative) {
-          host.open("file-preview", relative, relative.split("/").at(-1) ?? relative);
+          if (host.openWorkspaceFile) host.openWorkspaceFile(relative);
+          else host.open("file-preview", relative, relative.split("/").at(-1) ?? relative);
           return;
         }
       }
       host.open("files", "workspace", host.locale === "zh" ? "文件" : "Files");
     },
     panels: [
-      { kind: "files", component: p => <WorkspaceFiles sessionId={p.session.sessionId} cwd={p.session.cwd} idle={p.session.idle} state={p.resource(createWorkspaceTree)} renderMarkdown={p.renderMarkdown} reportContext={p.reportContext} /> },
+      { kind: "files", component: p => <WorkspaceFiles sessionId={p.session.sessionId} cwd={p.session.cwd} idle={p.session.idle} state={workspaceTreeForSession(p.session.sessionId)} renderMarkdown={p.renderMarkdown} reportContext={p.reportContext} openWorkspaceFile={p.openWorkspaceFile} matchingFileHandlers={p.matchingFileHandlers} /> },
       { kind: "file-preview", title: (path, title) => <><FileTypeIcon path={path} size={16} /><span>{title}</span></>, component: p => <WorkspaceFileTab sessionId={p.session.sessionId} cwd={p.session.cwd} path={p.contentId} renderMarkdown={p.renderMarkdown}
-        levels={p.resource(() => new Map<string, WorkspaceFileListing>())} open={path => p.open("file-preview", path, path.split("/").at(-1)!)} reportContext={p.reportContext} /> },
+        levels={p.resource(() => new Map<string, WorkspaceFileListing>())} open={path => { if (p.openWorkspaceFile) p.openWorkspaceFile(path); else p.open("file-preview", path, path.split("/").at(-1)!); }} reportContext={p.reportContext} openWorkspaceFile={p.openWorkspaceFile} matchingFileHandlers={p.matchingFileHandlers} /> },
     ],
   },
 });

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { TabContextReport } from "#contracts/workbench.ts";
+import type { TabContextReport, WorkbenchFileOpenOption, WorkbenchOpenFileOptions } from "#contracts/workbench.ts";
 import { fileContext, type LineRange } from "./file-context.ts";
 import { IconPanelLeftOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { IconFolderClose16 } from "#ui/primitives/index.ts";
@@ -28,6 +28,21 @@ export interface WorkspaceTreeState {
 }
 export const createWorkspaceTree = (): WorkspaceTreeState => ({ expanded: new Set(), levels: new Map(), scrollTop: 0, selected: null, treeOpen: true, query: "", status: emptyStatus });
 
+const sessionTrees = new Map<string, WorkspaceTreeState>();
+/** Shared per-session tree state so the Files tab and floating directory drawer stay in sync. */
+export function workspaceTreeForSession(sessionId: string): WorkspaceTreeState {
+  let existing = sessionTrees.get(sessionId);
+  if (!existing) {
+    existing = createWorkspaceTree();
+    sessionTrees.set(sessionId, existing);
+    if (sessionTrees.size > 32) {
+      const oldest = sessionTrees.keys().next().value;
+      if (oldest !== undefined) sessionTrees.delete(oldest);
+    }
+  }
+  return existing;
+}
+
 /** Below this panel width the tree and the preview take turns instead of sharing the row. */
 const NARROW_WIDTH = 420;
 
@@ -47,10 +62,12 @@ function TreeToggle({ open, controls, onToggle }: { open: boolean; controls: str
 }
 
 /** Preview on the left, directory tree on the right; the breadcrumb switches files without the tree. */
-export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idle, state, renderMarkdown, reportContext }: {
+export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idle, state, renderMarkdown, reportContext, openWorkspaceFile, matchingFileHandlers }: {
   sessionId: string; cwd: string; idle: boolean; state: WorkspaceTreeState;
   renderMarkdown(text: string, pathImages?: { resolve(value: string): string | undefined }): ReactNode;
   reportContext?(context: TabContextReport | null): void;
+  openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
 }) {
   const [expanded, setExpanded] = useState(() => new Set(state.expanded));
   const [selected, setSelected] = useState(() => state.selected);
@@ -114,7 +131,7 @@ export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idl
     return next;
   });
   const showTree = (value: boolean) => { state.treeOpen = value; setTreeOpen(value); };
-  const open = (file: string, line?: number) => {
+  const openInFiles = (file: string, line?: number) => {
     if (file !== path && dirty.current && !window.confirm(t("放弃未保存的更改？", "Discard unsaved changes?"))) return;
     setDirectory(undefined);
     setReveal(line ? { line } : undefined);
@@ -128,6 +145,19 @@ export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idl
     });
     if (narrow) showTree(false);
   };
+  const open = (file: string, line?: number) => {
+    if (!line && openWorkspaceFile?.(file, { onlyIfPlugin: true })) {
+      const parts = file.split("/").slice(0, -1);
+      if (parts.length) setExpandedState(previous => {
+        const ancestors = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+        return ancestors.every(item => previous.has(item)) ? previous : new Set([...previous, ...ancestors]);
+      });
+      return;
+    }
+    openInFiles(file, line);
+  };
+  const pluginHandlersForPath = path ? (matchingFileHandlers?.(path) ?? []) : [];
+  const hasDefaultPlugin = (file: string) => Boolean(matchingFileHandlers?.(file).some(handler => handler.mode === "default"));
   const breadcrumb = (current: string | undefined, directory = false) => <FileBreadcrumb sessionId={sessionId} cwd={cwd} path={current} directory={directory}
     levels={state.levels} onOpen={open} onSelectDirectory={selectDirectory} />;
   const toggleTree = !treeOpen && <TreeToggle open={false} controls={treeId} onToggle={() => showTree(true)} />;
@@ -136,7 +166,8 @@ export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idl
     <div className={css.filesMain}>
       {path && <div className={css.body} hidden={activeDirectory !== undefined}>
         <WorkspaceFilePreview key={path} sessionId={sessionId} path={path} renderMarkdown={renderMarkdown} breadcrumb={breadcrumb(path)}
-          trailing={<>{activeDirectory === undefined && <FileOpenWith sessionId={sessionId} path={path} kind="file" />}{toggleTree}</>}
+          trailing={<>{activeDirectory === undefined && <FileOpenWith sessionId={sessionId} path={path} kind="file" pluginHandlers={pluginHandlersForPath}
+            onOpenWithPlugin={openWorkspaceFile ? handler => { openWorkspaceFile(path, { handler }); } : undefined} />}{toggleTree}</>}
           refresh={revision} reveal={reveal} onDirtyChange={onDirtyChange} onSaved={onSaved} onSelection={lines} />
       </div>}
       {(!path || activeDirectory !== undefined) && <div className={css.body}>
@@ -176,17 +207,19 @@ export const WorkspaceFiles = memo(function WorkspaceFiles({ sessionId, cwd, idl
         : <div ref={restoreScroll} className={css.scroll} onScroll={event => { state.scrollTop = event.currentTarget.scrollTop; }}>
           <FileTree root="" label={t("工作区文件", "Workspace files")} sessionId={sessionId} levels={state.levels} revision={revision}
             expanded={expanded} selected={activeDirectory === undefined ? path : undefined} selectedDirectory={activeDirectory} selectDirectory={selectDirectory}
-            status={status} toggle={toggle} open={open} />
+            status={status} hasPluginHandler={hasDefaultPlugin} openSource={file => openInFiles(file)} toggle={toggle} open={open} />
         </div>}
     </aside>}
   </div>;
 });
 
 /** A standalone preview tab (opened from a chat link); its breadcrumb opens other files in new tabs. */
-export function WorkspaceFileTab({ sessionId, cwd, path, levels, renderMarkdown, open, reportContext }: {
+export function WorkspaceFileTab({ sessionId, cwd, path, levels, renderMarkdown, open, reportContext, openWorkspaceFile, matchingFileHandlers }: {
   sessionId: string; cwd: string; path: string; levels: Map<string, WorkspaceFileListing>; open(path: string): void;
   renderMarkdown(text: string, pathImages?: { resolve(value: string): string | undefined }): ReactNode;
   reportContext?(context: TabContextReport | null): void;
+  openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
+  matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
 }) {
   const lines = useReportedFile(cwd, path, reportContext);
   // The host recreates `open` on every render; a stable callback keeps the memoized preview from re-rendering.
@@ -194,6 +227,8 @@ export function WorkspaceFileTab({ sessionId, cwd, path, levels, renderMarkdown,
   useLayoutEffect(() => { latest.current = open; });
   const onOpen = useCallback((file: string) => latest.current(file), []);
   const breadcrumb = useMemo(() => <FileBreadcrumb sessionId={sessionId} cwd={cwd} path={path} levels={levels} onOpen={onOpen} />, [sessionId, cwd, path, levels, onOpen]);
+  const pluginHandlers = matchingFileHandlers?.(path) ?? [];
   return <WorkspaceFilePreview sessionId={sessionId} path={path} renderMarkdown={renderMarkdown} breadcrumb={breadcrumb}
-    trailing={<FileOpenWith sessionId={sessionId} path={path} kind="file" />} onSelection={lines} />;
+    trailing={<FileOpenWith sessionId={sessionId} path={path} kind="file" pluginHandlers={pluginHandlers}
+      onOpenWithPlugin={openWorkspaceFile ? handler => { openWorkspaceFile(path, { handler }); } : undefined} />} onSelection={lines} />;
 }

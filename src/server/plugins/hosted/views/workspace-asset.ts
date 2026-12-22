@@ -86,6 +86,19 @@ export function parseWorkspaceAssetRoute(rawPath: string): ParsedWorkspaceAssetR
   return { pluginId, assetToken, sessionId, rawRelativeSegments: parts.slice(6) };
 }
 
+export interface ParsedWorkspacePosterPath {
+  sha256: string;
+  ext: "webp" | "png";
+}
+
+/** Recognizes host-served lightweight proxy posters at `.posters/<64-hex>.<webp|png>`. */
+export function parseWorkspacePosterPath(rawSegments: readonly string[]): ParsedWorkspacePosterPath | null {
+  if (rawSegments.length !== 2 || rawSegments[0] !== ".posters") return null;
+  const match = /^([a-f0-9]{64})\.(webp|png)$/.exec(rawSegments[1] ?? "");
+  if (!match) return null;
+  return { sha256: match[1]!, ext: match[2] as "webp" | "png" };
+}
+
 export function decodeWorkspaceAssetSegments(rawSegments: readonly string[]): string {
   if (!rawSegments.length || rawSegments.length > 64) {
     throw new HostedPluginError("invalid_path", "Invalid workspace asset path", { status: 400 });

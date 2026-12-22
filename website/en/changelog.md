@@ -4,6 +4,22 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## pi 0.1.69 · 2026-12-22 {#v0-1-69}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
+
+### Highlights
+
+- **Docs plugin (optional).** Install `@chengzhiyi/pi-docs` from **Plugins → Official plugins** for a distraction-free block Markdown workbench built on BlockNote/Tiptap: single-column paper canvas, Docs Home with templates, lossless YAML frontmatter/H1/Callout roundtrip, silent workspace `.md` auto-save with disk-conflict recovery, live `π` orb selection context, 1-click AI rewrites, inline comments, and reviewable red/green suggestions. See [Collaborative Markdown with Docs](./docs).
+- **Direct file handlers & floating workspace file drawer.** Installed plugins can now register interactive file handlers (`.excalidraw`, `.fig`, `.xlsx`/`.pisheet`, `.pi3d`, `.pidoc`, and **Open With** for `.md`/`.csv`) directly from the workspace file tree, paired with a quick floating file drawer in fullscreen canvases.
+- **Multi-tab side chats & hosted command prompts.** Open multiple independent side-chat tabs with automatic titling, prioritized side tools in the `/` command menu, and hosted plugin command prompts.
+
+### Improvements and fixes
+
+- **Atomic browser builds (`web/dist`).** Browser bundles now stage and swap atomically so rebuilding locally never serves 404 blank pages while the service is running.
+- **Graceful clean-view release on `pagehide`.** Clean, idle hosted plugin views now send a keepalive `close` when closing or reloading a window so stale ghost views do not block subsequent plugin updates, while dirty views retain strict explicit recovery.
+- **Workspace assets & external disk sync.** Added host `workspace.assets` broker support and improved external disk-change conflict handling across hosted plugins.
+
 ## Desktop build 22 · pi 0.1.68 · 2026-12-18 {#build-22}
 
 - **One-click recovery for unresponsive backends.** When startup encounters a hung or I/O-stalled local service, the desktop app shows a single-step **Restart Backend & Open** dialog (no terminal commands or multi-step prompts) that cleanly escalates to force cleanup and reopens immediately.

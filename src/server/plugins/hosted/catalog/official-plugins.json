@@ -30,8 +30,12 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
           "toolViews": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
-          "panelAlias": { "prefix": "diagram:", "kind": "editor", "title": "Excalidraw" }
-        }
+          "panelAlias": { "prefix": "diagram:", "kind": "editor", "title": "Excalidraw" },
+          "fileHandlers": [
+            { "extensions": [".excalidraw"], "mode": "default", "panelKind": "editor" }
+          ]
+        },
+        "workspace": { "files": [{ "extension": ".excalidraw", "binary": false, "maxBytes": 4194304, "createDirectory": "diagrams" }] }
       }
     },
     {
@@ -62,7 +66,10 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["pencil_apply_changes"],
           "toolViews": [],
-          "panelAlias": { "prefix": "pencil:", "kind": "editor", "title": "OpenPencil" }
+          "panelAlias": { "prefix": "pencil:", "kind": "editor", "title": "OpenPencil" },
+          "fileHandlers": [
+            { "extensions": [".fig"], "mode": "default", "panelKind": "editor" }
+          ]
         },
         "browser": { "wasm": true },
         "workspace": { "files": [{ "extension": ".fig", "binary": true, "maxBytes": 67108864, "createDirectory": "designs" }] },
@@ -139,7 +146,11 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
           "toolViews": [],
-          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" }
+          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" },
+          "fileHandlers": [
+            { "extensions": [".pisheet", ".xlsx"], "mode": "default", "panelKind": "editor" },
+            { "extensions": [".csv"], "mode": "option", "panelKind": "editor" }
+          ]
         },
         "browser": { "allow": ["clipboard-read", "clipboard-write"] },
         "workspace": {
@@ -186,7 +197,10 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["scene3d_create", "scene3d_patch"],
           "toolViews": [],
-          "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" }
+          "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" },
+          "fileHandlers": [
+            { "extensions": [".pi3d"], "mode": "default", "panelKind": "editor" }
+          ]
         },
         "browser": { "media": true, "allow": ["clipboard-write", "fullscreen"] },
         "workspace": {
@@ -216,13 +230,13 @@
       "id": "@chengzhiyi/pi-docs",
       "name": "Docs",
       "description": {
-        "zh": "类飞书协作文档工作台：块级 Markdown 编辑、大纲目录、划词批注一键召唤 AI，AI 局部修改以红绿修订呈现并支持逐条采纳，绝不静默覆盖你的手改，原生同步工作区 .md 文件。按需安装。",
-        "en": "Feishu-style collaborative docs workbench: block Markdown editing, outline TOC, inline comments that dispatch directly to the agent, red/green AI suggestions with accept/reject that never silently overwrite hand edits, and native workspace .md sync. Optional download."
+        "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。按需安装。",
+        "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions. Optional download."
       },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "panels", "messages"],
-      "reviewed": "Reviewed hosted v2 collaborative Markdown docs plugin built on BlockNote/Tiptap (bundled offline, zero external network requests). Six agent tools (doc_guide, doc_read readonly; doc_create, doc_patch, doc_comment_reply, doc_save write) queue red/green suggestions instead of silently overwriting human edits; suggestion resolution, comments, undo (revert), workspace browsing, saving, and chunked upload stay human-only actions. Checkpoint barriers flush pending document edits via sync/get/list.",
+      "requiredCapabilities": ["state", "workspace", "workspace.assets", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 collaborative Markdown docs plugin built on BlockNote/Tiptap (bundled offline, zero external network requests). Six agent tools (doc_guide, doc_read readonly; doc_create, doc_patch, doc_comment_reply, doc_save write) queue red/green suggestions instead of silently overwriting human edits; suggestion resolution, comments, delete, reload_disk, undo (revert), workspace browsing, saving, poster reporting, and chunked upload stay human-only actions. Checkpoint barriers flush pending document edits via sync/get/list.",
       "policy": {
         "tools": {
           "doc_guide": "guide",
@@ -233,14 +247,18 @@
           "doc_save": "save_tool"
         },
         "readonlyActions": ["guide", "read"],
-        "actions": ["list", "list_workspace_files", "get", "create", "open", "sync", "rename", "save", "add_comment", "reply_comment", "resolve_comment", "delete_comment", "resolve_suggestion", "revert", "upload", "production_links"],
+        "actions": ["list", "list_workspace_files", "get", "create", "open", "sync", "rename", "save", "delete", "reload_disk", "add_comment", "reply_comment", "resolve_comment", "delete_comment", "resolve_suggestion", "revert", "upload", "production_links"],
         "checkpointActions": ["sync", "get", "list"],
         "contribution": {
-          "entry": { "label": "Docs", "description": { "zh": "类飞书协作文档、划词批注与 AI 红绿修订", "en": "Feishu-style collaborative docs, inline comments & AI suggestions" }, "kind": "workspace", "category": "workspace" },
+          "entry": { "label": "Docs", "description": { "zh": "纯净协作文档、划词 AI 改写与红绿修订", "en": "Focused collaborative docs, AI rewrites & red/green suggestions" }, "kind": "workspace", "category": "workspace" },
           "panels": ["workspace", "editor"],
           "artifactTools": ["doc_create", "doc_patch", "doc_save"],
           "toolViews": [],
-          "panelAlias": { "prefix": "doc:", "kind": "editor", "title": "Docs" }
+          "panelAlias": { "prefix": "doc:", "kind": "editor", "title": "Docs" },
+          "fileHandlers": [
+            { "extensions": [".pidoc"], "mode": "default", "panelKind": "editor" },
+            { "extensions": [".md", ".markdown"], "mode": "option", "panelKind": "editor" }
+          ]
         },
         "browser": { "allow": ["clipboard-read", "clipboard-write"] },
         "workspace": {
@@ -254,60 +272,6 @@
         "runtime": { "invokeTimeoutMs": 60000 },
         "downloads": { "extensions": ["md", "html", "pidoc", "json"] },
         "recovery": { "draftPrefix": "pi-doc:", "draftExtension": ".pidoc" }
-      }
-    },
-    {
-      "id": "@chengzhiyi/pi-canvas",
-      "name": "Canvas",
-      "icon": "design",
-      "description": {
-        "zh": "本地无限画布与四闸门故事板审片台：兼容 Obsidian .canvas，支持 Markdown、文件、图片、视频与音频卡片，9:16 安全区检查、零渲染 Animatic 预演、上游连线驱动 Agent 重跑与人类锁定防覆盖。按需安装。",
-        "en": "Local infinite canvas & Four-Gate storyboard review studio: Obsidian .canvas compatible with Markdown, file, image, video and audio cards, 9:16 safe-zone overlays, offline Animatic preview, upstream-driven Agent reruns, and human-priority locks. Optional download."
-      },
-      "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "browser.media"],
-      "reviewed": "Reviewed hosted v2 infinite canvas & Four-Gate storyboard plugin compatible with JSON Canvas (.canvas, built on React Flow, bundled offline). Six agent tools (canvas_guide, canvas_read readonly; canvas_create, canvas_patch, canvas_layout, canvas_save write) respect human-locked nodes and convert conflicts into reviewable proposals; locking, proposal resolution, undo (revert), asset import/reading, file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
-      "policy": {
-        "tools": {
-          "canvas_guide": "guide",
-          "canvas_read": "read",
-          "canvas_create": "create",
-          "canvas_patch": "patch",
-          "canvas_layout": "layout",
-          "canvas_save": "save"
-        },
-        "readonlyActions": ["guide", "read"],
-        "actions": ["list", "list_workspace_files", "get", "new", "rename", "sync", "selection", "lock_nodes", "resolve_proposal", "revert", "layout", "open_file", "save_file", "read_asset", "import_asset", "upload", "production_impact"],
-        "checkpointActions": ["sync", "get", "list"],
-        "contribution": {
-          "entry": { "label": "Canvas", "description": { "zh": "无限画布、知识整理与四闸门故事板审片", "en": "Infinite canvas for spatial thinking and Four-Gate storyboards" }, "kind": "workspace", "category": "design" },
-          "panels": ["workspace", "editor"],
-          "artifactTools": ["canvas_create", "canvas_patch", "canvas_layout"],
-          "toolViews": [],
-          "panelAlias": { "prefix": "canvas:", "kind": "editor", "title": "Canvas" }
-        },
-        "browser": { "media": true, "allow": ["clipboard-read", "clipboard-write", "fullscreen"] },
-        "workspace": {
-          "files": [
-            { "extension": ".canvas", "binary": false, "maxBytes": 8388608, "createDirectory": "canvases" },
-            { "extension": ".md", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".svg", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
-            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
-            { "extension": ".mp3", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" }
-          ]
-        },
-        "runtime": { "invokeTimeoutMs": 60000 },
-        "downloads": { "extensions": ["canvas", "json", "svg", "png", "md"] },
-        "recovery": { "draftPrefix": "pi-canvas:", "draftExtension": ".canvas" }
       }
     }
   ]

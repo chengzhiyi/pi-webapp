@@ -1,10 +1,20 @@
 import type { WorkbenchEntryCategory } from "./workbench.ts";
 
+export type HostedFileHandlerMode = "default" | "option";
+export interface HostedFileHandler {
+  /** Lowercase extensions including leading dot, e.g. `[".excalidraw"]`. */
+  extensions: readonly string[];
+  /** `"default"` opens automatically when clicked; `"option"` appears in Open With only. */
+  mode: HostedFileHandlerMode;
+  /** Target panel kind declared in `panels`; defaults to `panelAlias.kind`. */
+  panelKind?: string;
+}
 /** JSON-only browser API. The server resolves cwd/workspace from authenticated session access. */
 export interface HostedContribution {
   entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean };
   panels: string[]; artifactTools: string[]; toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
+  fileHandlers?: HostedFileHandler[];
 }
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
@@ -79,7 +89,12 @@ export interface HostedSafeAreaInsets {
 }
 export interface HostedMount {
   kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;
-  locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string; visible?: boolean; title?: string;
+  locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string;
+  /** Optional workspace-relative path when this view was opened directly for a workspace file. */
+  filePath?: string;
+  /** Optional node ID to focus when returning to an orchestration view. */
+  focusNodeId?: string;
+  visible?: boolean; title?: string;
   /** Resolved host colors for a frame's own chrome; new fields are optional for older hosts. */
   palette?: HostedPalette;
   /** Current host overlay safe-area insets; new fields are optional for older hosts/frames. */

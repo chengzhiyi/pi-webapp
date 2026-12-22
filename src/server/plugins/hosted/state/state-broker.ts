@@ -37,6 +37,10 @@ function validateActive(value: ActiveHostedPlugin | null): ActiveHostedPlugin | 
   if (value && (!refValid(value.stateRef) || typeof value.version !== "string" || !Number.isSafeInteger(value.generation) || value.generation < 1 || !Number.isSafeInteger(value.schema) || value.schema < 1 || typeof value.enabled !== "boolean" || typeof value.operationId !== "string")) throw new HostedPluginError("invalid_storage", "Invalid active plugin record");
   return value;
 }
+export interface HostedStateCommitHooks {
+  onBeforeCommit?(cwd: string, relativePath: string): Promise<unknown>;
+  onAfterCommit?(cwd: string, workspaceId: string, relativePath: string): Promise<unknown>;
+}
 /** Owns the only commit path. Every write AND generation transition takes the same disk lock. */
 export class HostedStateBroker {
   readonly root: string;
@@ -44,9 +48,11 @@ export class HostedStateBroker {
   private readonly legacy?: (invocation: HostedInvocation) => Promise<unknown>;
   private readonly checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>;
   private readonly files: readonly WorkspaceFileRule[];
+  private readonly commitHooks?: HostedStateCommitHooks;
   constructor(storageRoot: string, pluginId: string, legacy?: (invocation: HostedInvocation) => Promise<unknown>,
-    checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>, files: readonly WorkspaceFileRule[] = DEFAULT_WORKSPACE_FILES) {
-    this.root = join(storageRoot, sha256(pluginId)); this.pluginId = pluginId; this.legacy = legacy; this.checkpoint = checkpoint; this.files = files;
+    checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>, files: readonly WorkspaceFileRule[] = DEFAULT_WORKSPACE_FILES,
+    commitHooks?: HostedStateCommitHooks) {
+    this.root = join(storageRoot, sha256(pluginId)); this.pluginId = pluginId; this.legacy = legacy; this.checkpoint = checkpoint; this.files = files; this.commitHooks = commitHooks;
   }
   private rule(path: unknown): WorkspaceFileRule {
     const rule = typeof path === "string" ? this.files.find(item => path.toLowerCase().endsWith(item.extension)) : undefined;
@@ -442,11 +448,17 @@ export class HostedStateBroker {
       const latest = await boundedRead(target, rule.maxBytes);
       if ((latest ? sha256(latest) : null) !== input.expectedHash) throw new HostedPluginError("file_conflict", "Workspace file changed during save");
       await this.assertGeneration(request.generation); // Still inside the shared activation/commit lock.
+      if (input.expectedHash !== null && this.commitHooks?.onBeforeCommit) {
+        await this.commitHooks.onBeforeCommit(request.scope.cwd, String(input.path)).catch(() => {});
+      }
       if (input.expectedHash === null) {
         try { await link(temp, target); } catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new HostedPluginError("file_conflict", "Workspace file was created concurrently"); throw error; }
         await unlink(temp); temp = undefined;
       } else { await rename(temp, target); temp = undefined; }
       await atomicJson(path, { requestId: request.requestId, inputHash, nextHash, committed: true } satisfies FileIntent);
+      if (this.commitHooks?.onAfterCommit) {
+        await this.commitHooks.onAfterCommit(request.scope.cwd, request.scope.workspaceId, String(input.path)).catch(() => {});
+      }
       return { hash: nextHash };
     } finally { if (temp) await unlink(temp).catch(() => {}); await lock.close(); await unlink(`${target}.lock`); }
   }

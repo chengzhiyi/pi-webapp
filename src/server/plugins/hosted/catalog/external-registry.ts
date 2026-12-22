@@ -90,6 +90,14 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
   const externalBrowser = rawBrowser && (rawBrowser.wasm !== undefined || rawBrowser.media !== undefined)
     ? { ...(rawBrowser.wasm !== undefined ? { wasm: rawBrowser.wasm } : {}), ...(rawBrowser.media !== undefined ? { media: rawBrowser.media } : {}) }
     : undefined;
+  const rawFileHandlers = (contribution as { fileHandlers?: ReadonlyArray<{ extensions: readonly string[]; mode: "default" | "option"; panelKind?: string }> }).fileHandlers;
+  const parsedFileHandlers = Array.isArray(rawFileHandlers) && rawFileHandlers.length > 0 && rawFileHandlers.length <= 16
+    ? rawFileHandlers
+      .filter(h => h && Array.isArray(h.extensions) && h.extensions.length > 0 && (h.mode === "default" || h.mode === "option")
+        && (h.panelKind === undefined || contribution.panels.includes(h.panelKind))
+        && h.extensions.every((ext: unknown) => typeof ext === "string" && /^\.[a-z0-9]{1,16}$/.test(ext)))
+      .map(h => ({ extensions: [...h.extensions], mode: h.mode, ...(h.panelKind ? { panelKind: h.panelKind } : {}) }))
+    : undefined;
   const policy: HostedPluginPolicy = {
     tools: {},
     readonlyActions: [],
@@ -101,6 +109,7 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
       artifactTools: [...contribution.artifactTools],
       toolViews: [...contribution.toolViews],
       panelAlias: { ...contribution.panelAlias },
+      ...(parsedFileHandlers?.length ? { fileHandlers: parsedFileHandlers } : {}),
     },
     ...(externalBrowser ? { browser: externalBrowser } : {}),
     ...(pkg.piWebapp.workspace ? { workspace: { files: pkg.piWebapp.workspace.files.map(f => ({ ...f })) } } : {}),

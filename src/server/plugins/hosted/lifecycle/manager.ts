@@ -70,6 +70,8 @@ export class HostedPluginManager {
   private readonly operations = new Map<string, Promise<unknown>>();
   private readonly reads = new Set<Promise<unknown>>();
   private readonly errors = new Map<string, ReturnType<typeof failure>>();
+  private readonly liveDiagnostics = new Map<string, UpdateDiagnostic>();
+  private readonly pendingCommitDiagnostics = new Map<string, Omit<UpdateDiagnostic, "hostVersion" | "checkedAt">>();
   private readonly available = new Map<string, RegistryRelease>();
   private readonly assetLeases = new Map<string, Map<string, number>>();
   private closing = false;
@@ -92,7 +94,18 @@ export class HostedPluginManager {
   }
   private attachPlugin(plugin: OfficialPlugin): void {
     if (this.supervisors.has(plugin.id)) return;
-    const broker = new HostedStateBroker(join(this.options.root, "data"), plugin.id, this.options.legacy?.(plugin.id), undefined, this.options.workspaceRules?.(plugin.id));
+    const assets = this.options.capabilities?.assets;
+    const broker = new HostedStateBroker(
+      join(this.options.root, "data"),
+      plugin.id,
+      this.options.legacy?.(plugin.id),
+      undefined,
+      this.options.workspaceRules?.(plugin.id),
+      assets ? {
+        onBeforeCommit: (cwd, relPath) => assets.preserveInCas(cwd, relPath),
+        onAfterCommit: (cwd, workspaceId, relPath) => assets.recordFileChange(cwd, workspaceId, relPath),
+      } : undefined,
+    );
     const hooks = this.options.hooks(plugin.id);
     this.supervisors.set(plugin.id, new HostedPluginSupervisor(broker, this.options.workerEntry, {
       validateCandidate: tools => hooks.validateCandidate?.(tools),
@@ -101,6 +114,11 @@ export class HostedPluginManager {
       resume: () => hooks.resume(),
       committed: async active => {
         if (active.enabled) {
+          const pendingDiag = this.pendingCommitDiagnostics.get(plugin.id);
+          if (pendingDiag && pendingDiag.version === active.version) {
+            this.pendingCommitDiagnostics.delete(plugin.id);
+            this.liveDiagnostics.set(plugin.id, { ...pendingDiag, hostVersion: this.options.hostVersion, checkedAt: new Date().toISOString() });
+          }
           const pkg = await this.installer.load(plugin.id, active.version);
           this.packages.set(plugin.id, pkg);
           this.assetTokens.set(plugin.id, randomBytes(24).toString("base64url"));
@@ -124,6 +142,8 @@ export class HostedPluginManager {
     this.assetTokens.delete(id);
     this.available.delete(id);
     this.errors.delete(id);
+    this.liveDiagnostics.delete(id);
+    this.pendingCommitDiagnostics.delete(id);
     this.installer.unregisterCatalogPlugin(id);
   }
   /** Developer-supplied source (directory or tgz) for this plugin, or null for the registry. */
@@ -176,14 +196,29 @@ export class HostedPluginManager {
     return await readJson<Record<string, UpdateDiagnostic>>(join(this.options.root, "policies", "update-checks.json")) ?? {};
   }
   private async recordCheck(id: string, detail: Omit<UpdateDiagnostic, "hostVersion" | "checkedAt">): Promise<void> {
-    await withStorageLock(join(this.options.root, "policies"), async () => {
-      const diagnostics = await this.diagnostics();
-      diagnostics[id] = { ...detail, hostVersion: this.options.hostVersion, checkedAt: new Date().toISOString() };
-      await atomicJson(join(this.options.root, "policies", "update-checks.json"), diagnostics);
-    });
+    const entry: UpdateDiagnostic = { ...detail, hostVersion: this.options.hostVersion, checkedAt: new Date().toISOString() };
+    this.liveDiagnostics.set(id, entry);
+    try {
+      await withStorageLock(join(this.options.root, "policies"), async () => {
+        const diagnostics = await this.diagnostics();
+        diagnostics[id] = entry;
+        await atomicJson(join(this.options.root, "policies", "update-checks.json"), diagnostics);
+      });
+    } finally {
+      if (this.liveDiagnostics.get(id) === entry) this.liveDiagnostics.delete(id);
+    }
   }
   private recordDevSync(id: string, version: string) {
     return this.recordCheck(id, { status: "up-to-date", version, message: "Developer source installed" });
+  }
+  private async activateWithDiagnostic<T extends { pending: boolean }>(
+    id: string,
+    detail: Omit<UpdateDiagnostic, "hostVersion" | "checkedAt">,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    this.pendingCommitDiagnostics.set(id, detail);
+    try { return await run(); }
+    finally { this.pendingCommitDiagnostics.delete(id); }
   }
   private async check(id: string, current?: string, exact?: string, signal?: AbortSignal): Promise<RegistryRelease> {
     try {
@@ -298,6 +333,8 @@ export class HostedPluginManager {
       const token = this.assetTokens.get(plugin.id);
       const assetBase = pkg && s.phase === "active" && token ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${token}/${pkg.digest}/` : undefined;
       const workspaceAssetPrefix = pkg && s.phase === "active" && token ? `/hosted-plugins/${encodeURIComponent(plugin.id)}/${token}/workspace` : undefined;
+      const rawDiag = this.liveDiagnostics.get(plugin.id) ?? diagnostics[plugin.id];
+      const diag = this.isDevPlugin(plugin.id) && rawDiag?.status === "failed" && ["metadata_not_found", "tarball_not_found", "no_compatible_version", "registry_unreachable"].includes(rawDiag.code ?? "") ? undefined : rawDiag;
       return {
         id: plugin.id, name: plugin.name, description: plugin.description, official: plugin.official !== false,
         ...(plugin.external ? { external: true } : {}),
@@ -306,7 +343,7 @@ export class HostedPluginManager {
         activeVersion: active?.version ?? null, runningVersion: s.runningVersion, enabled: active?.enabled ?? false,
         phase: s.phase, generation: s.generation, pendingVersion: s.pendingVersion,
         updatePolicy: policies[plugin.id]?.updatePolicy ?? "notify", pinnedVersion: policies[plugin.id]?.pinnedVersion,
-        updateDiagnostic: diagnostics[plugin.id], availableVersion: this.available.get(plugin.id)?.version ?? (diagnostics[plugin.id]?.status === "available" ? diagnostics[plugin.id]!.version ?? null : null),
+        updateDiagnostic: diag, availableVersion: this.available.get(plugin.id)?.version ?? (diag?.status === "available" ? diag.version ?? null : null),
         ...(this.errors.has(plugin.id) ? { error: this.errors.get(plugin.id)! } : {}),
         ...(pkg && s.phase === "active" && assetBase ? {
           digest: pkg.digest,
@@ -356,7 +393,10 @@ export class HostedPluginManager {
         }
         case "retry": {
           const pending = s.pendingVersion;
-          const result = await this.lifecycle(id, () => s.retryPending());
+          const pendingDiag: Omit<UpdateDiagnostic, "hostVersion" | "checkedAt"> | undefined = pending ? { status: "up-to-date", version: pending, message: "Pending update applied" } : undefined;
+          const result = pendingDiag
+            ? await this.activateWithDiagnostic(id, pendingDiag, () => this.lifecycle(id, () => s.retryPending()))
+            : await this.lifecycle(id, () => s.retryPending());
           if (pending && !result.pending) {
             this.packages.set(id, await this.installer.load(id, pending));
             await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
@@ -393,14 +433,14 @@ export class HostedPluginManager {
             const pkg = await dev(signal), active = await s.broker.active();
             if (!active?.enabled) { await this.recordDevSync(id, pkg.version); return { refreshed: true, installed: true, enabled: false, version: pkg.version }; }
             if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) { await this.recordDevSync(id, pkg.version); return { refreshed: true, unchanged: true, version: pkg.version }; }
-            const result = await this.lifecycle(id, () => s.replace(pkg));
+            const result = await this.activateWithDiagnostic(id, { status: "up-to-date", version: pkg.version, message: "Developer source installed" }, () => this.lifecycle(id, () => s.replace(pkg)));
             if (!result.pending) this.packages.set(id, pkg);
             await this.recordDevSync(id, pkg.version);
             return { refreshed: true, ...result };
           }
           if (s.pendingVersion) {
             const pending = s.pendingVersion;
-            const result = await this.lifecycle(id, () => s.retryPending());
+            const result = await this.activateWithDiagnostic(id, { status: "up-to-date", version: pending, message: "Pending update applied" }, () => this.lifecycle(id, () => s.retryPending()));
             if (!result.pending) {
               this.packages.set(id, await this.installer.load(id, pending));
               await this.recordCheck(id, { status: "up-to-date", version: pending, message: "Pending update applied" });
@@ -418,7 +458,7 @@ export class HostedPluginManager {
             // Record a successful dev sync only after activation (or confirmed active/disabled no-op) so startup/policy failures are never masked as up-to-date.
             if (!active?.enabled) { await this.recordDevSync(id, pkg.version); return { installed: true, enabled: false, version: pkg.version }; }
             if (active.version === pkg.version && s.runningVersion === pkg.version && !s.pendingVersion) { await this.recordDevSync(id, pkg.version); return { unchanged: true, version: pkg.version }; }
-            const result = await this.lifecycle(id, () => s.replace(pkg));
+            const result = await this.activateWithDiagnostic(id, { status: "up-to-date", version: pkg.version, message: "Developer source installed" }, () => this.lifecycle(id, () => s.replace(pkg)));
             if (!result.pending) this.packages.set(id, pkg);
             await this.recordDevSync(id, pkg.version);
             return result;
@@ -433,7 +473,7 @@ export class HostedPluginManager {
             await this.recordCheck(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; activation may wait for editors" });
             return { installed: true, enabled: false, version: pkg.version };
           }
-          const result = await this.lifecycle(id, () => s.replace(pkg));
+          const result = await this.activateWithDiagnostic(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; activation may wait for editors" }, () => this.lifecycle(id, () => s.replace(pkg)));
           if (!result.pending) this.packages.set(id, pkg);
           await this.recordCheck(id, { status: "up-to-date", version: pkg.version, message: "Selected compatible release installed; activation may wait for editors" });
           return result;
