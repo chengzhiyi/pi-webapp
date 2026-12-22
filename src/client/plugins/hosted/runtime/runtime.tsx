@@ -135,10 +135,7 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
     ready.current = work;
     const remove = hostedFrames.add({ identity, ready: work, adapter: frame, kind: mount.kind, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
     void work.catch(cause => {
-      if (mount.kind === "controller") {
-        remove();
-        void client.close().catch(() => {});
-      }
+      if (mount.kind === "controller") remove();
       report(cause);
     });
     return () => {
@@ -216,7 +213,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
   } };
 }
 /** The v1 runtime is untouched. Hosted frames and declarative views are adapted into existing workbench rendering slots. */
-export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en", options?: { mountControllers?: boolean }) {
+export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en") {
   const [cards, setCards] = useState<HostedPluginCard[]>([]);
   const [cardsById, setCardsById] = useState<ReadonlyMap<string, HostedPluginCard>>(() => new Map());
   const cardsRef = useRef<HostedPluginCard[]>(cards); cardsRef.current = cards;
@@ -251,8 +248,7 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
     if (!loaded) { loaded = definition(card, reconnect, callbacks); definitions.current.set(card, loaded); }
     return loaded;
   }), [cards, reconnect, callbacks]);
-  const mountControllers = options?.mountControllers ?? true;
-  const controllers = connected && sessionId && mountControllers ? cards.filter(card => card.frontendMode !== "declarative" && card.controllerUrl).map(card => <HostedFrame key={`${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
+  const controllers = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.controllerUrl).map(card => <HostedFrame key={`${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
     abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "controller", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));

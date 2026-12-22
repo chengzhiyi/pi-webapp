@@ -389,9 +389,11 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             "Cache-Control": immutableAsset ? "private, max-age=31536000, immutable" : "no-store",
           };
           // Sandboxed preview frames (opaque `null` origin) load static ESM assets from `/assets/`.
-          if (path.startsWith("/assets/") && req.headers.origin === "null") {
-            headers["Access-Control-Allow-Origin"] = "null";
+          // Always emit `Vary: Origin` on `/assets/` so cached same-origin bundles are never reused
+          // for `Origin: null` frames without `Access-Control-Allow-Origin: null`.
+          if (path.startsWith("/assets/")) {
             headers.Vary = "Origin";
+            if (req.headers.origin === "null") headers["Access-Control-Allow-Origin"] = "null";
           }
           res.writeHead(200, headers);
           res.end(path === "/" ? bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`) : bytes);
