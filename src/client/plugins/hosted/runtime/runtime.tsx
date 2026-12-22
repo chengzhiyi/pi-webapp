@@ -201,7 +201,16 @@ function hostedCommandFromCard(card: HostedPluginCard) {
   const aliases = [nameSlug, card.name.toLowerCase().replace(/\s+/g, "")].filter(
     (alias, index, all) => alias && alias !== name && /^[a-z0-9-_]+$/i.test(alias) && all.indexOf(alias) === index,
   );
-  return { name, ...(aliases.length ? { aliases } : {}), section: "tools" as const };
+  return {
+    name,
+    ...(aliases.length ? { aliases } : {}),
+    section: "tools" as const,
+    acceptsArgs: true,
+    hint: {
+      zh: `　输入需求用 ${card.name} 生成，或直接回车打开面板…`,
+      en: `  Describe what to create in ${card.name}, or press Enter to open…`,
+    },
+  };
 }
 
 function definition(card: HostedPluginCard, reconnect: () => void, callbacks: HostedCallbacks): LoadedPlugin {
@@ -216,6 +225,18 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
       apiVersion: 1,
       entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon: props => <HostedPluginIcon card={card} {...props} />,
         artwork: hostedPluginArtwork(card) },
+      async onCommand(args, host) {
+        const entryKind = panelKind(contribution.entry.kind);
+        const title = typeof contribution.entry.label === "string" ? contribution.entry.label : contribution.entry.label[host.locale];
+        host.open(entryKind, "workspace", title);
+        const prompt = args.trim();
+        if (prompt && host.sendMessage) {
+          const instruction = host.locale === "zh"
+            ? `请使用 ${card.name} 工具完成以下任务：\n${prompt}`
+            : `Use ${card.name} to complete the following request:\n${prompt}`;
+          await host.sendMessage(instruction);
+        }
+      },
       panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => declarative
         ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
         : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}

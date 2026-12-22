@@ -1,6 +1,8 @@
-import type { MutableRefObject } from "react";
+import { useSyncExternalStore, type MutableRefObject } from "react";
 import type { LoadedPlugin } from "../../plugins/plugin-manager.ts";
 import type { WorkbenchPluginDefinition } from "#contracts/workbench.ts";
+import type { SideChatView } from "../../bridge/pi-bridge.ts";
+import { randomUUID } from "../../bridge/random-uuid.ts";
 import { SideChatPanel, type SideChatController } from "./SideChatPanel.tsx";
 
 export const SIDE_CHAT_PLUGIN_ID = "@pi-webapp/side-chat";
@@ -16,12 +18,51 @@ function IconSideChatOutline({ size = 16, className }: { size?: number; classNam
 }
 
 export function sideChatIdFor(sessionId: string, contentId: string): string {
-  return contentId === "workspace" || !contentId ? `side-${sessionId}` : contentId;
+  if (!contentId || contentId === "workspace") return `side-${sessionId}`;
+  return contentId.startsWith("side-") ? contentId : `side-${contentId}`;
+}
+
+export function sideChatTabLabel(chat: SideChatView | undefined, fallback: string): { label: string; tooltip: string } {
+  const firstUser = chat?.messages.find((msg) => msg.role === "user");
+  const raw = firstUser?.blocks
+    .filter((block) => block.kind === "text")
+    .map((block) => block.text)
+    .join(" ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!raw) return { label: fallback, tooltip: fallback };
+  const label = raw.length > 16 ? `${raw.slice(0, 15)}…` : raw;
+  return { label, tooltip: raw };
+}
+
+export interface SideChatTitleStore {
+  subscribe(listener: () => void): () => void;
+  getChat(contentId: string): SideChatView | undefined;
+}
+
+function SideChatTabTitle({
+  contentId,
+  fallback,
+  store,
+}: {
+  contentId: string;
+  fallback: string;
+  store: SideChatTitleStore;
+}) {
+  const chat = useSyncExternalStore(store.subscribe, () => store.getChat(contentId));
+  const { label, tooltip } = sideChatTabLabel(chat, fallback);
+  return (
+    <>
+      <IconSideChatOutline size={14} />
+      <span title={tooltip}>{label}</span>
+    </>
+  );
 }
 
 export function createSideChatPlugin(
   controllerRef: MutableRefObject<SideChatController>,
   onRequestFocus: () => void,
+  titleStore: SideChatTitleStore,
 ): LoadedPlugin {
   const definition: WorkbenchPluginDefinition = {
     id: SIDE_CHAT_PLUGIN_ID,
@@ -36,7 +77,7 @@ export function createSideChatPlugin(
         panelTitle: { zh: "侧边对话", en: "Side chat" },
         description: { zh: "不打断主线的独立旁路对话（/btw）", en: "Side conversation without interrupting the main chat (/btw)" },
         requiresWorkspace: false,
-        multiple: false,
+        multiple: true,
         command: {
           name: "btw",
           aliases: ["side"],
@@ -48,7 +89,9 @@ export function createSideChatPlugin(
         icon: IconSideChatOutline,
       },
       async onCommand(args, host) {
-        const contentId = "workspace";
+        // Reuse the active/existing side-chat tab for natural follow-ups; create a fresh tab if none is open.
+        const existing = host.findTab?.(SIDE_CHAT_KIND);
+        const contentId = existing?.contentId ?? randomUUID();
         host.open(SIDE_CHAT_KIND, contentId, host.locale === "zh" ? "侧边对话" : "Side chat");
         onRequestFocus();
         const sideChatId = sideChatIdFor(host.sessionId, contentId);
@@ -62,11 +105,8 @@ export function createSideChatPlugin(
       panels: [
         {
           kind: SIDE_CHAT_KIND,
-          title: (_contentId, fallback) => (
-            <>
-              <IconSideChatOutline size={14} />
-              <span>{fallback}</span>
-            </>
+          title: (contentId, fallback) => (
+            <SideChatTabTitle contentId={contentId} fallback={fallback} store={titleStore} />
           ),
           component: (p) => (
             <SideChatPanel
@@ -77,6 +117,7 @@ export function createSideChatPlugin(
               controller={controllerRef.current}
               renderMarkdown={(text) => p.renderMarkdown(text)}
               fillComposer={p.fillComposer}
+              onNew={() => p.open(SIDE_CHAT_KIND, randomUUID(), p.locale === "zh" ? "侧边对话" : "Side chat")}
               resource={p.resource}
             />
           ),

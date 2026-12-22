@@ -31,7 +31,7 @@ import { desktopWebPreview, WEB_PREVIEW_ID, WEB_PREVIEW_KIND, WEB_PREVIEW_LABEL,
 import { loadDesktopWorkbenchPlugin } from "../../plugins/builtin/client.ts";
 import type { LoadedPlugin } from "../plugins/plugin-manager.ts";
 import { commandText } from "../conversation/composer/composer-commands.ts";
-import { createSideChatPlugin } from "../conversation/side-chat/side-chat-plugin.tsx";
+import { createSideChatPlugin, sideChatIdFor, type SideChatTitleStore } from "../conversation/side-chat/side-chat-plugin.tsx";
 import type { SideChatController } from "../conversation/side-chat/SideChatPanel.tsx";
 import { useLocale, localize as t } from "#ui/locale/preference.ts";
 import type { LayoutInfo, PanelInfo } from "#ui/contract.ts";
@@ -110,7 +110,23 @@ export function PiApp() {
     configure: bridge.configureSideChat,
     close: bridge.closeSideChat,
   };
-  const sideChatPlugin = useMemo(() => createSideChatPlugin(sideChatControllerRef, () => setSideChatFocusSignal((n) => n + 1)), []);
+  const sideChatTitleListeners = useRef(new Set<() => void>());
+  const sideChatSessionRef = useRef(bridge.session?.sessionId ?? "");
+  sideChatSessionRef.current = bridge.session?.sessionId ?? "";
+  useEffect(() => {
+    for (const notify of sideChatTitleListeners.current) notify();
+  }, [bridge.sideChats, bridge.session?.sessionId]);
+  const sideChatTitleStore = useMemo<SideChatTitleStore>(() => ({
+    subscribe(listener) {
+      sideChatTitleListeners.current.add(listener);
+      return () => { sideChatTitleListeners.current.delete(listener); };
+    },
+    getChat(contentId) {
+      const id = sideChatIdFor(sideChatSessionRef.current, contentId);
+      return sideChatControllerRef.current.chats[id];
+    },
+  }), []);
+  const sideChatPlugin = useMemo(() => createSideChatPlugin(sideChatControllerRef, () => setSideChatFocusSignal((n) => n + 1), sideChatTitleStore), [sideChatTitleStore]);
   const [desktopPlugin, setDesktopPlugin] = useState<LoadedPlugin>();
   const previewAvailable = Boolean(desktopWebPreview());
   useEffect(() => {
@@ -244,33 +260,6 @@ export function PiApp() {
     void webPreviewModel(previewApi, panel.resourceFor(tabId)).open(url);
     closeSidebar();
   }, [previewApi, panel.openContent, panel.resourceFor, locale, closeSidebar]);
-  const invokeWorkbenchCommand = useCallback(async (pluginId: string, args: string) => {
-    const session = bridge.session;
-    if (!session) throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
-    const target = plugins.find((plugin) => plugin.id === pluginId);
-    const workbench = target?.definition.workbench;
-    const entry = workbench?.entry;
-    if (!target || !workbench || !entry) throw new Error(t("该侧边工具当前不可用", "This side tool is currently unavailable"));
-    if (entry.requiresWorkspace !== false && !session.cwd) throw new Error(t("请先选择工作区", "Select a workspace first"));
-    const host = {
-      sessionId: session.sessionId,
-      cwd: session.cwd,
-      locale,
-      open: (kind: string, contentId: string, title: string) => {
-        const opened = panel.openContent(kind, contentId, title, undefined, target.id);
-        setPluginsOpen(false);
-        closeSidebar();
-        return opened;
-      },
-      resourceFor: panel.resourceFor,
-    };
-    if (workbench.onCommand) {
-      await workbench.onCommand(args, host);
-      return;
-    }
-    const title = commandText(entry.panelTitle ?? entry.label, locale) ?? entry.kind;
-    host.open(entry.kind, entry.multiple ? randomUUID() : "workspace", title);
-  }, [bridge.session, plugins, locale, panel.openContent, panel.resourceFor, closeSidebar]);
   useEffect(() => {
     const fullscreen = layout.viewportWidth < 767 || panel.snapshot.state.mode === "fullscreen";
     const shown = panel.shown && !pluginsOpen && !subagent;
@@ -329,6 +318,44 @@ export function PiApp() {
       if (sessionId !== activeSendSession.current) throw new Error(t("会话已切换，请在原会话重试", "Session changed. Retry in the original conversation."));
     } catch (error) { setPreSendError(error instanceof Error ? error.message : String(error)); throw error; }
     return bridge.send(...args);
+  };
+  const invokeWorkbenchCommand = async (pluginId: string, args: string) => {
+    const session = bridge.session;
+    if (!session) throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+    const target = plugins.find((plugin) => plugin.id === pluginId);
+    const workbench = target?.definition.workbench;
+    const entry = workbench?.entry;
+    if (!target || !workbench || !entry) throw new Error(t("该侧边工具当前不可用", "This side tool is currently unavailable"));
+    if (entry.requiresWorkspace !== false && !session.cwd) throw new Error(t("请先选择工作区", "Select a workspace first"));
+    const host = {
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      locale,
+      open: (kind: string, contentId: string, title: string) => {
+        const opened = panel.openContent(kind, contentId, title, undefined, target.id);
+        setPluginsOpen(false);
+        closeSidebar();
+        return opened;
+      },
+      findTab: (kind: string) => {
+        const state = panel.controller.getSnapshot().state;
+        const activePane = getPane(state, state.activePaneId);
+        if (activePane.activeTabId) {
+          const active = state.tabs[activePane.activeTabId];
+          if (active?.kind === kind) return { tabId: active.id, contentId: active.contentId };
+        }
+        const match = Object.values(state.tabs).filter((item) => item.kind === kind).at(-1);
+        return match ? { tabId: match.id, contentId: match.contentId } : null;
+      },
+      sendMessage: (text: string) => send(text, [], session.idle ? undefined : "followUp"),
+      resourceFor: panel.resourceFor,
+    };
+    if (workbench.onCommand) {
+      await workbench.onCommand(args, host);
+      return;
+    }
+    const title = commandText(entry.panelTitle ?? entry.label, locale) ?? entry.kind;
+    host.open(entry.kind, entry.multiple ? randomUUID() : "workspace", title);
   };
   const pluginProps = {
     session: bridge.session,

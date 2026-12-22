@@ -129,11 +129,12 @@ test('workbench side-tool plugins expose slash commands with aliases, running su
     'zh',
   );
 
-  // Ordering: add -> commands -> tools.
+  // Ordering: add -> commands -> tools -> skills (side tools stay visible above skill:* entries).
   assert.equal(commands[0].name, 'file');
   const btw = commands.find(c => c.name === 'btw');
   const terminal = commands.find(c => c.name === 'terminal');
   const excalidraw = commands.find(c => c.name === 'excalidraw');
+  const skill = commands.find(c => c.name === 'skill:review');
   assert.equal(btw?.section, 'commands');
   assert.equal(btw?.allowWhileRunning, true);
   assert.equal(btw?.requiresWorkspace, false);
@@ -143,6 +144,9 @@ test('workbench side-tool plugins expose slash commands with aliases, running su
   assert.equal(terminal?.allowWhileRunning, true);
   assert.equal(terminal?.requiresWorkspace, true);
   assert.equal(excalidraw?.section, 'tools');
+  assert.equal(skill?.section, 'skills');
+  assert.ok(commands.indexOf(terminal!) < commands.indexOf(skill!), 'side tools should precede skills');
+  assert.ok(commands.indexOf(excalidraw!) < commands.indexOf(skill!), 'hosted side tools should precede skills');
 
   // Third-party workbench plugin cannot hijack core /compact command or claim its alias.
   const compact = commands.find(c => c.name === 'compact');

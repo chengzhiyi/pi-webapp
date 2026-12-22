@@ -30,6 +30,7 @@ interface SideChatPanelProps {
   controller: SideChatController;
   renderMarkdown: (text: string) => ReactNode;
   fillComposer?: (text: string) => void;
+  onNew?: () => void;
   resource: <T>(create: () => T, dispose?: (value: T) => void, activate?: (value: T, active: boolean) => void) => T;
 }
 
@@ -49,6 +50,7 @@ export function SideChatPanel({
   controller,
   renderMarkdown,
   fillComposer,
+  onNew,
   resource,
 }: SideChatPanelProps) {
   const closeRef = useRef(controller.close);
@@ -241,6 +243,19 @@ export function SideChatPanel({
               <path d="M3 4.5h10M6 4.5V3.3c0-.44.36-.8.8-.8h2.4c.44 0 .8.36.8.8v1.2M5 4.5l.5 8.2c.03.45.4.8.85.8h3.3c.45 0 .82-.35.85-.8L11 4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
+          {onNew && (
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t("新建侧边对话", "New side chat")}
+              title={t("新建独立侧边对话标签页", "Open a new side chat tab")}
+              onClick={onNew}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
 
