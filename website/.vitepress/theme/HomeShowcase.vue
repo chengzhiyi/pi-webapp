@@ -4,55 +4,231 @@ import { useData, withBase } from 'vitepress';
 
 const { lang } = useData();
 const zh = computed(() => lang.value.startsWith('zh'));
+const p = computed(() => (zh.value ? '/zh' : ''));
 const dir = computed(() => (zh.value ? '/images/zh/' : '/images/'));
+const href = (path: string) => withBase(`${p.value}${path}`);
 
-type Tab = { id: string; label: string; image: string; title: string; text: string; file?: string; fresh?: boolean };
-const tabs = computed<Tab[]>(() => zh.value
+interface SpotlightCard {
+  id: string;
+  tag: string;
+  title: string;
+  text: string;
+  image: string;
+  file?: string;
+  link: string;
+  linkText: string;
+  span: 'wide' | 'tall' | 'third';
+}
+
+const spotlights = computed<SpotlightCard[]>(() => (zh.value
   ? [
-      { id: 'diagram', label: '图表', image: 'diagram-editor', title: '全屏原生 Excalidraw 画布 + 悬浮对话', text: '全屏精修三区域系统架构图，同时保留右下角悬浮对话窗与 Agent 实时接力修改。' },
-      { id: 'design', label: '设计', image: 'openpencil', file: '/images/openpencil.webp', title: '全屏 OpenPencil 设计画布 + 悬浮对话', text: '全屏呈现多屏界面设计与图层树，撤销提示和悬浮对话窗浮于右上与右下。（截图为英文界面）' },
-      { id: 'video', label: '视频', image: 'video-studio', fresh: true, title: '全屏 OpenFilm Studio + 悬浮对话', text: '全屏调试双分镜预览与时间轴轨道，在悬浮对话窗里直接让 Agent 修改节奏、字幕或配乐。' },
-      { id: 'conversation', label: '对话', image: 'conversation', title: '44px 无边框一体工作台', text: '单行融合顶栏收拢对话/轨迹切换与 /tree 入口，流式回复与工具调用清晰呈现。' },
-      { id: 'tree', label: '分支树', image: 'session-tree', fresh: true, title: '原生 /tree 对话分支导航', text: '可视浏览完整对话树、打书签标签、回溯编辑提示词，并在下方停靠预览 Markdown。' },
-      { id: 'files', label: '文件', image: 'files-preview', title: '全屏浏览与编辑本地文件，悬浮对话随时协作', text: '全屏打开本地编辑器与目录树，在右下角悬浮对话窗里直接让 Agent 补充或修改内容。' },
-      { id: 'git', label: 'Git', image: 'git-diff', title: '全屏逐行审阅，随时呼出对话检查', text: '全屏查看改动差异并分文件暂存，底部悬浮输入条随时让 Agent 核对改动与提交说明。' },
-      { id: 'terminal', label: '终端', image: 'terminal', title: '全屏运行真实终端，悬浮窗直接跟进', text: '运行项目自己的测试命令，在右下角悬浮对话窗里让 Agent 直接根据测试结果继续工作。' },
-      { id: 'trajectory', label: '轨迹', image: 'trajectory', title: '清楚地知道发生了什么', text: '按轮次查看每次工具调用的耗时和 token 用量。' },
+      {
+        id: 'stage-3d-interact',
+        tag: '3D Stage · 交互模式',
+        title: '不只是渲染画面，车门、机盖与灯光直接点开交互',
+        text: '内置《掌心的光》与新能源概念展厅双预设。锁定手工相机与物体变换后，Agent 只调你放行的参数，永不打乱构图。',
+        image: 'stage-3d-interact',
+        link: '/3d',
+        linkText: '查看 3D 舞台指南',
+        span: 'wide',
+      },
+      {
+        id: 'video-pipeline',
+        tag: 'OpenFilm Studio',
+        title: '3D 片段直通多轨剪辑，锁定音轨调字幕',
+        text: '在 V1 拼装真实素材，V2 叠加透明标题与包装，A1 锁定配乐——边看时间轴预览边通过悬浮对话微调节奏。',
+        image: 'video-studio',
+        link: '/video',
+        linkText: '查看视频指南',
+        span: 'tall',
+      },
+      {
+        id: 'openpencil-ui',
+        tag: 'OpenPencil',
+        title: '直接设计可交付的桌面与移动端界面',
+        text: '真实多画板矢量设计、图层树与组件变体；Agent 批量搭建，手工微调随时一键撤销。',
+        image: 'openpencil',
+        file: '/images/openpencil.webp',
+        link: '/design',
+        linkText: '查看设计指南',
+        span: 'third',
+      },
+      {
+        id: 'sheets-model',
+        tag: 'Sheets · Univer',
+        title: '实时 Excel 公式 + 手改单元格冲突审阅',
+        text: '多工作表自动联动公式，你手动修改过的假设单元格自动加锁保护，差异先审阅再写入。',
+        image: 'sheets-conflict',
+        link: '/sheets',
+        linkText: '查看表格指南',
+        span: 'third',
+      },
+      {
+        id: 'excalidraw-arch',
+        tag: 'Excalidraw',
+        title: '四区域系统架构图与 CAS 防覆盖闭环',
+        text: '让 Agent 梳理系统边界与时序流转，自己拖顺连线后继续对话迭代，架构图始终可控。',
+        image: 'diagram-editor',
+        link: '/diagrams',
+        linkText: '查看图表指南',
+        span: 'third',
+      },
     ]
   : [
-      { id: 'diagram', label: 'Diagrams', image: 'diagram-editor', title: 'Fullscreen Excalidraw canvas with floating chat', text: 'Edit multi-zone architecture diagrams natively in fullscreen while keeping your Agent open in the floating corner.' },
-      { id: 'design', label: 'Design', image: 'openpencil', file: '/images/openpencil.webp', title: 'Fullscreen OpenPencil studio with floating chat', text: 'Work across multi-screen app designs in fullscreen with instant Undo and the floating Chat window beside it.' },
-      { id: 'video', label: 'Video', image: 'video-studio', fresh: true, title: 'Fullscreen OpenFilm Studio with floating chat', text: 'Scrub scenes and timelines in fullscreen OpenFilm Studio while asking your Agent to refine copy and pacing.' },
-      { id: 'conversation', label: 'Conversation', image: 'conversation', title: 'Unified 44px borderless workbench', text: 'A single-row top bar brings Chat/Trajectory and /tree together with streaming replies and tool calls.' },
-      { id: 'tree', label: 'Session tree', image: 'session-tree', fresh: true, title: 'Native /tree branch navigation', text: 'Explore branches, add bookmark labels, rewind and edit prompts, and inspect entries in the docked preview.' },
-      { id: 'files', label: 'Files', image: 'files-preview', title: 'Fullscreen workspace editor with floating chat', text: 'Inspect and edit local files fullscreen with ? search while steering your Agent from the floating Chat window.' },
-      { id: 'git', label: 'Git', image: 'git-diff', title: 'Fullscreen diff review with floating composer', text: 'Read diffs line by line, stage specific files, and ask your Agent to sanity-check changes before committing.' },
-      { id: 'terminal', label: 'Terminal', image: 'terminal', title: 'Fullscreen terminal with floating chat', text: 'Run your project’s real commands and tests fullscreen while continuing the thread in the floating Chat box.' },
-      { id: 'trajectory', label: 'Trajectory', image: 'trajectory', title: 'Know exactly what happened', text: 'See every tool call with its timing and token usage, turn by turn.' },
-    ]);
+      {
+        id: 'stage-3d-interact',
+        tag: '3D Stage · Interact Mode',
+        title: 'Click doors, hoods & headlights in a live Three.js stage',
+        text: 'Ships with Light in the Palm and EV Concept Showroom presets. Lock your camera and transforms so Agent edits never disturb your framing.',
+        image: 'stage-3d-interact',
+        link: '/3d',
+        linkText: 'Read 3D Stage guide',
+        span: 'wide',
+      },
+      {
+        id: 'video-pipeline',
+        tag: 'OpenFilm Studio',
+        title: 'Cut 3D renders on a real multi-track timeline',
+        text: 'Combine V1 clips, V2 transparent overlays, and locked A1 audio while steering pacing and copy from floating chat.',
+        image: 'video-studio',
+        link: '/video',
+        linkText: 'Read Video guide',
+        span: 'tall',
+      },
+      {
+        id: 'openpencil-ui',
+        tag: 'OpenPencil',
+        title: 'Design real desktop & mobile interfaces',
+        text: 'Vector artboards, layer hierarchies, and component variants—Agent drafts fast, you refine pixels with instant Undo.',
+        image: 'openpencil',
+        file: '/images/openpencil.webp',
+        link: '/design',
+        linkText: 'Read Design guide',
+        span: 'third',
+      },
+      {
+        id: 'sheets-model',
+        tag: 'Sheets · Univer',
+        title: 'Live Excel formulas with conflict protection',
+        text: 'Multi-sheet models recalculate live while hand-edited cells stay protected behind a clear review banner.',
+        image: 'sheets-conflict',
+        link: '/sheets',
+        linkText: 'Read Sheets guide',
+        span: 'third',
+      },
+      {
+        id: 'excalidraw-arch',
+        tag: 'Excalidraw',
+        title: 'Multi-zone architecture diagrams with CAS guards',
+        text: 'Draft system diagrams with your Agent and hand-tune spacing without losing manual layout work.',
+        image: 'diagram-editor',
+        link: '/diagrams',
+        linkText: 'Read Diagrams guide',
+        span: 'third',
+      },
+    ]));
 
-const active = ref('diagram');
-const current = computed(() => tabs.value.find((t) => t.id === active.value) ?? tabs.value[0]);
-const alt = computed(() => `${current.value.label}: ${current.value.title}`);
+type WorkbenchTab = { id: string; label: string; image: string; title: string; text: string; link: string };
+const workbenchTabs = computed<WorkbenchTab[]>(() => (zh.value
+  ? [
+      { id: 'conversation', label: '对话工作台', image: 'conversation', title: '44px 无边框一体工作台', text: '单行融合顶栏收拢对话/轨迹切换与 /tree 入口，流式回复与工具调用卡片清晰呈现。', link: '/conversation' },
+      { id: 'tree', label: '/tree 分支', image: 'session-tree', title: '原生 /tree 对话分支导航', text: '可视化浏览完整对话树、打书签标签、回溯编辑提示词并分叉探索不同方案。', link: '/sessions' },
+      { id: 'files', label: '本地文件', image: 'files-preview', title: '全屏浏览与编辑本地源码', text: '快速全文检索与编辑本地项目文件，右下角悬浮对话随时让 Agent 补齐改动。', link: '/workspace-tools' },
+      { id: 'git', label: 'Git 差异', image: 'git-diff', title: '逐行审阅差异并分文件暂存', text: '在提交前逐行核对 Agent 改动，按文件暂存并在悬浮输入条直接核验提交说明。', link: '/workspace-tools' },
+      { id: 'terminal', label: '真实终端', image: 'terminal', title: '内置真实 PTY 终端与命令确认', text: '运行项目自己的构建与测试命令，在悬浮窗里把终端结果直接交回 Agent 继续排障。', link: '/workspace-tools' },
+      { id: 'trajectory', label: '轮次轨迹', image: 'trajectory', title: '每一次工具调用与 Token 耗时一目了然', text: '按轮次完整回放工具参数、执行耗时与 Token 消耗，Agent 做了什么完全透明。', link: '/conversation' },
+    ]
+  : [
+      { id: 'conversation', label: 'Conversation', image: 'conversation', title: 'Unified 44px borderless workbench', text: 'A single top bar brings Chat/Trajectory and /tree together with streaming replies and structured tool cards.', link: '/conversation' },
+      { id: 'tree', label: '/tree branches', image: 'session-tree', title: 'Native /tree branch navigation', text: 'Browse the full session tree, bookmark milestones, rewind prompts, and fork alternate paths safely.', link: '/sessions' },
+      { id: 'files', label: 'Files', image: 'files-preview', title: 'Fullscreen local file editor', text: 'Search and edit local project files fullscreen while steering your Agent from the floating corner.', link: '/workspace-tools' },
+      { id: 'git', label: 'Git diff', image: 'git-diff', title: 'Line-by-line diff review & staging', text: 'Inspect Agent changes line by line, stage individual files, and verify commit messages before pushing.', link: '/workspace-tools' },
+      { id: 'terminal', label: 'Terminal', image: 'terminal', title: 'Real PTY terminal beside your Agent', text: 'Run your project’s real test and build commands and hand output straight back to your Agent.', link: '/workspace-tools' },
+      { id: 'trajectory', label: 'Trajectory', image: 'trajectory', title: 'Transparent turn-by-turn audit trail', text: 'Inspect every tool call, payload, duration, and token count so agent work is never a black box.', link: '/conversation' },
+    ]));
+
+const activeWb = ref('conversation');
+const currentWb = computed(() => workbenchTabs.value.find((t) => t.id === activeWb.value) ?? workbenchTabs.value[0]);
 </script>
 
 <template>
-  <section class="home-showcase home-reveal" :aria-label="zh ? '界面一览' : 'Interface overview'">
+  <section class="home-bento home-reveal" :aria-label="zh ? '官方插件深度能力' : 'Official plugin capabilities'">
     <div class="home-section-head">
-      <p class="home-eyebrow">{{ zh ? '真实界面' : 'the real thing' }}</p>
-      <h2>{{ zh ? '构思 → 共创 → 精修 → 交付' : 'Create → refine → iterate → ship' }}</h2>
+      <h2>{{ zh ? '五大官方插件，全部真实可编辑' : 'Five official studios. Every canvas stays yours.' }}</h2>
+      <p class="home-lead">
+        {{ zh
+          ? '不是一次性生成的静态截图——每一帧 3D、每一条轨道、每一个组件、每一格公式都能直接动手精修，再让 Agent 接着推进。'
+          : 'Not one-shot dead outputs. Every 3D rig, video track, UI layer, diagram node, and formula cell stays editable by hand alongside your Agent.' }}
+      </p>
+    </div>
+
+    <div class="bento-grid">
+      <a
+        v-for="item in spotlights"
+        :key="item.id"
+        class="bento-card"
+        :class="`span-${item.span}`"
+        :href="href(item.link)"
+      >
+        <div class="bento-media">
+          <img
+            :src="withBase(item.file ?? `${dir}${item.image}.png`)"
+            :alt="item.title"
+            loading="lazy"
+            decoding="async"
+          />
+        </div>
+        <div class="bento-body">
+          <span class="bento-tag">{{ item.tag }}</span>
+          <h3>{{ item.title }}</h3>
+          <p>{{ item.text }}</p>
+          <span class="bento-link">{{ item.linkText }} →</span>
+        </div>
+      </a>
+    </div>
+  </section>
+
+  <section class="home-showcase home-reveal" :aria-label="zh ? '内置工程工作台' : 'Built-in engineering workbench'">
+    <div class="home-section-head">
+      <h2>{{ zh ? '从创作画布到代码、Git 与真实终端，全在同一个窗口' : 'Creative canvases beside Files, Git, Terminal, and /tree' }}</h2>
+      <p class="home-lead">
+        {{ zh
+          ? '不必在十几个工具之间切来切去——原生文件编辑器、逐行 Git 暂存、PTY 终端与轮次轨迹全部开箱内置。'
+          : 'No jumping between ten apps. Local files, line-level Git staging, a real PTY terminal, and full execution trajectories ship built in.' }}
+      </p>
     </div>
 
     <div class="home-tabs" role="tablist">
-      <button v-for="tab in tabs" :key="tab.id" type="button" role="tab" :aria-selected="tab.id === active" :class="{ on: tab.id === active }" @click="active = tab.id">
-        {{ tab.label }}<sup v-if="tab.fresh">{{ zh ? '新' : 'new' }}</sup>
+      <button
+        v-for="tab in workbenchTabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="tab.id === activeWb"
+        :class="{ on: tab.id === activeWb }"
+        @click="activeWb = tab.id"
+      >
+        {{ tab.label }}
       </button>
     </div>
 
     <figure class="home-window">
-      <div class="home-window-bar" aria-hidden="true"><i></i><i></i><i></i><span>pi-webapp</span></div>
-      <img :key="current.image" :src="withBase(current.file ?? `${dir}${current.image}.png`)" :alt="alt" loading="lazy" />
+      <div class="home-window-bar" aria-hidden="true">
+        <i></i><i></i><i></i>
+        <span>pi-webapp · {{ currentWb.label }}</span>
+      </div>
+      <img
+        :key="currentWb.image"
+        :src="withBase(`${dir}${currentWb.image}.png`)"
+        :alt="`${currentWb.label}: ${currentWb.title}`"
+        loading="lazy"
+        decoding="async"
+      />
     </figure>
-    <p class="home-caption"><strong>{{ current.title }}</strong> {{ current.text }}</p>
+    <p class="home-caption">
+      <strong>{{ currentWb.title }}</strong>
+      {{ currentWb.text }}
+      <a :href="href(currentWb.link)">{{ zh ? '查看文档 →' : 'Read docs →' }}</a>
+    </p>
   </section>
 </template>

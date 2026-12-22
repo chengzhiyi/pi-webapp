@@ -14,7 +14,7 @@ onMounted(() => {
 
   if (!matchMedia('(hover: none)').matches) {
     handler = (event) => {
-      const card = (event.target as Element | null)?.closest<HTMLElement>('.VPFeature, .home-way, .home-fact, .flow-node');
+      const card = (event.target as Element | null)?.closest<HTMLElement>('.VPFeature, .bento-card, .home-way, .home-fact, .flow-node');
       if (!card) return;
       const box = card.getBoundingClientRect();
       card.style.setProperty('--mx', `${event.clientX - box.left}px`);
@@ -31,7 +31,7 @@ onMounted(() => {
       entry.target.classList.add('in');
       observer?.unobserve(entry.target);
     }
-  }, { rootMargin: '0px 0px -8% 0px' });
+  }, { rootMargin: '0px 0px -6% 0px' });
   for (const el of document.querySelectorAll('.home-reveal')) observer.observe(el);
   document.documentElement.classList.add('home-fx');
 });

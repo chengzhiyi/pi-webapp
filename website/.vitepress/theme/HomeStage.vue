@@ -1,284 +1,222 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { useData } from 'vitepress';
-
-// The home page's centrepiece: a looping illustration of the workbench, not a recording. A plugin
-// goes fullscreen, the floating message box takes an instruction, and Pi operates the plugin until
-// the result is on screen. Then the next plugin takes over. Tool names are the real ones.
-type SceneId = 'pencil' | 'excalidraw' | 'video' | 'terminal' | 'git';
-type Scene = { id: SceneId; name: string; ask: string; tool: string; done: string; steps: number; pace: number; icon: string };
+import { computed, ref } from 'vue';
+import { useData, withBase } from 'vitepress';
 
 const { lang } = useData();
 const zh = computed(() => lang.value.startsWith('zh'));
+const p = computed(() => (zh.value ? '/zh' : ''));
+const imgDir = computed(() => (zh.value ? '/images/zh/' : '/images/'));
+const href = (path: string) => withBase(`${p.value}${path}`);
 
-const scenes = computed<Scene[]>(() => [
-  {
-    id: 'pencil', name: 'OpenPencil', tool: 'pencil_apply_changes', steps: 10, pace: 360,
-    ask: zh.value ? '设计登录页和仪表盘两个手机界面' : 'Design a sign-in screen and a dashboard',
-    done: zh.value ? '2 个画框 · 可撤销' : '2 frames · undo available',
-    icon: 'm4 20 1.2-4.8L16.5 3.9a2 2 0 0 1 2.8 0l.8.8a2 2 0 0 1 0 2.8L8.8 18.8 4 20zM14 6.5l3.5 3.5',
-  },
-  {
-    id: 'excalidraw', name: 'Excalidraw', tool: 'excalidraw_create_view', steps: 7, pace: 520,
-    ask: zh.value ? '画出登录请求的流程图' : 'Draw how a sign-in request flows',
-    done: zh.value ? '4 个节点 · 3 条连线' : '4 nodes · 3 arrows',
-    icon: 'M4 5h7v6H4zM13 13h7v6h-7zM11 8h3.5a2 2 0 0 1 2 2v3',
-  },
-  {
-    id: 'video', name: 'Video', tool: 'video_render', steps: 6, pace: 480,
-    ask: zh.value ? '做一个 10 秒产品预告并在 Studio 微调' : 'Make a 10s teaser and refine pacing in Studio',
-    done: zh.value ? '1080p MP4 · Studio 已同步' : '1080p MP4 · Studio synced',
-    icon: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6zm7 3.5 5 2.5-5 2.5v-5z',
-  },
-  {
-    id: 'terminal', name: zh.value ? '终端' : 'Terminal', tool: 'terminal_send', steps: 7, pace: 560,
-    ask: zh.value ? '在这个终端里跑一下测试' : 'Run the tests in this terminal',
-    done: zh.value ? '12 项通过' : '12 passed',
-    icon: 'M4 5h16v14H4zM7.5 10l2.5 2-2.5 2M12.5 14h4',
-  },
-  {
-    id: 'git', name: 'Git', tool: 'edit', steps: 6, pace: 480,
-    ask: zh.value ? '修复包邮门槛的判断' : 'Fix the free-shipping threshold',
-    done: zh.value ? '+1 −1 · 等你审阅' : '+1 −1 · ready to review',
-    icon: 'M6 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM18 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 8.5v7M18 11.5c0 3-3 3.5-6 3.5H8.5',
-  },
-]);
-
-// Rendered finished on the server and under reduced motion; the film starts in the browser.
-const index = ref(0);
-const scene = computed(() => scenes.value[index.value]);
-const full = ref(true);
-const cursor = ref<'rest' | 'fs' | 'hide'>('hide');
-const pressed = ref(false);
-const composer = ref<'off' | 'typing' | 'working' | 'done'>('done');
-const typed = ref('');
-const step = ref(99);
-const shown = computed(() => (composer.value === 'typing' ? typed.value : scene.value.ask));
-
-let alive = true;
-let animated = false;
-let run = 0;
-const timers = new Set<ReturnType<typeof setTimeout>>();
-const sleep = (ms: number) => new Promise<void>((resolve) => {
-  const timer = setTimeout(() => { timers.delete(timer); resolve(); }, ms);
-  timers.add(timer);
-});
-
-async function play(i: number, intro: boolean) {
-  const id = ++run;
-  const wait = async (ms: number) => { await sleep(ms); return alive && id === run; };
-  index.value = i;
-  step.value = 0;
-  typed.value = '';
-  composer.value = 'off';
-  pressed.value = false;
-  if (intro) {
-    // Chat and plugin side by side; the pointer goes to the fullscreen button and presses it.
-    full.value = false;
-    cursor.value = 'rest';
-    if (!(await wait(1100))) return;
-    cursor.value = 'fs';
-    if (!(await wait(900))) return;
-    pressed.value = true;
-    if (!(await wait(240))) return;
-    full.value = true;
-    pressed.value = false;
-    cursor.value = 'hide';
-    if (!(await wait(950))) return;
-  } else {
-    full.value = true;
-    cursor.value = 'hide';
-    if (!(await wait(550))) return;
-  }
-  composer.value = 'typing';
-  for (const ch of scenes.value[i].ask) {
-    typed.value += ch;
-    if (!(await wait(zh.value ? 70 : 36))) return;
-  }
-  if (!(await wait(480))) return;
-  composer.value = 'working';
-  if (!(await wait(650))) return;
-  for (let s = 1; s <= scenes.value[i].steps; s++) {
-    step.value = s;
-    if (!(await wait(scenes.value[i].pace))) return;
-  }
-  composer.value = 'done';
-  if (!(await wait(3200))) return;
-  const next = (i + 1) % scenes.value.length;
-  void play(next, next === 0);
+interface StudioSlide {
+  id: '3d' | 'design' | 'video' | 'diagrams' | 'sheets';
+  label: string;
+  windowTitle: string;
+  image: string;
+  file?: string;
+  accent: string;
+  prompt: string;
+  summary: string;
+  link: string;
+  linkText: string;
+  icon: string;
 }
 
-function pick(i: number) {
-  if (animated) { void play(i, false); return; }
-  index.value = i;
+const slides = computed<StudioSlide[]>(() => (zh.value
+  ? [
+      {
+        id: '3d',
+        label: '3D 舞台',
+        windowTitle: '3D Stage · 《掌心的光》128 对象 · 98 条关键帧轨道',
+        image: 'stage-3d',
+        accent: 'indigo',
+        prompt: '加载《掌心的光》4 个 GLB 角色，调好午夜冷暖光与关键帧动画并输出分镜。',
+        summary: '内置 Three.js 实时舞台：导入 GLB/OBJ/STL、摆姿与交互触发、锁定镜头并导出高清图或 MP4。',
+        link: '/3d',
+        linkText: '了解 3D Stage',
+        icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 9l8-4.5M12 12v9M12 12L4 7.5',
+      },
+      {
+        id: 'design',
+        label: 'OpenPencil 设计',
+        windowTitle: 'OpenPencil · Aura Studio 桌面端 + 移动端原型',
+        image: 'openpencil',
+        file: '/images/openpencil.webp',
+        accent: 'violet',
+        prompt: '设计一套深色 SaaS 仪表盘（1080×700）与移动端伴侣界面，配齐开关组件变体。',
+        summary: '原生矢量画布、图层树与组件变体：Agent 批量搭建，你随时手工微调，一键撤销无顾虑。',
+        link: '/design',
+        linkText: '了解 OpenPencil',
+        icon: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+      },
+      {
+        id: 'video',
+        label: 'Video 剪辑',
+        windowTitle: 'OpenFilm Studio · V2 透明字幕层 + V1 3D 渲染 + A1 音轨',
+        image: 'video-studio',
+        accent: 'cyan',
+        prompt: '把 3D 舞台渲染出的两段短片剪进 V1，叠加 V2 电影片头与下三分之一标题并锁定音轨。',
+        summary: '时间轴所见即所得：Agent 生成分镜、字幕与转场，锁定任意音画轨防误改，导出真实 MP4。',
+        link: '/video',
+        linkText: '了解 Video 剪辑',
+        icon: 'M4 6h16v12H4zM8 6v12M16 6v12M4 10h4M16 10h4M4 14h4M16 14h4',
+      },
+      {
+        id: 'diagrams',
+        label: 'Excalidraw 图表',
+        windowTitle: 'Excalidraw · 四区域本地优先 AI 工作台架构图',
+        image: 'diagram-editor',
+        accent: 'sky',
+        prompt: '画出本地客户端、安全回环服务、插件宿主与模型提供方的四区域架构与 CAS 冲突闭环。',
+        summary: '原生 Excalidraw 手绘风架构图与流程图：内置版本冲突守卫，手工拖拽布局永不被覆盖。',
+        link: '/diagrams',
+        linkText: '了解 Excalidraw',
+        icon: 'M4 5h6v6H4zM14 13h6v6h-6zM10 8h5a2 2 0 0 1 2 2v3',
+      },
+      {
+        id: 'sheets',
+        label: 'Sheets 表格',
+        windowTitle: 'Sheets · Q4 SaaS 营收与单位经济模型（实时公式 + 冲突审阅）',
+        image: 'sheets-conflict',
+        accent: 'emerald',
+        prompt: '整理 Q4 SaaS 营收与单位经济多工作表模型，保留我手动修订的毛利假设并生成导出文件。',
+        summary: 'Univer 原生多工作表与实时 Excel 公式：自动保护手改单元格，冲突逐项审阅再采纳。',
+        link: '/sheets',
+        linkText: '了解 Sheets',
+        icon: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14',
+      },
+    ]
+  : [
+      {
+        id: '3d',
+        label: '3D Stage',
+        windowTitle: '3D Stage · Light in the Palm — 128 objects · 98 keyframe tracks',
+        image: 'stage-3d',
+        accent: 'indigo',
+        prompt: 'Load all 4 GLB characters from Light in the Palm, dial in warm-key / cool-rim lighting, and keyframe the shot.',
+        summary: 'Real-time Three.js studio: import GLB/OBJ/STL, pose sub-parts, lock camera & transforms, and export HD stills or MP4 clips.',
+        link: '/3d',
+        linkText: 'Explore 3D Stage',
+        icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 9l8-4.5M12 12v9M12 12L4 7.5',
+      },
+      {
+        id: 'design',
+        label: 'OpenPencil',
+        windowTitle: 'OpenPencil · Aura Studio desktop + mobile companion UI',
+        image: 'openpencil',
+        file: '/images/openpencil.webp',
+        accent: 'violet',
+        prompt: 'Design the Aura Studio dark SaaS dashboard (1080×700) alongside a mobile companion with interactive switch variants.',
+        summary: 'Native vector frames, layer tree, and component variants—let your Agent draft fast while you polish pixel by pixel with instant Undo.',
+        link: '/design',
+        linkText: 'Explore OpenPencil',
+        icon: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+      },
+      {
+        id: 'video',
+        label: 'Video',
+        windowTitle: 'OpenFilm Studio · V2 overlays + V1 3D renders + locked A1 score',
+        image: 'video-studio',
+        accent: 'cyan',
+        prompt: 'Cut our two 3D Stage renders on V1, layer transparent cinema titles on V2, and keep the A1 music bed locked.',
+        summary: 'Multi-track timeline with live preview: Agent drafts cuts, captions, and overlays; lock any track and render real MP4 files.',
+        link: '/video',
+        linkText: 'Explore Video',
+        icon: 'M4 6h16v12H4zM8 6v12M16 6v12M4 10h4M16 10h4M4 14h4M16 14h4',
+      },
+      {
+        id: 'diagrams',
+        label: 'Excalidraw',
+        windowTitle: 'Excalidraw · 4-zone local-first AI workbench architecture',
+        image: 'diagram-editor',
+        accent: 'sky',
+        prompt: 'Map the 4-zone local-first architecture across browser client, loopback service, plugin host, and model providers with CAS guards.',
+        summary: 'Native Excalidraw canvases with optimistic conflict review—rearrange nodes by hand without your Agent clobbering your layout.',
+        link: '/diagrams',
+        linkText: 'Explore Excalidraw',
+        icon: 'M4 5h6v6H4zM14 13h6v6h-6zM10 8h5a2 2 0 0 1 2 2v3',
+      },
+      {
+        id: 'sheets',
+        label: 'Sheets',
+        windowTitle: 'Sheets · Q4 SaaS Revenue & Unit Economics (live formulas + conflict review)',
+        image: 'sheets-conflict',
+        accent: 'emerald',
+        prompt: 'Build the Q4 SaaS revenue & unit economics workbook with live formulas while flagging any cell I already edited by hand.',
+        summary: 'Multi-sheet Univer spreadsheets with real Excel formulas, automatic cell protection, conflict diffing, and clean .xlsx export.',
+        link: '/sheets',
+        linkText: 'Explore Sheets',
+        icon: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14',
+      },
+    ]));
+
+const activeId = ref<StudioSlide['id']>('3d');
+const current = computed(() => slides.value.find((s) => s.id === activeId.value) ?? slides.value[0]);
+const currentSrc = computed(() => withBase(current.value.file ?? `${imgDir.value}${current.value.image}.png`));
+
+function onKeydown(event: KeyboardEvent) {
+  const list = slides.value;
+  const idx = list.findIndex((s) => s.id === activeId.value);
+  if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    activeId.value = list[(idx + 1) % list.length].id;
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    activeId.value = list[(idx - 1 + list.length) % list.length].id;
+  }
 }
-
-onMounted(() => {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  animated = true;
-  void play(0, true);
-});
-onBeforeUnmount(() => {
-  alive = false;
-  for (const timer of timers) clearTimeout(timer);
-});
-
-const on = (n: number) => ({ on: step.value >= n });
-// OpenPencil's layer list: one row per build step, children indented under their frame.
-const layers = [70, 46, 62, 80, 80, 58, 74, 52, 66].map((w, i) => ({ w, inset: i === 0 || i === 6 ? 0 : 10 }));
-const approval = computed(() => (zh.value
-  ? { title: 'Pi 想在终端中输入', allow: '允许', deny: '拒绝' }
-  : { title: 'Pi wants to type into the terminal', allow: 'Allow', deny: 'Deny' }));
 </script>
 
 <template>
-  <section class="home-film" :aria-label="zh ? '插件演示' : 'Plugins in action'">
-    <div class="film-dock">
-      <button v-for="(s, i) in scenes" :key="s.id" type="button" :class="{ on: i === index }" :aria-pressed="i === index" @click="pick(i)">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="s.icon" /></svg>
-        <span>{{ s.name }}</span>
+  <section
+    class="home-studio"
+    :data-accent="current.accent"
+    :aria-label="zh ? '官方交互式插件实拍预览' : 'Interactive official plugins live preview'"
+  >
+    <div class="studio-dock" role="tablist" @keydown="onKeydown">
+      <button
+        v-for="slide in slides"
+        :key="slide.id"
+        type="button"
+        role="tab"
+        :aria-selected="slide.id === activeId"
+        :class="{ on: slide.id === activeId }"
+        @click="activeId = slide.id"
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path :d="slide.icon" />
+        </svg>
+        <span>{{ slide.label }}</span>
       </button>
     </div>
 
-    <div class="film" :class="[`sc-${scene.id}`, `c-${composer}`, { full }]" role="img"
-      :aria-label="zh ? '示意：插件进入全屏，在悬浮输入框里给 Pi 下达指令，Pi 操作插件并生成结果' : 'Illustration: a plugin goes fullscreen, the floating message box takes an instruction, and Pi operates the plugin until the result appears'">
-      <div class="film-bar" aria-hidden="true">
-        <i></i><i></i><i></i>
-        <span>pi-webapp</span>
-        <span class="film-note">{{ zh ? '示意' : 'Illustration' }}</span>
+    <div class="studio-frame">
+      <div class="studio-bar">
+        <div class="studio-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <span class="studio-win-title">{{ current.windowTitle }}</span>
+        <a class="studio-win-link" :href="href(current.link)">{{ current.linkText }} →</a>
       </div>
 
-      <div class="film-body" aria-hidden="true">
-        <div class="film-rail"><i></i><i></i><i></i><i></i></div>
+      <div class="studio-viewport">
+        <img
+          :key="currentSrc"
+          :src="currentSrc"
+          :alt="`${current.label} — ${current.windowTitle}`"
+          width="2160"
+          height="1290"
+          :loading="current.id === '3d' ? 'eager' : 'lazy'"
+          decoding="async"
+        />
+      </div>
 
-        <div class="film-chat">
-          <div class="film-chat-top">
-            <span class="film-seg"><b>{{ zh ? '对话' : 'Chat' }}</b><i>{{ zh ? '轨迹' : 'Trajectory' }}</i></span>
-            <span class="film-tree-pill">/tree</span>
-          </div>
-          <div class="film-chat-canvas">
-            <div class="film-msg me"><i style="width: 78%"></i><i style="width: 52%"></i></div>
-            <div class="film-msg"><i style="width: 92%"></i><i style="width: 84%"></i><i style="width: 61%"></i></div>
-            <div class="film-msg tool"><i style="width: 46%"></i></div>
-            <div class="film-msg"><i style="width: 88%"></i><i style="width: 40%"></i></div>
-            <div class="film-input"><i></i></div>
-          </div>
+      <div class="studio-foot">
+        <div class="studio-prompt">
+          <span class="studio-prompt-tag">{{ zh ? '对话指令' : 'Prompt' }}</span>
+          <p>{{ current.prompt }}</p>
         </div>
-        <div class="film-gutter"><i></i></div>
-
-        <div class="film-panel">
-          <div class="film-tabs">
-            <span class="film-tab">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="scene.icon" /></svg>
-              {{ scene.name }}
-            </span>
-            <span class="film-tab ghost"></span>
-            <span class="film-fs" :class="{ pressed, active: full }">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" /></svg>
-            </span>
-          </div>
-
-          <div class="film-view">
-            <!-- OpenPencil: layers, two frames built layer by layer, properties -->
-            <div v-show="scene.id === 'pencil'" class="film-scene v-pencil">
-              <div class="pc-side">
-                <i v-for="(l, n) in layers" :key="n" :class="on(n + 1)" :style="{ width: `${l.w}%`, marginLeft: `${l.inset}px` }"></i>
-              </div>
-              <div class="pc-canvas">
-                <div class="pc-phone" :class="[on(1), { sel: step >= 10 }]">
-                  <b>Sign in</b>
-                  <i class="p-logo" :class="on(2)"></i>
-                  <i class="p-h1" :class="on(3)"></i>
-                  <i class="p-h2" :class="on(3)"></i>
-                  <i class="p-field" :class="on(4)"></i>
-                  <i class="p-field" :class="on(5)"></i>
-                  <i class="p-cta" :class="on(6)"></i>
-                </div>
-                <div class="pc-phone alt" :class="[on(7), { sel: step >= 10 }]">
-                  <b>Dashboard</b>
-                  <i class="p-h1" :class="on(8)"></i>
-                  <span class="p-stats" :class="on(8)"><i></i><i></i></span>
-                  <span class="p-list" :class="on(9)"><i></i><i></i><i></i></span>
-                </div>
-                <div class="pc-toast" :class="on(10)"><span>{{ zh ? 'Agent 已修改' : 'Agent changed' }}</span><b>{{ zh ? '撤销' : 'Undo' }}</b></div>
-              </div>
-              <div class="pc-props"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-            </div>
-
-            <!-- Excalidraw: nodes and arrows draw themselves -->
-            <div v-show="scene.id === 'excalidraw'" class="film-scene v-excalidraw">
-              <svg viewBox="0 0 640 300" preserveAspectRatio="xMidYMid meet">
-                <g :class="on(1)" class="ex-node c1"><rect x="40" y="118" width="130" height="64" rx="14" pathLength="1" /><text x="105" y="156">Browser</text></g>
-                <path :class="on(2)" class="ex-arrow" d="M176 150 C198 146 214 153 238 150 M228 143 L239 150 L228 158" pathLength="1" />
-                <g :class="on(3)" class="ex-node c2"><rect x="246" y="118" width="130" height="64" rx="14" pathLength="1" /><text x="311" y="156">API</text></g>
-                <path :class="on(4)" class="ex-arrow" d="M382 138 C408 128 424 96 452 82 M440 80 L453 81 L447 93" pathLength="1" />
-                <g :class="on(5)" class="ex-node c3"><rect x="460" y="36" width="140" height="64" rx="14" pathLength="1" /><text x="530" y="74">Auth</text></g>
-                <path :class="on(6)" class="ex-arrow" d="M382 164 C408 176 424 206 452 220 M447 208 L453 221 L440 222" pathLength="1" />
-                <g :class="on(7)" class="ex-node c4"><rect x="460" y="200" width="140" height="64" rx="14" pathLength="1" /><text x="530" y="238">Sessions DB</text></g>
-              </svg>
-            </div>
-
-            <!-- Video: OpenFilm Studio preview + timeline -->
-            <div v-show="scene.id === 'video'" class="film-scene v-video">
-              <div class="vd-stage">
-                <div class="vd-frame" :class="on(1)">
-                  <span class="vd-badge" :class="on(5)">{{ zh ? 'Studio 已同步' : 'Studio synced' }}</span>
-                  <strong :class="on(2)">pi-webapp</strong>
-                  <em :class="on(3)">{{ zh ? '对话、代码、设计与视频' : 'Chat, code, design & video' }}</em>
-                  <span class="vd-bar"><i :class="on(6)"></i></span>
-                </div>
-              </div>
-              <div class="vd-tracks">
-                <div class="vd-track"><span class="vd-lbl">Video</span><span class="vd-bars"><i :class="on(2)" style="left: 2%; width: 38%"></i><i :class="on(4)" class="alt" style="left: 42%; width: 52%"></i></span></div>
-                <div class="vd-track"><span class="vd-lbl">Motion</span><span class="vd-bars"><i :class="on(3)" class="cyan" style="left: 10%; width: 58%"></i></span></div>
-                <div class="vd-track"><span class="vd-lbl">Audio</span><span class="vd-bars"><i :class="on(5)" class="mint" style="left: 2%; width: 88%"></i></span></div>
-              </div>
-            </div>
-
-            <!-- Terminal: the approval card, then the command and its output -->
-            <div v-show="scene.id === 'terminal'" class="film-scene v-terminal">
-              <pre><span>~/shop <b>main</b> $ <template v-if="step >= 3">npm test</template><em v-if="step < 4" class="tm-caret"></em></span>
-<span :class="on(4)" class="dim">&gt; vitest run</span>
-<span :class="on(5)"><u>✓</u> test/shipping.test.js <i>(4)</i></span>
-<span :class="on(6)"><u>✓</u> test/cart.test.js <i>(8)</i></span>
-<span :class="on(7)"> </span>
-<span :class="on(7)"><u>Tests  12 passed</u> <i>(12)</i></span></pre>
-              <div class="tm-approval" :class="{ on: step >= 1 && step < 3 }">
-                <strong>{{ approval.title }}</strong>
-                <code>npm test</code>
-                <span><b :class="{ hit: step >= 2 }">{{ approval.allow }}</b><i>{{ approval.deny }}</i></span>
-              </div>
-            </div>
-
-            <!-- Git: the changed file and its diff -->
-            <div v-show="scene.id === 'git'" class="film-scene v-git">
-              <div class="gt-files">
-                <span class="dimrow"><i style="width: 54%"></i></span>
-                <span :class="on(1)" class="gt-file">shipping.js <b>M</b></span>
-                <span class="dimrow"><i style="width: 66%"></i></span>
-                <span class="dimrow"><i style="width: 42%"></i></span>
-              </div>
-              <pre class="gt-diff"><span :class="on(2)" class="hunk">@@ -3,7 +3,7 @@ export function shippingFor(total)</span>
-<span :class="on(5)"><i>4</i>   const FREE_FROM = 50;</span>
-<span :class="on(3)" class="del"><i>5</i> - if (total &gt; FREE_FROM) return 0;</span>
-<span :class="on(4)" class="add"><i>5</i> + if (total &gt;= FREE_FROM) return 0;</span>
-<span :class="on(5)"><i>6</i>   return FLAT_RATE;</span>
-<span :class="on(5)"><i>7</i> }</span></pre>
-              <span class="gt-stat" :class="on(6)"><b>+1</b> <i>−1</i></span>
-            </div>
-
-            <!-- The floating message box -->
-            <div class="film-composer">
-              <span class="fc-orb"></span>
-              <span v-if="composer === 'working'" class="fc-text work">Pi <i>▸</i> <code>{{ scene.tool }}</code><em></em></span>
-              <span v-else-if="composer === 'done'" class="fc-text done"><u>✓</u> {{ scene.done }}</span>
-              <span v-else class="fc-text">{{ shown }}<em class="fc-caret"></em></span>
-              <span class="fc-send"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg></span>
-            </div>
-          </div>
+        <div class="studio-meta">
+          <p>{{ current.summary }}</p>
         </div>
-
-        <i class="film-cursor" :class="[`at-${cursor}`, { pressed }]"></i>
       </div>
     </div>
   </section>
