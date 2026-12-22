@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppFrame } from "#ui/layout/AppFrame.tsx";
-import { clampWidth, RIGHTBAR_MIN, RIGHTBAR_MAX_RATIO, SIDEBAR_AUTO_COLLAPSE } from "#ui/layout/columns.ts";
+import { clampWidth, MOBILE_BREAKPOINT, RIGHTBAR_MIN, RIGHTBAR_MAX_RATIO, SIDEBAR_AUTO_COLLAPSE } from "#ui/layout/columns.ts";
 import { SidebarRoot } from "#client/workspace/sidebar/SidebarRoot.tsx";
 import { PiLogo, ToastViewport, useErrorToast } from "#ui/primitives/index.ts";
 import { IconSettingsOutline14, IconSettingsOutline16 } from "#ui/primitives/icons/index.tsx";
@@ -82,9 +82,24 @@ export function PiApp() {
   const [composerFill, setComposerFill] = useState<ComposerFillRequest>();
   const composerFillSequence = useRef(0);
   useEffect(() => { setPreSendError(""); setComposerFill(undefined); }, [bridge.session?.sessionId]);
+  const [layout, setLayout] = useState<LayoutInfo>(() => ({
+    sidebar: 280,
+    viewportWidth: window.innerWidth,
+    sidebarDrawerOpen: false,
+    rightbar: null,
+    rightbarShown: false,
+    rightbarTrack: false,
+    rightbarFullscreen: false,
+    rightbarFocus: false,
+    rightbarInstant: false,
+  }));
   const { plugins: v1Plugins, errors: pluginErrors } = useWebPlugins(bridge.connection === "connected", bridge.session?.sessionId, bridge.plugins, bridge.pluginGeneration);
   const hostedCallbacks = useRef<{ openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> }>({});
-  const hosted = useHostedPlugins(bridge.connection === "connected", bridge.session?.sessionId, bridge.pluginGeneration, hostedCallbacks, locale);
+  // Mobile viewports (< MOBILE_BREAKPOINT) defer hidden background controllers;
+  // tool views and user-opened panels mount on demand without preloading heavy frames.
+  const hosted = useHostedPlugins(bridge.connection === "connected", bridge.session?.sessionId, bridge.pluginGeneration, hostedCallbacks, locale, {
+    mountControllers: layout.viewportWidth >= MOBILE_BREAKPOINT,
+  });
   useErrorToast("hosted-runtime", hosted.error);
   useErrorToast("plugin-load", pluginErrors.length ? `${t("插件加载失败", "Plugin load failed")}: ${pluginErrors.length}` : null, pluginErrors.join("\n"), t("诊断信息", "Diagnostics"));
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -114,17 +129,6 @@ export function PiApp() {
     setSettingsSection(undefined);
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"].pi-settings-sidebar')?.focus());
   }, []);
-  const [layout, setLayout] = useState<LayoutInfo>(() => ({
-    sidebar: 280,
-    viewportWidth: window.innerWidth,
-    sidebarDrawerOpen: false,
-    rightbar: null,
-    rightbarShown: false,
-    rightbarTrack: false,
-    rightbarFullscreen: false,
-    rightbarFocus: false,
-    rightbarInstant: false,
-  }));
   const lastSidebarWidth = useRef(280);
   const navigationLock = useRef(false);
   const [navigationBusy, setNavigationBusy] = useState(false);

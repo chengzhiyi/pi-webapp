@@ -826,11 +826,45 @@ test("plugin review decisions require authentication, origin and matching sessio
     const grammar = await fetch(`${url.origin}/${python.file}`);
     assert.equal(grammar.status, 200);
     assert.match(grammar.headers.get("content-type") ?? "", /javascript/);
+    assert.equal(grammar.headers.get("cache-control"), "private, max-age=31536000, immutable");
     assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
     assert.equal((await fetch(`${url.origin}/assets/style.css`)).status, 404);
     const bootstrapCss = await fetch(`${url.origin}/assets/bootstrap.css`);
     assert.equal(bootstrapCss.status, 200);
     assert.match(bootstrapCss.headers.get("content-type") ?? "", /text\/css/);
+    assert.equal(bootstrapCss.headers.get("cache-control"), "no-store");
     assert.equal((await fetch(`${url.origin}/assets/KaTeX_Main-Regular.woff2`)).status, 200);
+  } finally { await bridge.close(); }
+});
+
+test("content-addressed hosted plugin assets are privately immutable-cached while root HTML stays no-store", async () => {
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset(path) {
+        if (path.endsWith("/dist/controller.js")) {
+          return { bytes: Buffer.from("export {};\n"), mime: "text/javascript" };
+        }
+        return null;
+      },
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const rootRes = await fetch(`${url.origin}/`);
+    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.headers.get("cache-control"), "no-store");
+
+    const pluginAsset = await fetch(`${url.origin}/hosted-plugins/%40chengzhiyi%2Fpi-sheets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/dist/controller.js`);
+    assert.equal(pluginAsset.status, 200);
+    assert.equal(pluginAsset.headers.get("cache-control"), "private, max-age=31536000, immutable");
   } finally { await bridge.close(); }
 });

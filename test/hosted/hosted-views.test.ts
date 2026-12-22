@@ -60,6 +60,29 @@ test("every frame flushes even when another rejects; failed ready and offline pr
   offline.add({ identity: identity("offline"), ready: Promise.reject(new Error("offline")), adapter: {} as FrameAdapter });
   await assert.rejects(offline.flush("session"), /offline/);
 });
+test("a failed headless controller frame never blocks session flush while authoring frames still flush strictly", async () => {
+  const registry = new FrameRegistry();
+  const called: string[] = [];
+  const rejected = Promise.reject(new Error("Frame document timed out"));
+  rejected.catch(() => {});
+  registry.add({ identity: identity("slow-controller"), kind: "controller", ready: rejected, adapter: {} as FrameAdapter });
+  registry.add({ identity: identity("live-editor"), kind: "editor", ready: Promise.resolve(), adapter: { async call(method: string) { called.push(method); } } as unknown as FrameAdapter });
+  await registry.flush("session");
+  assert.deepEqual(called, ["flush"]);
+
+  // A controller disappearing mid-flush (e.g. auto-removed after mount timeout) must not trip the authoring view-change guard.
+  const transient = new FrameRegistry();
+  let release!: () => void;
+  let removeController!: () => void;
+  removeController = transient.add({
+    identity: identity("transient-controller"),
+    kind: "controller",
+    ready: new Promise<void>((_, reject) => { release = () => { removeController(); reject(new Error("Frame document timed out")); }; }),
+    adapter: {} as FrameAdapter,
+  });
+  transient.add({ identity: identity("editor"), kind: "editor", ready: Promise.resolve(), adapter: { async call() { release(); } } as unknown as FrameAdapter });
+  await transient.flush("session");
+});
 test("mount changes during flush reject rather than silently bypassing a new editor", async () => {
   const registry = new FrameRegistry();
   registry.add({ identity: identity("one"), ready: Promise.resolve(), adapter: { async call() { registry.add({ identity: identity("new"), ready: Promise.resolve(), adapter: {} as FrameAdapter }); } } as unknown as FrameAdapter });

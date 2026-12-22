@@ -382,7 +382,12 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (req.method === "GET" && asset) {
         try {
           const bytes = await readFile(join(webRoot, asset.path));
-          const headers: Record<string, string> = { "Content-Type": asset.type, "Cache-Control": "no-store" };
+          // Vite content-hashed static bundles under /assets/ are immutable; HTML (fresh per-request CSP nonce) and unhashed files stay no-store.
+          const immutableAsset = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)$/.test(path);
+          const headers: Record<string, string> = {
+            "Content-Type": asset.type,
+            "Cache-Control": immutableAsset ? "private, max-age=31536000, immutable" : "no-store",
+          };
           // Sandboxed preview frames (opaque `null` origin) load static ESM assets from `/assets/`.
           if (path.startsWith("/assets/") && req.headers.origin === "null") {
             headers["Access-Control-Allow-Origin"] = "null";
@@ -420,8 +425,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           if (!asset) { json(res, 404, { error: "插件资源不存在" }); return; }
           // Only capability-qualified local v2 documents may be framed. Parent CSP is unchanged.
           // Per-plugin policy (e.g. reviewed 'wasm-unsafe-eval'); default is the historical hosted CSP.
+          // URLs are capability-scoped and content-addressed by the package's SHA-256 digest, so private immutable caching is safe.
           res.setHeader("Content-Security-Policy", asset.csp ?? HOSTED_FRAME_CSP);
-          res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, no-store" });
+          res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" });
           res.end(asset.bytes);
         } catch { json(res, 404, { error: "插件资源不可用" }); }
         return;
