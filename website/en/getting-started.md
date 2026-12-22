@@ -42,7 +42,7 @@ Your default browser opens on that address. If it doesn't (a remote machine, an 
 
 On first start there is no model, so pi-webapp opens **Pi Settings → Models** with the title **Connect a model to begin**.
 
-![First run: Pi Settings opens on Models with an Add provider card](/images/first-run.png)
+![First run: Pi Settings opens on Models with an Add provider card](/images/first-run.webp)
 
 Pick whichever fits what you have:
 
@@ -67,7 +67,7 @@ The custom provider form accepts any OpenAI- or Anthropic-compatible URL, includ
 
 3. The reply streams in. The chat gets a title from your first message and appears under the workspace in the sidebar.
 
-![A conversation with a collapsed tool call and a reply](/images/conversation.png)
+![A conversation with a collapsed tool call and a reply](/images/conversation.webp)
 
 A finished reply with a **Usage** line under it is your confirmation that everything is connected. If you get an authentication or network error instead, see [Troubleshooting](./troubleshooting).
 

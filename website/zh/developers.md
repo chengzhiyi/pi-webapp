@@ -33,7 +33,7 @@ npm run desktop:package   # 在 desktop-release/ 下生成当前系统的安装�
 
 pi-webapp 以本地模块化宿主方式运行，自上而下分为五层：启动入口与运行外壳、共享 React 前端工作台、本地 Node 宿主服务端、能力插件与跨端契约（含 Excalidraw、OpenPencil、Video 等独立托管 Worker），以及底层 Pi SDK 与本地系统资源。
 
-![pi-webapp 五层系统架构图](/images/zh/architecture-zh.png)
+![pi-webapp 五层系统架构图](/images/zh/architecture-zh.webp)
 
 ## GitHub 上的工程文档
 

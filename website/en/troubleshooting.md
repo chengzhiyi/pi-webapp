@@ -36,7 +36,7 @@ On a remote machine, [forward the port](./security#remote-machines) instead of e
 
 **Cause.** You opened the address without its token, for example by typing `http://127.0.0.1:52395` and dropping the `#…` part. The message mentions `/web` because the same page is used by the Pi-terminal mode.
 
-![The page shown when the address has no token](/images/no-token.png)
+![The page shown when the address has no token](/images/no-token.webp)
 
 **Fix.** Run `npx pi-webapp status` (or `/web` in Pi) and open the **whole** address.
 

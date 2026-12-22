@@ -94,6 +94,15 @@ export default defineConfig({
   lastUpdated: true,
   sitemap: { hostname: siteUrl },
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
+  transformHead({ pageData }) {
+    if (pageData.relativePath === 'index.md' || pageData.filePath === 'en/index.md') {
+      return [['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/stage-3d.webp`, fetchpriority: 'high' }]];
+    }
+    if (pageData.relativePath === 'zh/index.md') {
+      return [['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/zh/stage-3d.webp`, fetchpriority: 'high' }]];
+    }
+    return [];
+  },
 
   // Publish website/en/ at the site root. website/zh/ is already at /zh/.
   // Internal engineering material lives under docs/ and stays on GitHub; the

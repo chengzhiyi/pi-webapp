@@ -30,7 +30,7 @@ Video 是基于 **OpenFilm** 的官方插件，**不随应用内置，也不会�
 
 在对话里打开右侧工具面板，在 **绘图与设计** 分组下选择 **Video**。内嵌的 **OpenFilm Studio** 支持将 [3D Stage](./3d) 导出的 3D 渲染镜头、透明 HTML 片头/字幕叠层与锁定的原声配乐轨（`<section locked>`）放进同一条多轨时间轴，直接拖动微调切点、淡入淡出和画面排版；切到全屏后也能通过右下角悬浮对话条继续让 Pi 协作修改。
 
-![全屏 OpenFilm Studio 正在剪辑三轨 3D 短片工程：V2 透明片头与字幕轨、V1 3D 实渲染视频轨、A1 锁定原声配乐轨与右侧属性检查器](/images/zh/video-studio.png)
+![全屏 OpenFilm Studio 正在剪辑三轨 3D 短片工程：V2 透明片头与字幕轨、V1 3D 实渲染视频轨、A1 锁定原声配乐轨与右侧属性检查器](/images/zh/video-studio.webp)
 
 由于 Studio 会同步并合并工作区里的外部改动，你可以放心继续让 Pi 修改文案、动画或节奏，同时保留自己在 Studio 中调整好的结果。
 

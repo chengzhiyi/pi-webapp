@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useData, withBase } from 'vitepress';
 
 const { lang } = useData();
@@ -27,7 +27,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: '3D Stage · 交互模式',
         title: '不只是渲染画面，车门、机盖与灯光直接点开交互',
         text: '内置《掌心的光》与新能源概念展厅双预设。锁定手工相机与物体变换后，Agent 只调你放行的参数，永不打乱构图。',
-        image: 'stage-3d-interact',
+        image: 'stage-3d-interact.thumb',
         link: '/3d',
         linkText: '查看 3D 舞台指南',
         span: 'wide',
@@ -37,7 +37,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'OpenFilm Studio',
         title: '3D 片段直通多轨剪辑，锁定音轨调字幕',
         text: '在 V1 拼装真实素材，V2 叠加透明标题与包装，A1 锁定配乐——边看时间轴预览边通过悬浮对话微调节奏。',
-        image: 'video-studio',
+        image: 'video-studio.thumb',
         link: '/video',
         linkText: '查看视频指南',
         span: 'tall',
@@ -47,8 +47,8 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'OpenPencil',
         title: '直接设计可交付的桌面与移动端界面',
         text: '真实多画板矢量设计、图层树与组件变体；Agent 批量搭建，手工微调随时一键撤销。',
-        image: 'openpencil',
-        file: '/images/openpencil.webp',
+        image: 'openpencil.thumb',
+        file: '/images/openpencil.thumb.webp',
         link: '/design',
         linkText: '查看设计指南',
         span: 'third',
@@ -58,7 +58,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'Sheets · Univer',
         title: '实时 Excel 公式 + 手改单元格冲突审阅',
         text: '多工作表自动联动公式，你手动修改过的假设单元格自动加锁保护，差异先审阅再写入。',
-        image: 'sheets-conflict',
+        image: 'sheets-conflict.thumb',
         link: '/sheets',
         linkText: '查看表格指南',
         span: 'third',
@@ -68,7 +68,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'Excalidraw',
         title: '四区域系统架构图与 CAS 防覆盖闭环',
         text: '让 Agent 梳理系统边界与时序流转，自己拖顺连线后继续对话迭代，架构图始终可控。',
-        image: 'diagram-editor',
+        image: 'diagram-editor.thumb',
         link: '/diagrams',
         linkText: '查看图表指南',
         span: 'third',
@@ -80,7 +80,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: '3D Stage · Interact Mode',
         title: 'Click doors, hoods & headlights in a live Three.js stage',
         text: 'Ships with Light in the Palm and EV Concept Showroom presets. Lock your camera and transforms so Agent edits never disturb your framing.',
-        image: 'stage-3d-interact',
+        image: 'stage-3d-interact.thumb',
         link: '/3d',
         linkText: 'Read 3D Stage guide',
         span: 'wide',
@@ -90,7 +90,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'OpenFilm Studio',
         title: 'Cut 3D renders on a real multi-track timeline',
         text: 'Combine V1 clips, V2 transparent overlays, and locked A1 audio while steering pacing and copy from floating chat.',
-        image: 'video-studio',
+        image: 'video-studio.thumb',
         link: '/video',
         linkText: 'Read Video guide',
         span: 'tall',
@@ -100,8 +100,8 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'OpenPencil',
         title: 'Design real desktop & mobile interfaces',
         text: 'Vector artboards, layer hierarchies, and component variants—Agent drafts fast, you refine pixels with instant Undo.',
-        image: 'openpencil',
-        file: '/images/openpencil.webp',
+        image: 'openpencil.thumb',
+        file: '/images/openpencil.thumb.webp',
         link: '/design',
         linkText: 'Read Design guide',
         span: 'third',
@@ -111,7 +111,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'Sheets · Univer',
         title: 'Live Excel formulas with conflict protection',
         text: 'Multi-sheet models recalculate live while hand-edited cells stay protected behind a clear review banner.',
-        image: 'sheets-conflict',
+        image: 'sheets-conflict.thumb',
         link: '/sheets',
         linkText: 'Read Sheets guide',
         span: 'third',
@@ -121,7 +121,7 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
         tag: 'Excalidraw',
         title: 'Multi-zone architecture diagrams with CAS guards',
         text: 'Draft system diagrams with your Agent and hand-tune spacing without losing manual layout work.',
-        image: 'diagram-editor',
+        image: 'diagram-editor.thumb',
         link: '/diagrams',
         linkText: 'Read Diagrams guide',
         span: 'third',
@@ -147,8 +147,54 @@ const workbenchTabs = computed<WorkbenchTab[]>(() => (zh.value
       { id: 'trajectory', label: 'Trajectory', image: 'trajectory', title: 'Transparent turn-by-turn audit trail', text: 'Inspect every tool call, payload, duration, and token count so agent work is never a black box.', link: '/conversation' },
     ]));
 
+const wbSrc = (tab: WorkbenchTab) => withBase(`${dir.value}${tab.image}.webp`);
+
 const activeWb = ref('conversation');
 const currentWb = computed(() => workbenchTabs.value.find((t) => t.id === activeWb.value) ?? workbenchTabs.value[0]);
+const targetWbSrc = computed(() => wbSrc(currentWb.value));
+
+const renderedWbSrc = ref(targetWbSrc.value);
+const renderedWbAlt = ref(`${currentWb.value.label}: ${currentWb.value.title}`);
+const isSwitchingWb = ref(false);
+const wbPreloadCache = new Map<string, Promise<void>>();
+let wbSwitchToken = 0;
+
+function warmWbImage(url: string): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  const cached = wbPreloadCache.get(url);
+  if (cached) return cached;
+  const task = new Promise<void>((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      img.decode().then(() => resolve(), () => resolve());
+    } else {
+      img.onload = () => resolve();
+      img.onerror = () => resolve();
+    }
+  });
+  wbPreloadCache.set(url, task);
+  return task;
+}
+
+watch(targetWbSrc, (nextUrl) => {
+  const nextAlt = `${currentWb.value.label}: ${currentWb.value.title}`;
+  if (typeof window === 'undefined' || nextUrl === renderedWbSrc.value) {
+    renderedWbSrc.value = nextUrl;
+    renderedWbAlt.value = nextAlt;
+    isSwitchingWb.value = false;
+    return;
+  }
+  const token = ++wbSwitchToken;
+  isSwitchingWb.value = true;
+  void warmWbImage(nextUrl).then(() => {
+    if (token !== wbSwitchToken) return;
+    renderedWbSrc.value = nextUrl;
+    renderedWbAlt.value = nextAlt;
+    isSwitchingWb.value = false;
+  });
+});
 </script>
 
 <template>
@@ -172,8 +218,10 @@ const currentWb = computed(() => workbenchTabs.value.find((t) => t.id === active
       >
         <div class="bento-media">
           <img
-            :src="withBase(item.file ?? `${dir}${item.image}.png`)"
+            :src="withBase(item.file ?? `${dir}${item.image}.webp`)"
             :alt="item.title"
+            width="960"
+            height="573"
             loading="lazy"
             decoding="async"
           />
@@ -207,23 +255,29 @@ const currentWb = computed(() => workbenchTabs.value.find((t) => t.id === active
         :aria-selected="tab.id === activeWb"
         :class="{ on: tab.id === activeWb }"
         @click="activeWb = tab.id"
+        @pointerenter="warmWbImage(wbSrc(tab))"
+        @focus="warmWbImage(wbSrc(tab))"
       >
         {{ tab.label }}
       </button>
     </div>
 
-    <figure class="home-window">
+    <figure class="home-window" :class="{ switching: isSwitchingWb }">
       <div class="home-window-bar" aria-hidden="true">
         <i></i><i></i><i></i>
         <span>pi-webapp · {{ currentWb.label }}</span>
       </div>
-      <img
-        :key="currentWb.image"
-        :src="withBase(`${dir}${currentWb.image}.png`)"
-        :alt="`${currentWb.label}: ${currentWb.title}`"
-        loading="lazy"
-        decoding="async"
-      />
+      <div class="home-window-stage">
+        <div v-if="isSwitchingWb" class="studio-loading-bar" aria-hidden="true"></div>
+        <img
+          :src="renderedWbSrc"
+          :alt="renderedWbAlt"
+          width="1800"
+          height="1075"
+          loading="lazy"
+          decoding="async"
+        />
+      </div>
     </figure>
     <p class="home-caption">
       <strong>{{ currentWb.title }}</strong>

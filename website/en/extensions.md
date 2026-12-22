@@ -53,7 +53,7 @@ Skills also appear as `skill:<name>` entries in the conversation's [command menu
 
 Click **Plugins** in the sidebar, under **New session**. The page has two groups, and a refresh button reads the latest state of both.
 
-![The Plugins page](/images/plugins.png)
+![The Plugins page](/images/plugins.webp)
 
 ### Built-in capabilities {#built-in-capabilities}
 
