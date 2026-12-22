@@ -93,6 +93,8 @@ export interface WorkspaceView {
   title: string;
   /** Computed availability, absent in older records. */
   available?: boolean;
+  /** Managed scratch workspace backing directory-free Quick Chats. */
+  scratch?: boolean;
 }
 export interface SubagentSessionView {
   parentSessionId: string | null;
