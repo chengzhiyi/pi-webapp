@@ -13,8 +13,9 @@ export class FrameAdapter {
   readonly identity: HostedViewIdentity;
   private host: FrameHostCall;
   private timeoutMs: number;
-  constructor(frame: HTMLIFrameElement, identity: HostedViewIdentity, host: FrameHostCall, timeoutMs = 10_000) {
-    this.frame = frame; this.identity = identity; this.host = host; this.timeoutMs = timeoutMs;
+  private loadTimeoutMs: number;
+  constructor(frame: HTMLIFrameElement, identity: HostedViewIdentity, host: FrameHostCall, timeoutMs = 10_000, loadTimeoutMs = timeoutMs === 10_000 ? 30_000 : timeoutMs) {
+    this.frame = frame; this.identity = identity; this.host = host; this.timeoutMs = timeoutMs; this.loadTimeoutMs = loadTimeoutMs;
   }
   async connect(url: string, mount: HostedMount): Promise<void> {
     if (this.disposed || this.port) throw new Error("Frame already connected or disposed");
@@ -24,7 +25,7 @@ export class FrameAdapter {
     for (const key of ["pluginId", "generation", "mountId"] as const) target.searchParams.set(key, String(this.identity[key]));
     const connection = ++this.connection;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => finish(new Error("Frame document timed out")), this.timeoutMs);
+      const timer = setTimeout(() => finish(new Error("Frame document timed out")), this.loadTimeoutMs);
       const finish = (error?: Error) => { clearTimeout(timer); this.frame.removeEventListener("load", load); this.frame.removeEventListener("error", failed); this.cancelLoad = null; error ? reject(error) : resolve(); };
       const failed = () => finish(new Error("Frame document failed"));
       const load = () => finish();
@@ -79,7 +80,7 @@ export class FrameAdapter {
   }
 }
 
-interface RegisteredFrame { identity: HostedViewIdentity; ready: Promise<unknown>; adapter: FrameAdapter; afterFlush?(): Promise<void>; toolCallId?: string; retire?(): Promise<void> }
+interface RegisteredFrame { identity: HostedViewIdentity; ready: Promise<unknown>; adapter: FrameAdapter; afterFlush?(): Promise<void>; toolCallId?: string; retire?(): Promise<void>; kind?: HostedMount["kind"] }
 /** No controller-only shortcut: hidden editors and all streaming tool frames participate. */
 export class FrameRegistry {
   private frames = new Set<RegisteredFrame>();
@@ -132,10 +133,21 @@ export class FrameRegistry {
   }
   async flush(sessionId: string) {
     const frames = [...this.frames].filter(frame => frame.identity.sessionId === sessionId);
-    const results = await Promise.allSettled(frames.map(async frame => { await frame.ready; await frame.adapter.call("flush"); await frame.afterFlush?.(); }));
+    const results = await Promise.allSettled(frames.map(async frame => {
+      if (frame.kind === "controller") {
+        // Headless controller frames hold no user authoring state; mount/RPC failures
+        // surface via view toast and must never block chat send or session navigation.
+        try { await frame.ready; await frame.adapter.call("flush"); await frame.afterFlush?.(); }
+        catch { return; }
+        return;
+      }
+      await frame.ready; await frame.adapter.call("flush"); await frame.afterFlush?.();
+    }));
     const failed = results.find(result => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
-    if (frames.length !== [...this.frames].filter(frame => frame.identity.sessionId === sessionId).length || frames.some(frame => !this.frames.has(frame))) throw new Error("Plugin views changed during flush; retry without losing your prompt");
+    const authoring = frames.filter(frame => frame.kind !== "controller");
+    const currentAuthoring = [...this.frames].filter(frame => frame.identity.sessionId === sessionId && frame.kind !== "controller");
+    if (authoring.length !== currentAuthoring.length || authoring.some(frame => !this.frames.has(frame))) throw new Error("Plugin views changed during flush; retry without losing your prompt");
   }
 }
 export const hostedFrames = new FrameRegistry();

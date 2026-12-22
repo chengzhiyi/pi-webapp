@@ -133,8 +133,11 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
       viewRecovered(card.pluginId, owner);
     })();
     ready.current = work;
-    const remove = hostedFrames.add({ identity, ready: work, adapter: frame, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
-    void work.catch(report);
+    const remove = hostedFrames.add({ identity, ready: work, adapter: frame, kind: mount.kind, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
+    void work.catch(cause => {
+      if (mount.kind === "controller") remove();
+      report(cause);
+    });
     return () => {
       alive = false; remove(); adapter.current = null; viewClient.current = null;
       // Navigation/tab closure preflushes through FrameRegistry; generation changes freeze first.
