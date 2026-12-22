@@ -25,6 +25,22 @@ function hasLinuxChooser(pathValue: string | undefined): boolean {
   return false;
 }
 
+const LOOPBACK_REMOTE_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+/**
+ * Returns true when an HTTP request came from a remote/proxied browser (e.g., mobile via Pi Hub,
+ * reverse proxy, or P2P tunnel) where launching a native OS picker on the host display would be
+ * unreachable by the user.
+ */
+export function isRemoteDirectoryRequest(
+  headers: Record<string, string | string[] | undefined>,
+  remoteAddress?: string,
+): boolean {
+  if (headers["x-forwarded-for"] || headers.forwarded || headers.via) return true;
+  if (remoteAddress && !LOOPBACK_REMOTE_ADDRESSES.has(remoteAddress)) return true;
+  return false;
+}
+
 /** Use the host display only for an attended local launch. */
 export function directoryPickerKind(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PickerKind {
   if (env.SSH_CONNECTION || env.SSH_TTY) return "browse";

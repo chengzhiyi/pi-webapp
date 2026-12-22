@@ -8,7 +8,7 @@ import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type Conf
 import { contentBlocks, projectSession, sessionTitleFromPrompt, sessionSummaryFromBranch, PAUSED_ENTRY, type SessionMeta, type ViewMessage } from "../sessions/view.ts";
 import { MessageTimingTracker } from "../sessions/message-timing.ts";
 import { projectSessionTree } from "../sessions/tree.ts";
-import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
+import { WorkspaceRegistry, workspaceRegistryPath, scratchWorkspacePath, ensureScratchWorkspaceDirectory, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
 import { SideChatManager } from "../sessions/side-chat.ts";
 import { applyGitCoAuthorGuideline } from "../sessions/git-coauthor.ts";
@@ -233,7 +233,15 @@ function activeSession(sessionId: string) {
 }
 
 async function workspaceList(): Promise<WorkspaceListView> {
-  const items = (shared.workspaces?.list() ?? []).map((workspace) => ({ ...workspace }));
+  const scratchPath = await workspaceDirectory(scratchWorkspacePath(getAgentDir())).catch(() => null);
+  const rawItems = (shared.workspaces?.list() ?? []).map((workspace) => ({
+    ...workspace,
+    ...(scratchPath !== null && workspace.path === scratchPath ? { scratch: true } : {}),
+  }));
+  const items = [
+    ...rawItems.filter((workspace) => workspace.scratch),
+    ...rawItems.filter((workspace) => !workspace.scratch),
+  ];
   const activeId = shared.activeWorkspaceId;
   const active = sessionMeta();
   const current = shared.current;
@@ -803,6 +811,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               try { return await selectWorkspace(workspace.id, true); }
               catch (error) { await publishWorkspaces(); throw error; }
             },
+            async newQuickChat() {
+              const scratchDir = await ensureScratchWorkspaceDirectory(getAgentDir());
+              const workspace = await shared.workspaces!.add(scratchDir, false);
+              try { return await selectWorkspace(workspace.id, true); }
+              catch (error) { await publishWorkspaces(); throw error; }
+            },
             async selectWorkspace(id) { await selectWorkspace(id); },
             async newSessionInWorkspace(id) { return selectWorkspace(id, true); },
             async removeWorkspace(id) {
@@ -1198,6 +1212,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             },
           };
           host.addWorkspace = shared.lifecycle.wrap(host.addWorkspace);
+          if (host.newQuickChat) host.newQuickChat = shared.lifecycle.wrap(host.newQuickChat);
           host.selectWorkspace = shared.lifecycle.wrap(host.selectWorkspace);
           host.newSessionInWorkspace = shared.lifecycle.wrap(host.newSessionInWorkspace);
           host.removeWorkspace = shared.lifecycle.wrap(host.removeWorkspace);

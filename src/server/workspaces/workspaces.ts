@@ -140,3 +140,14 @@ export class WorkspaceRegistry {
 export function workspaceRegistryPath(agentDir: string): string {
   return join(agentDir, "pi-web", "workspaces.json");
 }
+
+/** Dedicated clean directory backing directory-free Quick Chats (isolated from project files and AGENTS.md). */
+export function scratchWorkspacePath(agentDir: string): string {
+  return join(agentDir, "pi-web", "scratch");
+}
+
+export async function ensureScratchWorkspaceDirectory(agentDir: string): Promise<string> {
+  const dir = scratchWorkspacePath(agentDir);
+  await mkdir(dir, { recursive: true });
+  return realpath(dir);
+}

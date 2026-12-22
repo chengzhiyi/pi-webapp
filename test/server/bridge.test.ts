@@ -869,3 +869,64 @@ test("content-addressed hosted plugin assets are privately immutable-cached whil
     assert.equal(pluginAsset.headers.get("cache-control"), "private, max-age=31536000, immutable");
   } finally { await bridge.close(); }
 });
+
+test("proxied/remote directory requests fall back to web browse and reject host-local OS pickers; quick-chat starts a scratch session", async () => {
+  let quickChats = 0;
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    async newQuickChat() {
+      quickChats += 1;
+      return `scratch-session-${quickChats}`;
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+
+    const viaCapability = await fetch(`${url.origin}/api/directory/capability`, {
+      headers: { Authorization: headers.Authorization, Via: "1.1 pi-link" },
+    });
+    assert.equal(viaCapability.status, 200);
+    assert.equal((await viaCapability.json()).kind, "browse");
+
+    const xffCapability = await fetch(`${url.origin}/api/directory/capability`, {
+      headers: { Authorization: headers.Authorization, "X-Forwarded-For": "203.0.113.9" },
+    });
+    assert.equal(xffCapability.status, 200);
+    assert.equal((await xffCapability.json()).kind, "browse");
+
+    const remotePick = await fetch(`${url.origin}/api/directory/pick`, {
+      method: "POST",
+      headers: { ...headers, Via: "2.0 Caddy" },
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(remotePick.status, 409);
+
+    const unauthorizedQuickChat = await fetch(`${url.origin}/api/workspace/quick-chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: url.origin },
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(unauthorizedQuickChat.status, 401);
+
+    const wrongOriginQuickChat = await fetch(`${url.origin}/api/workspace/quick-chat`, {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(wrongOriginQuickChat.status, 403);
+
+    const quickChat = await fetch(`${url.origin}/api/workspace/quick-chat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    assert.equal(quickChat.status, 202);
+    assert.deepEqual(await quickChat.json(), { accepted: true, sessionId: "scratch-session-1" });
+    assert.equal(quickChats, 1);
+  } finally { await bridge.close(); }
+});

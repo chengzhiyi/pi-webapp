@@ -50,6 +50,9 @@ export async function getSubagentHistory(workspaceId: string, id: string, signal
   return get<ViewMessage[]>(`/api/subagent-history?${new URLSearchParams({ workspaceId, id })}`, signal);
 }
 
+import { isLoopbackHostname } from "./loopback-host.ts";
+export { isLoopbackHostname } from "./loopback-host.ts";
+
 export function usePiBridge() {
   const locale = useLocale();
   const [session, setSession] = useState<SessionView | null>(null);
@@ -259,6 +262,10 @@ export function usePiBridge() {
 
   useEffect(() => {
     if (connection !== "connected") return;
+    if (typeof window !== "undefined" && !isLoopbackHostname(window.location.hostname)) {
+      setDirectoryPickerKind("browse");
+      return;
+    }
     let active = true;
     void get<{ kind: DirectoryPickerKind }>("/api/directory/capability").then((value) => { if (active) setDirectoryPickerKind(value.kind); }).catch(() => { if (active) setDirectoryPickerKind("browse"); });
     return () => { active = false; };
@@ -381,6 +388,10 @@ export function usePiBridge() {
     async addWorkspace(path: string, create: boolean) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return (await post("/api/workspace/add", { sessionId: session.sessionId, path, create }) as { sessionId?: string }).sessionId;
+    },
+    async newQuickChat() {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      return (await post("/api/workspace/quick-chat", { sessionId: session.sessionId }) as { sessionId?: string }).sessionId;
     },
     async selectWorkspace(id: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));

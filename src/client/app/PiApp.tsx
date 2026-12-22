@@ -176,10 +176,14 @@ export function PiApp() {
   const projectPicker = {
     items: bridge.workspaces.items, navigationBusy, directoryPickerKind: bridge.directoryPickerKind,
     pickDirectory: bridge.pickDirectory, listDirectory: bridge.listDirectory, createDirectory: bridge.createDirectory,
-    async changeProject(target: { id: string } | { path: string }) {
+    async changeProject(target: { id: string } | { path: string } | { quickChat: true }) {
       let sessionId: string | undefined;
       await navigate(async () => {
-        sessionId = await ("id" in target ? bridge.newSessionInWorkspace(target.id) : bridge.addWorkspace(target.path, false));
+        sessionId = await ("quickChat" in target
+          ? bridge.newQuickChat()
+          : "id" in target
+            ? bridge.newSessionInWorkspace(target.id)
+            : bridge.addWorkspace(target.path, false));
       });
       return sessionId;
     },
@@ -368,6 +372,7 @@ export function PiApp() {
       navigationBusy={navigationBusy}
       connected={bridge.connection === "connected" && bridge.session !== null}
       onAdd={(path, create) => navigate(() => bridge.addWorkspace(path, create))}
+      onQuickChat={() => navigate(() => bridge.newQuickChat())}
       directoryPickerKind={bridge.directoryPickerKind}
       pickDirectory={bridge.pickDirectory}
       listDirectory={bridge.listDirectory}

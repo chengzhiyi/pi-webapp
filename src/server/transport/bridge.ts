@@ -11,7 +11,7 @@ import type { SideChatConfigUpdate, SideChatOpenOptions } from "../sessions/side
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
-import { directoryPickerKind, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
+import { directoryPickerKind, isRemoteDirectoryRequest, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, imageContent, saveAttachment, type UploadedAttachment } from "../attachments/attachments.ts";
 import { ProviderLoginController, type LoginMethod, type ProviderView } from "../models/provider-login.ts";
 import { validCustomProviderInput, type CustomProviderInput } from "../models/custom-provider.ts";
@@ -81,6 +81,7 @@ export interface BridgeHost {
   newSession(sessionId: string): Promise<void>;
   workspaces(): Promise<WorkspaceListView>;
   addWorkspace(path: string, create: boolean): Promise<string | void>;
+  newQuickChat?(): Promise<string | void>;
   selectWorkspace(id: string): Promise<void>;
   newSessionInWorkspace(id: string): Promise<string | void>;
   removeWorkspace(id: string): Promise<void>;
@@ -632,7 +633,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         return;
       }
       if (req.method === "GET" && path === "/api/directory/capability") {
-        json(res, 200, { kind: pickerKind }); return;
+        json(res, 200, { kind: isRemoteDirectoryRequest(req.headers, req.socket.remoteAddress) ? "browse" : pickerKind }); return;
       }
       if (req.method === "GET" && path === "/api/events") {
         let initial: SessionView;
@@ -652,7 +653,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         streams.add(res, { type: "snapshot", session: initial });
         return;
       }
-      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
+      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
         if (!originMatches) {
           json(res, 403, { error: "来源不匹配" });
           return;
@@ -849,7 +850,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             json(res, 202, { accepted: true }); return;
           }
           if (path === "/api/directory/pick") {
-            if (pickerKind !== "native") { json(res, 409, { error: "本地目录选择器不可用" }); return; }
+            if (pickerKind !== "native" || isRemoteDirectoryRequest(req.headers, req.socket.remoteAddress)) { json(res, 409, { error: "本地目录选择器不可用" }); return; }
             const controller = new AbortController();
             res.once("close", () => controller.abort());
             json(res, 200, { path: await pickNativeDirectory(controller.signal) }); return;
@@ -872,6 +873,11 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               json(res, 400, { error: "工作区路径无效" }); return;
             }
             const sessionId = await host.addWorkspace(body.path, body.create);
+            json(res, 202, { accepted: true, sessionId }); return;
+          }
+          if (path === "/api/workspace/quick-chat") {
+            if (!host.newQuickChat) { json(res, 501, { error: "当前服务不支持临时对话" }); return; }
+            const sessionId = await host.newQuickChat();
             json(res, 202, { accepted: true, sessionId }); return;
           }
           if (path === "/api/workspace/select" || path === "/api/workspace/remove" || path === "/api/workspace/new-session") {

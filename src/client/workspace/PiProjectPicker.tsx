@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { WorkspaceChip, workspaceLabel } from "#client/conversation/view/EmptyHero.tsx";
-import { IconFolderClose16, IconProjectAddOutline16, useErrorToast } from "#ui/primitives/index.ts";
+import { IconFolderClose16, IconNewChatOutline16, IconProjectAddOutline16, useErrorToast } from "#ui/primitives/index.ts";
 import { IconCheckOutline16 } from "#ui/primitives/icons/index.tsx";
 import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
 import { localize as t } from "#ui/locale/preference.ts";
@@ -9,7 +9,7 @@ import { PiDirectoryBrowser } from "./PiDirectoryBrowser.tsx";
 import type { DirectoryListing, DirectoryPickerKind, WorkspaceListView } from "../bridge/pi-bridge.ts";
 import css from "./pi-workspaces.module.css";
 
-export type ProjectTarget = { id: string } | { path: string };
+export type ProjectTarget = { id: string } | { path: string } | { quickChat: true };
 export interface ProjectPickerOptions {
   items: WorkspaceListView["items"];
   navigationBusy: boolean;
@@ -36,7 +36,9 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
   const menuId = useId();
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const current = options.items.find(item => item.path === cwd);
-  const label = current?.title || (cwd ? workspaceLabel(cwd) : t("Pi 工作区", "Pi workspace"));
+  const displayName = (item: WorkspaceListView["items"][number]) => item.scratch ? t("临时对话", "Quick chat") : item.title;
+  const label = current ? displayName(current) : (cwd ? workspaceLabel(cwd) : t("Pi 工作区", "Pi workspace"));
+  const chipTitle = current?.scratch ? t("临时对话（不绑定项目目录）", "Quick chat (no project folder)") : (cwd || t("切换项目目录", "Switch project directory"));
   const title = t("切换项目目录", "Switch project directory");
   const busy = disabled || picking || options.navigationBusy;
   const visible = open && !busy;
@@ -80,7 +82,7 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
   };
 
   return <>
-    <WorkspaceChip label={label} ref={trigger} title={cwd || title} aria-label={`${title} · ${label}`} aria-expanded={visible}
+    <WorkspaceChip label={label} ref={trigger} title={chipTitle} aria-label={`${title} · ${label}`} aria-expanded={visible}
       aria-controls={visible ? menuId : undefined} disabled={busy || (!options.items.length && options.directoryPickerKind === null)}
       onClick={() => { if (open) close(); else setOpen(true); }}
       onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); } }} />
@@ -98,16 +100,18 @@ export function PiProjectPicker({ options, cwd, disabled, onChange }: {
       }}>
       <div className={css.projectMenuList}>
       {options.items.map(item => <button key={item.id} type="button" role="menuitemradio" aria-checked={item.id === current?.id}
-        tabIndex={-1} title={item.path} disabled={item.available === false} className={`${css.menuItem} ${css.menuItemNeutral}`}
+        tabIndex={-1} title={item.scratch ? t("临时对话（不绑定项目目录）", "Quick chat (no project folder)") : item.path} disabled={item.available === false} className={`${css.menuItem} ${css.menuItemNeutral}`}
         onClick={() => { close(); if (item.id !== current?.id) void onChange({ id: item.id }).catch(() => {}); }}>
-        <IconFolderClose16 /><span className={css.projectMenuLabel}><span>{item.title}</span></span>
+        {item.scratch ? <IconNewChatOutline16 /> : <IconFolderClose16 />}<span className={css.projectMenuLabel}><span>{displayName(item)}</span></span>
         {item.id === current?.id && <IconCheckOutline16 />}
       </button>)}
-      {options.directoryPickerKind !== null && <>
-        {options.items.length > 0 && <div role="separator" className={css.menuSeparator} />}
+      {options.items.length > 0 && <div role="separator" className={css.menuSeparator} />}
+      <button type="button" role="menuitem" tabIndex={-1} className={`${css.menuItem} ${css.menuItemNeutral}`}
+        onClick={() => { close(); void onChange({ quickChat: true }).catch(() => {}); }}><IconNewChatOutline16 />{t("开启临时对话", "Start quick chat")}</button>
+      {options.directoryPickerKind !== null && (
         <button type="button" role="menuitem" tabIndex={-1} className={`${css.menuItem} ${css.menuItemNeutral}`}
           onClick={() => { void browseForProject(); }}><IconProjectAddOutline16 />{t("浏览其他目录…", "Browse for a directory…")}</button>
-      </>}
+      )}
       </div>
     </MenuSurface>, document.body)}
     <PiDirectoryBrowser open={browse} busy={busy} listDirectory={options.listDirectory} createDirectory={options.createDirectory}
