@@ -48,7 +48,7 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 **Prompt the product → watch screens land live → lock layers, preview interactively, or undo.** Ask for a full desktop SaaS dashboard, a companion mobile app, or an interactive component set. Changes appear live on the [OpenPencil](https://github.com/open-pencil/open-pencil) canvas with auto-layout frames, live component variants, an instant **Undo** toast, and an **Agent** access panel where you control exactly which layers Pi may touch.
 
-[![Fullscreen OpenPencil canvas displaying the Aura Studio dark desktop dashboard and Aura Mobile companion with interactive toggle variants, Agent revision history, and Undo banner](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![Fullscreen OpenPencil canvas displaying the LUMINA 04 luxury dark editorial product website desktop landing page and synchronized mobile web artboard alongside Agent revision history and layer lock controls](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
 *Real OpenPencil plugin UI displaying a desktop SaaS dashboard (`1080 × 700`) and companion mobile app (`360 × 700`) with scripted turns, not a live model transcript. Click for full size.*
 
@@ -89,14 +89,14 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 ### Sheets: model live Excel formulas and protect hand-edited cells
 
-**Import CSV/XLSX → compute real formulas → merge updates without overwriting.** Turn raw local `.csv` or `.xlsx` files into structured multi-tab financial or operational models with real Excel formulas (`=SUM`, `=SUMIF`, `=IF`, cross-sheet rollups) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit locks automatically; follow-up Agent batches pause in a conflict diff banner so you can merge safe updates while keeping your overrides untouched.
+**Import CSV/XLSX → compute real formulas → merge updates without overwriting.** Turn raw local `.csv` or `.xlsx` files into structured multi-tab financial or operational models with real Excel formulas (`=SUM`, `=SUMIF`, `=IF`, cross-sheet rollups) on the [Univer Sheets](https://univer.ai/) canvas. Any cell you edit locks automatically; follow-up Agent batches pause in a centered conflict review modal (with a compact toolbar badge to reopen anytime) so you can merge safe updates without crowding the grid.
 
-[![Fullscreen Sheets editor showing a 12-line Q4 SaaS Revenue and Unit Economics model with live MRR and margin formulas plus the conflict banner protecting two hand-edited cells](assets/readme/sheets.png)](assets/readme/sheets.png)
+[![Fullscreen Sheets editor showing a 12-line Q4 SaaS Revenue and Unit Economics model with live MRR and margin formulas plus the centered floating conflict review modal protecting two hand-edited cells](assets/readme/sheets.png)](assets/readme/sheets.png)
 
-*Real Sheets plugin UI with a seeded Q4 SaaS Revenue & Unit Economics model and conflict-protection banner, not a live model transcript. Click for full size.*
+*Real Sheets plugin UI with a seeded Q4 SaaS Revenue & Unit Economics model and floating conflict review modal, not a live model transcript. Click for full size.*
 
 - **Raw files stay local:** import workspace `.csv` / `.xlsx` / `.pisheet` files without uploading sensitive spreadsheets to cloud spreadsheet apps; all bundled assets load offline.
-- **Protected manual edits:** hand-edited cells lock automatically with an explicit **Apply non-conflicting changes / Keep original** diff banner and per-cell unlock controls (**N protected**).
+- **Protected manual edits:** hand-edited cells lock automatically with a centered **Conflict Review Modal** (**Apply non-conflicting changes / Keep original**), a compact toolbar conflict pill, and per-cell unlock controls (**N protected**).
 - **Formula-preserving export:** export `.xlsx` (retaining live Excel formulas and cached values), `.csv`, or `.pisheet` back to `sheets/` in your workspace.
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-sheets` (**Sheets**) in **Plugins → Official plugins**. Built on Apache-2.0 Univer Sheets core and MIT ExcelJS; not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/sheets.md).
