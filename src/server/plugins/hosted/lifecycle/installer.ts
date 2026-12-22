@@ -17,6 +17,7 @@ import { satisfiesHost, stableVersion, supportedHostVersion } from "../catalog/v
 export interface InstalledHostedVersion { version: string; digest: string; integrity: string; directory: string; installedAt: string }
 interface InstallationIndex { schema: 1; revision: number; versions: Record<string, InstalledHostedVersion[]> }
 interface InstallJournal { schema: 1; pluginId: string; next: InstalledHostedVersion }
+interface DevSourceRecord { contentHash?: string; version?: string; versions?: string[] }
 export interface InstallerOptions {
   root: string;
   hostVersion: string;
@@ -262,6 +263,11 @@ export class HostedPluginInstaller {
       return await this.installArchive(id, bytes, integrity, version, signal);
     } finally { await rm(probe, { recursive: true, force: true }); }
   }
+  private assertCompatible(plugin: OfficialPlugin, pkg: HostedPackage): void {
+    if (!satisfiesHost(this.hostVersion, pkg.manifest.hostRange)) throw new HostedPluginError("incompatible_plugin", `Package hostRange ${pkg.manifest.hostRange} does not include host ${this.hostVersion}`);
+    const missing = plugin.requiredCapabilities.filter(c => !pkg.manifest.capabilities.includes(c));
+    if (missing.length) throw new HostedPluginError("incompatible_plugin", `Package lacks required capabilities: ${missing.join(", ")}`);
+  }
   /** Developer-trusted package DIRECTORY (explicit opt-in via PI_WEBAPP_HOSTED_DEV_ROOTS / hosted-dev.json, never the registry).
    * package.json + dist/ are snapshotted into staging and then pass the identical identity, resource-hash, manifest, capability and
    * host-range validation as an archive. Only "immutable version / must come from a tgz" is relaxed: the installer assigns a fresh,
@@ -274,12 +280,13 @@ export class HostedPluginInstaller {
       try {
         const { contentHash, packageJson } = await snapshotDevPackage(directory, staging); signal?.throwIfAborted();
         const sourcesPath = join(this.root, "dev-sources.json");
-        const sources = await readJson<Record<string, { contentHash: string; version: string }>>(sourcesPath) ?? {};
+        const sources = await readJson<Record<string, DevSourceRecord>>(sourcesPath) ?? {};
         const known = sources[id], installed = index.versions[id] ?? [];
-        const same = known?.contentHash === contentHash ? installed.find(v => v.version === known.version) : undefined;
+        const same = known?.contentHash === contentHash && typeof known.version === "string" ? installed.find(v => v.version === known.version) : undefined;
         if (same) {
           const pkg = await validateHostedPackage(this.path(same), id);
           if (pkg.digest !== same.digest) throw new HostedPluginError("resource_changed", "Installed package integrity changed");
+          this.assertCompatible(plugin, pkg);
           return pkg;
         }
         const base = typeof packageJson.version === "string" ? stableVersion(packageJson.version) : null;
@@ -289,14 +296,39 @@ export class HostedPluginInstaller {
         const version = `${base.major}.${base.minor}.${patch}`;
         await writeFile(join(staging, "package.json"), JSON.stringify({ ...packageJson, version }, null, 2), { flag: "wx", mode: 0o600 });
         const pkg = await validateHostedPackage(staging, id);
-        if (!satisfiesHost(this.hostVersion, pkg.manifest.hostRange)) throw new HostedPluginError("incompatible_plugin", `Package hostRange ${pkg.manifest.hostRange} does not include host ${this.hostVersion}`);
-        const missing = plugin.requiredCapabilities.filter(c => !pkg.manifest.capabilities.includes(c));
-        if (missing.length) throw new HostedPluginError("incompatible_plugin", `Package lacks required capabilities: ${missing.join(", ")}`);
+        this.assertCompatible(plugin, pkg);
         const integrity = "sha512-" + createHash("sha512").update(contentHash).digest("base64");
         const committed = await this.commitStaged(id, index, staging, pkg, integrity, signal);
-        sources[id] = { contentHash, version }; await atomicJson(sourcesPath, sources);
+        const history = new Set([...(known?.versions ?? []), ...(typeof known?.version === "string" ? [known.version] : []), version]);
+        sources[id] = { contentHash, version, versions: [...history] }; await atomicJson(sourcesPath, sources);
         return committed;
       } finally { await rm(staging, { recursive: true, force: true }); }
+    }, 10_000);
+  }
+  /** Versions minted locally by `installDevDirectory` (synthetic timestamp patches that must not block switching back to npm releases). */
+  async devVersions(id: string): Promise<Set<string>> {
+    const sources = await readJson<Record<string, DevSourceRecord>>(join(this.root, "dev-sources.json"));
+    const entry = sources?.[id];
+    const versions = new Set<string>();
+    if (typeof entry?.version === "string") versions.add(entry.version);
+    if (Array.isArray(entry?.versions)) {
+      for (const v of entry.versions) if (typeof v === "string") versions.add(v);
+    }
+    return versions;
+  }
+  /** Clear the cached dev content-hash entry for `id` so the next dev sync snapshots fresh from disk.
+   * Previously minted dev version numbers are retained so switching off dev mode can still recognize them. */
+  async clearDevCache(id: string): Promise<void> {
+    officialPlugin(id, this.catalog);
+    await withStorageLock(this.root, async () => {
+      const sourcesPath = join(this.root, "dev-sources.json");
+      const sources = await readJson<Record<string, DevSourceRecord>>(sourcesPath);
+      const entry = sources?.[id];
+      if (!sources || !entry) return;
+      const history = new Set([...(entry.versions ?? []), ...(typeof entry.version === "string" ? [entry.version] : [])]);
+      if (history.size) sources[id] = { versions: [...history] };
+      else delete sources[id];
+      await atomicJson(sourcesPath, sources);
     }, 10_000);
   }
   async load(id: string, version: string): Promise<HostedPackage> {

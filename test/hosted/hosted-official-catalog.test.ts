@@ -5,15 +5,22 @@ import { join } from "node:path";
 import { parseCatalog, parseCatalogEntry } from "../../src/server/plugins/hosted/catalog/catalog-schema.ts";
 import { DEFAULT_POLICIES, OFFICIAL_ENTRIES, OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
-const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets", STAGE3D = "@chengzhiyi/pi-3d";
+const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets", STAGE3D = "@chengzhiyi/pi-3d", DOCS = "@chengzhiyi/pi-docs";
 const invalid = (pattern: RegExp) => (error: unknown) => (error as { code?: string }).code === "invalid_catalog" && pattern.test((error as Error).message);
 // biome-ignore lint/suspicious/noExplicitAny: these tests deliberately corrupt arbitrary nested fields.
 type Loose = Record<string, any>;
 const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!) as unknown as Loose;
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
-  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [[EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"], [PENCIL, "OpenPencil", "design", "0.0.2"], [VIDEO, "Video", "video", "0.1.0"], [SHEETS, "Sheets", undefined, "0.1.0"], [STAGE3D, "3D Stage", "design", "0.1.0"]]);
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D]);
+  assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [
+    [EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"],
+    [PENCIL, "OpenPencil", "design", "0.0.2"],
+    [VIDEO, "Video", "video", "0.1.2"],
+    [SHEETS, "Sheets", undefined, "0.1.0"],
+    [STAGE3D, "3D Stage", "design", "0.1.3"],
+    [DOCS, "Docs", undefined, "0.1.0"],
+  ]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
 
@@ -22,12 +29,15 @@ test("official policies keep their reviewed capabilities and design launcher met
     tools: { excalidraw_read_me: "reference", excalidraw_create_view: "view", diagram_reference: "reference", diagram_create: "create", diagram_read: "read", diagram_patch: "patch" },
     readonlyActions: ["read", "reference"], actions: ["list", "new", "open", "import", "get", "focus", "sync", "initialize", "accept", "reject", "save"], checkpointActions: ["sync", "get", "list"],
     contribution: { entry: { label: "Excalidraw", description: { zh: "绘制流程图和手绘草图", en: "Draw diagrams and freehand sketches" }, kind: "workspace", category: "design" }, panels: ["workspace", "editor"], artifactTools: ["excalidraw_create_view", "diagram_create", "diagram_patch"],
-      toolViews: ["excalidraw_create_view", "diagram_create", "diagram_patch"], panelAlias: { prefix: "diagram:", kind: "editor", title: "Excalidraw" } },
+      toolViews: ["excalidraw_create_view", "diagram_create", "diagram_patch"], panelAlias: { prefix: "diagram:", kind: "editor", title: "Excalidraw" },
+      fileHandlers: [{ extensions: [".excalidraw"], mode: "default", panelKind: "editor" }] },
+    workspace: { files: [{ extension: ".excalidraw", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "diagrams" }] },
   });
   assert.deepEqual(DEFAULT_POLICIES.get(PENCIL), {
     tools: { pencil_read_me: "reference", pencil_status: "status", pencil_inspect: "inspect", pencil_render: "render", pencil_apply_changes: "apply" },
     readonlyActions: ["reference", "status", "inspect", "render"], actions: ["list", "get", "accept", "reject", "revert", "save", "open", "import", "upload", "create", "rename", "selection", "sync", "lock"], checkpointActions: ["get", "list", "sync", "create"],
-    contribution: { entry: { label: "OpenPencil", description: { zh: "设计界面与组件", en: "Design interfaces and components" }, kind: "workspace", category: "design" }, panels: ["workspace", "editor"], artifactTools: ["pencil_apply_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "OpenPencil" } },
+    contribution: { entry: { label: "OpenPencil", description: { zh: "设计界面与组件", en: "Design interfaces and components" }, kind: "workspace", category: "design" }, panels: ["workspace", "editor"], artifactTools: ["pencil_apply_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "OpenPencil" },
+      fileHandlers: [{ extensions: [".fig"], mode: "default", panelKind: "editor" }] },
     browser: { wasm: true }, workspace: { files: [{ extension: ".fig", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "designs" }] }, runtime: { invokeTimeoutMs: 120_000 },
   });
   assert.deepEqual(DEFAULT_POLICIES.get(SHEETS), {
@@ -41,6 +51,10 @@ test("official policies keep their reviewed capabilities and design launcher met
       artifactTools: ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
       toolViews: [],
       panelAlias: { prefix: "sheet:", kind: "editor", title: "Sheets" },
+      fileHandlers: [
+        { extensions: [".pisheet", ".xlsx"], mode: "default", panelKind: "editor" },
+        { extensions: [".csv"], mode: "option", panelKind: "editor" },
+      ],
     },
     browser: { allow: ["clipboard-read", "clipboard-write"] },
     workspace: {
@@ -62,9 +76,12 @@ test("official policies keep their reviewed capabilities and design launcher met
       scene3d_patch: "patch",
       scene3d_save: "save",
       scene3d_video_handoff: "video_handoff",
+      scene3d_inspect_world: "inspect_world",
+      scene3d_look: "look",
+      scene3d_bundle: "bundle",
     },
-    readonlyActions: ["guide", "read", "video_handoff"],
-    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+    readonlyActions: ["guide", "read", "video_handoff", "inspect_world", "look"],
+    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
     checkpointActions: ["sync", "get", "list"],
     contribution: {
       entry: { label: "3D Stage", description: { zh: "3D 交互舞台、动效编排与视频导出", en: "Interactive 3D stage, motion & video export" }, kind: "workspace", category: "design" },
@@ -72,20 +89,97 @@ test("official policies keep their reviewed capabilities and design launcher met
       artifactTools: ["scene3d_create", "scene3d_patch"],
       toolViews: [],
       panelAlias: { prefix: "scene3d:", kind: "editor", title: "3D Stage" },
+      fileHandlers: [{ extensions: [".pi3d"], mode: "default", panelKind: "editor" }],
     },
-    browser: { allow: ["clipboard-write", "fullscreen"] },
+    browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".glb", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".png", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".jpg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".jpeg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".webp", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".hdr", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".webm", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".mp3", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".ogg", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".m4a", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
+      ],
+    },
+    runtime: { invokeTimeoutMs: 120_000 },
+    downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"], maxBytes: 64 * 1024 * 1024 },
+    recovery: { draftPrefix: "pi-3d:", draftExtension: ".pi3d" },
+  });
+  assert.deepEqual(DEFAULT_POLICIES.get(VIDEO), {
+    tools: {
+      video_open: "open",
+      video_look: "look",
+      video_render: "render",
+      video_job: "job",
+      video_manual: "manual",
+      video_qa: "qa",
+      video_tts_sync: "tts_sync",
+      video_audio_mix: "audio_mix",
+      video_captions_patch: "captions_patch",
+      video_dual_aspect: "dual_aspect",
+      video_render_scene3d: "render_scene3d",
+      video_voice_direct: "voice_direct",
+      video_cancel: "cancel_job",
+    },
+    readonlyActions: ["look", "job", "manual", "qa"],
+    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+    checkpointActions: [],
+    contribution: {
+      entry: { label: "Video", description: { zh: "视频", en: "Video" }, kind: "workspace", category: "design" },
+      panels: ["workspace"],
+      artifactTools: [],
+      toolViews: [],
+      panelAlias: { prefix: "video:", kind: "workspace", title: "Video" },
+    },
+    browser: { media: true, frames: ["studio"], allow: ["microphone", "clipboard-write", "fullscreen"] },
+    jobs: { toolchain: "openfilm", commands: ["open", "look", "render", "manual"], services: ["studio"] },
+    runtime: { invokeTimeoutMs: 180_000 },
+    downloads: { extensions: ["mp4", "webm", "wav", "mp3", "vtt", "srt", "ass", "png", "json"], maxBytes: 64 * 1024 * 1024 },
+  });
+  assert.deepEqual(DEFAULT_POLICIES.get(DOCS), {
+    tools: {
+      doc_guide: "guide",
+      doc_read: "read",
+      doc_create: "create_tool",
+      doc_patch: "patch",
+      doc_comment_reply: "comment_reply",
+      doc_save: "save_tool",
+    },
+    readonlyActions: ["guide", "read"],
+    actions: ["list", "list_workspace_files", "get", "create", "open", "sync", "rename", "save", "delete", "reload_disk", "add_comment", "reply_comment", "resolve_comment", "delete_comment", "resolve_suggestion", "revert", "upload", "production_links"],
+    checkpointActions: ["sync", "get", "list"],
+    contribution: {
+      entry: { label: "Docs", description: { zh: "纯净协作文档、划词 AI 改写与红绿修订", en: "Focused collaborative docs, AI rewrites & red/green suggestions" }, kind: "workspace", category: "workspace" },
+      panels: ["workspace", "editor"],
+      artifactTools: ["doc_create", "doc_patch", "doc_save"],
+      toolViews: [],
+      panelAlias: { prefix: "doc:", kind: "editor", title: "Docs" },
+      fileHandlers: [
+        { extensions: [".pidoc"], mode: "default", panelKind: "editor" },
+        { extensions: [".md", ".markdown"], mode: "option", panelKind: "editor" },
+      ],
+    },
+    browser: { allow: ["clipboard-read", "clipboard-write"] },
+    workspace: {
+      files: [
+        { extension: ".md", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
+        { extension: ".markdown", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
+        { extension: ".pidoc", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
+        { extension: ".json", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
       ],
     },
     runtime: { invokeTimeoutMs: 60_000 },
-    downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"], maxBytes: 64 * 1024 * 1024 },
-    recovery: { draftPrefix: "pi-3d:", draftExtension: ".pi3d" },
+    downloads: { extensions: ["md", "html", "pidoc", "json"] },
+    recovery: { draftPrefix: "pi-doc:", draftExtension: ".pidoc" },
   });
 });
 
@@ -113,10 +207,15 @@ test("the validator rejects malformed entries with the field that is wrong", () 
   reject(e => { e.policy.checkpointActions = ["delete"]; }, /checkpointActions lists "delete", which is not one of its actions/);
   reject(e => { e.policy.contribution.artifactTools = ["pencil_delete"]; }, /artifactTools lists "pencil_delete", which is not one of its tools/);
   reject(e => { e.policy.contribution.entry.category = "custom"; }, /entry\.category must be/);
+  reject(e => { e.policy.contribution.fileHandlers = [{ extensions: ["fig"], mode: "default", panelKind: "editor" }]; }, /fileHandlers\[0\]\.extensions\[0\] has an invalid format/);
+  reject(e => { e.policy.contribution.fileHandlers = [{ extensions: [".fig"], mode: "always", panelKind: "editor" }]; }, /fileHandlers\[0\]\.mode must be/);
+  reject(e => { e.policy.contribution.fileHandlers = [{ extensions: [".fig"], mode: "default", panelKind: "missing" }]; }, /fileHandlers\[0\]\.panelKind lists "missing"/);
+  reject(e => { e.policy.contribution.fileHandlers = [{ extensions: [".fig"], mode: "default" }, { extensions: [".fig"], mode: "option" }]; }, /duplicates extension "\.fig"/);
   reject(e => { e.policy.workspace.files[0].maxBytes = 64 * 1024 * 1024 + 1; }, /files\[0\]\.maxBytes must be an integer/);
   reject(e => { e.policy.workspace.files[0].extension = "fig"; }, /files\[0\]\.extension has an invalid format/);
   reject(e => { e.policy.runtime.invokeTimeoutMs = 999_999; }, /invokeTimeoutMs must be an integer from 1000 to 180000/);
   reject(e => { e.policy.browser.wasm = "yes"; }, /browser\.wasm must be a boolean/);
+  reject(e => { e.policy.browser.media = "yes"; }, /browser\.media must be a boolean/);
   reject(e => { e.policy.secrets = { token: { provider: "github", scope: "repo", createUrl: "https://evil.example/new" } }; }, /createUrl must be an https URL on github\.com/);
   assert.doesNotThrow(() => parseCatalogEntry(entry(), where));
 });
@@ -155,7 +254,7 @@ test("host source names no plugin outside the data file (Excalidraw's legacy-dra
     for (const item of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, item.name);
       if (item.isDirectory()) await walk(path);
-      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil|pi-sheets|pi-3d/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
+      else if (/\.(ts|tsx|mjs|js)$/.test(item.name) && /pi-github|pi-pencil|pi-sheets|pi-3d|pi-docs|pi-canvas/.test(await readFile(path, "utf8"))) offenders.push(path.slice(root.length));
     }
   };
   await walk(root);

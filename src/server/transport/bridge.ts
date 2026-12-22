@@ -6,11 +6,12 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/registry/preferences.ts";
-import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { SideChatConfigUpdate, SideChatOpenOptions } from "../sessions/side-chat.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
-import { directoryPickerKind, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
+import { directoryPickerKind, isRemoteDirectoryRequest, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, imageContent, saveAttachment, type UploadedAttachment } from "../attachments/attachments.ts";
 import { ProviderLoginController, type LoginMethod, type ProviderView } from "../models/provider-login.ts";
 import { validCustomProviderInput, type CustomProviderInput } from "../models/custom-provider.ts";
@@ -25,7 +26,8 @@ import { buildId } from "#contracts/build-info.ts";
 import type { PromptDelivery, QueuedPromptAction } from "#contracts/bridge-contract.ts";
 import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
-import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers } from "../plugins/hosted/views/routes.ts";
+import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
+import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
 
 import { readAssetManifest } from "./web-assets.ts";
 import { EventSubscribers } from "./event-subscribers.ts";
@@ -79,6 +81,7 @@ export interface BridgeHost {
   newSession(sessionId: string): Promise<void>;
   workspaces(): Promise<WorkspaceListView>;
   addWorkspace(path: string, create: boolean): Promise<string | void>;
+  newQuickChat?(): Promise<string | void>;
   selectWorkspace(id: string): Promise<void>;
   newSessionInWorkspace(id: string): Promise<string | void>;
   removeWorkspace(id: string): Promise<void>;
@@ -86,6 +89,13 @@ export interface BridgeHost {
   subagentHistory?(workspaceId: string, id: string): Promise<SessionView["messages"] | null>;
   renameSession?(workspaceId: string, id: string, path: string, name: string): Promise<void>;
   deleteSession?(workspaceId: string, id: string, path: string): Promise<void>;
+  sideChatList?(parentSessionId: string): SideChatView[];
+  sideChatEnsure?(parentSessionId: string, sideChatId?: string, options?: SideChatOpenOptions): Promise<SideChatView>;
+  sideChatSend?(parentSessionId: string, sideChatId: string | undefined, text: string, options?: SideChatOpenOptions, correlation?: ErrorCorrelation): Promise<SideChatView>;
+  sideChatAbort?(sideChatId: string): Promise<SideChatView | null>;
+  sideChatReset?(parentSessionId: string, sideChatId: string | undefined, options?: SideChatOpenOptions): Promise<SideChatView>;
+  sideChatConfigure?(parentSessionId: string, sideChatId: string, update: SideChatConfigUpdate): Promise<SideChatView>;
+  sideChatClose?(sideChatId: string): Promise<void>;
 }
 
 export interface Bridge {
@@ -151,6 +161,97 @@ function publishedLoopbackOrigin(authority: string | undefined): string | undefi
   try { return new URL(`http://${authority}`).origin; } catch { return undefined; }
 }
 
+async function serveHostedWorkspaceAsset(
+  hosted: HostedBridgeHandlers | undefined,
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawPath: string,
+): Promise<void> {
+  const isHead = req.method === "HEAD";
+  const baseHeaders: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Accept-Ranges": "bytes",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": HOSTED_WORKSPACE_ASSET_CSP,
+  };
+  const replyError = (status: number, error: string, extraHeaders: Record<string, string> = {}) => {
+    const headers = { ...baseHeaders, ...extraHeaders };
+    if (isHead) {
+      res.writeHead(status, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(status, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error }));
+  };
+  if (!hosted?.workspaceAsset) {
+    replyError(404, "插件工作区资源不存在");
+    return;
+  }
+  let opened: HostedWorkspaceAssetStream | null;
+  try {
+    opened = await hosted.workspaceAsset(rawPath);
+  } catch (error) {
+    const detail = hostedHttpFailure(error);
+    const status = detail.status === 400 || detail.status === 403 ? detail.status : 404;
+    const message = detail.status === 400 ? "插件工作区路径无效" : detail.status === 403 ? "插件工作区资源访问被拒绝" : "插件工作区资源不可用";
+    replyError(status, message);
+    return;
+  }
+  if (!opened) {
+    replyError(404, "插件工作区资源不存在");
+    return;
+  }
+  const rangeHeader = req.headers.range;
+  let start = 0;
+  let end = opened.size - 1;
+  let status = 200;
+  const responseHeaders: Record<string, string> = {
+    ...baseHeaders,
+    "Content-Type": opened.mime,
+  };
+  if (rangeHeader !== undefined) {
+    const range = parseByteRange(rangeHeader, opened.size);
+    if (!range.ok) {
+      await opened.handle.close().catch(() => {});
+      res.writeHead(416, { ...baseHeaders, "Content-Range": `bytes */${opened.size}` });
+      res.end();
+      return;
+    }
+    start = range.start;
+    end = range.end;
+    status = 206;
+    responseHeaders["Content-Range"] = `bytes ${start}-${end}/${opened.size}`;
+    responseHeaders["Content-Length"] = String(end - start + 1);
+  } else {
+    responseHeaders["Content-Length"] = String(opened.size);
+  }
+  if (isHead || opened.size === 0) {
+    await opened.handle.close().catch(() => {});
+    res.writeHead(status, responseHeaders);
+    res.end();
+    return;
+  }
+  res.writeHead(status, responseHeaders);
+  const stream = opened.handle.createReadStream({ start, end, autoClose: true });
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    stream.destroy();
+    void opened.handle.close().catch(() => {});
+  };
+  res.once("close", () => {
+    if (!res.writableEnded) cleanup();
+  });
+  stream.once("error", () => {
+    cleanup();
+    if (!res.destroyed) res.destroy();
+  });
+  stream.pipe(res);
+}
+
 async function listen(server: Server, requestedPort: number, listenHost: string): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -203,12 +304,45 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       try { return host.hosted?.hasActiveViews?.() ?? false; }
       catch { return true; }
     })();
+    const hasActiveHostedJobs = (() => {
+      try { return host.hosted?.hasActiveJobs?.() ?? false; }
+      catch { return true; }
+    })();
     const activeLogins = Boolean(logins.getActive());
     const subscriberCount = streams.size;
-    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || activeLogins || restarting || preparingUpdate;
-    return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, activeLogins, subscriberCount };
+    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || hasActiveHostedJobs || activeLogins || restarting || preparingUpdate;
+    return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, hasActiveHostedJobs, activeLogins, subscriberCount };
   };
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
+  const versionTimeoutMs = options.versionCheckTimeoutMs ?? 3000;
+  const probeVersionIo = async (route: string, correlation: ErrorCorrelation): Promise<{ stalled: true; activity: ReturnType<typeof runtimeActivity> } | { stalled: false; current: string | null }> => {
+    if (!host.selfUpdate?.runningVersion) return { stalled: false, current: null };
+    const timeoutSentinel = Symbol("io_stalled");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = host.selfUpdate.runningVersion();
+      void pending.catch(() => {});
+      const current = await Promise.race([
+        pending,
+        new Promise<typeof timeoutSentinel>((resolveTimeout) => {
+          timer = setTimeout(() => resolveTimeout(timeoutSentinel), versionTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (current === timeoutSentinel) {
+        const activity = runtimeActivity();
+        console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "bridge_health_io_stalled", level: "error", pid: process.pid, timeoutMs: versionTimeoutMs, idle: activity.idle, subscriberCount: activity.subscriberCount }));
+        telemetry.breadcrumb("health_io_stalled", { ...correlation, route, timeoutMs: versionTimeoutMs, idle: activity.idle });
+        return { stalled: true, activity };
+      }
+      return { stalled: false, current };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const replyIoStalled = (res: ServerResponse, activity: ReturnType<typeof runtimeActivity>, error: string) => {
+    json(res, 503, { error, code: "io_stalled", idle: activity.idle, subscriberCount: activity.subscriberCount });
+  };
   const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;
   let origin = "";
   let restarting = false;
@@ -257,11 +391,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (req.method === "GET" && asset) {
         try {
           const bytes = await readFile(join(webRoot, asset.path));
-          const headers: Record<string, string> = { "Content-Type": asset.type, "Cache-Control": "no-store" };
+          // Vite content-hashed static bundles under /assets/ are immutable; HTML (fresh per-request CSP nonce) and unhashed files stay no-store.
+          const immutableAsset = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)$/.test(path);
+          const headers: Record<string, string> = {
+            "Content-Type": asset.type,
+            "Cache-Control": immutableAsset ? "private, max-age=31536000, immutable" : "no-store",
+          };
           // Sandboxed preview frames (opaque `null` origin) load static ESM assets from `/assets/`.
-          if (path.startsWith("/assets/") && req.headers.origin === "null") {
-            headers["Access-Control-Allow-Origin"] = "null";
+          // Always emit `Vary: Origin` on `/assets/` so cached same-origin bundles are never reused
+          // for `Origin: null` frames without `Access-Control-Allow-Origin: null`.
+          if (path.startsWith("/assets/")) {
             headers.Vary = "Origin";
+            if (req.headers.origin === "null") headers["Access-Control-Allow-Origin"] = "null";
           }
           res.writeHead(200, headers);
           res.end(path === "/" ? bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`) : bytes);
@@ -282,14 +423,22 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         res.end(MERMAID_RENDERER_DOCUMENT);
         return;
       }
-      if (req.method === "GET" && path.startsWith("/hosted-plugins/")) {
+      if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/hosted-plugins/")) {
+        const rawTarget = req.url ?? "/";
+        const rawPath = rawTarget.startsWith("/") ? rawTarget.split(/[?#]/, 1)[0]! : path;
+        if (isHostedWorkspaceAssetPath(rawPath)) {
+          await serveHostedWorkspaceAsset(host.hosted, req, res, rawPath);
+          return;
+        }
+        if (req.method !== "GET") { json(res, 404, { error: "未找到" }); return; }
         try {
           const asset = await host.hosted?.asset(path);
           if (!asset) { json(res, 404, { error: "插件资源不存在" }); return; }
           // Only capability-qualified local v2 documents may be framed. Parent CSP is unchanged.
           // Per-plugin policy (e.g. reviewed 'wasm-unsafe-eval'); default is the historical hosted CSP.
+          // URLs are capability-scoped and content-addressed by the package's SHA-256 digest, so private immutable caching is safe.
           res.setHeader("Content-Security-Policy", asset.csp ?? HOSTED_FRAME_CSP);
-          res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, no-store" });
+          res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" });
           res.end(asset.bytes);
         } catch { json(res, 404, { error: "插件资源不可用" }); }
         return;
@@ -334,6 +483,116 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
         return;
       }
+      if (path.startsWith("/api/workspace-assets/blobs/")) {
+        const hash = path.slice("/api/workspace-assets/blobs/".length);
+        if (!/^[a-f0-9]{64}$/.test(hash)) { json(res, 400, { error: "无效的 sha256 哈希" }); return; }
+        const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
+        if (req.method === "GET") {
+          try {
+            const opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
+            if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
+            res.writeHead(200, {
+              "Content-Type": opened.mime,
+              "Content-Length": String(opened.size),
+              "Cache-Control": "private, max-age=31536000, immutable",
+              "X-Content-Type-Options": "nosniff",
+            });
+            const stream = opened.handle.createReadStream();
+            stream.on("error", () => { void opened.handle.close().catch(() => {}); if (!res.writableEnded) res.end(); });
+            stream.on("end", () => { void opened.handle.close().catch(() => {}); });
+            stream.pipe(res);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+        if (req.method === "POST") {
+          try {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            const MAX_BLOB_UPLOAD = 128 * 1024 * 1024;
+            for await (const chunk of req) {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              total += buf.length;
+              if (total > MAX_BLOB_UPLOAD) { json(res, 413, { error: "资产对象超过大小限制" }); return; }
+              chunks.push(buf);
+            }
+            const result = await host.hosted?.putWorkspaceBlob?.(hash, sessionId, Buffer.concat(chunks));
+            if (!result) { json(res, 503, { error: "资产服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+      }
+      if (path === "/api/workflow-jobs/dispatch" && req.method === "POST") {
+        let body: unknown;
+        try { body = await readJson(req, 2 * 1024 * 1024); }
+        catch { json(res, 400, { error: "工作流任务请求无效" }); return; }
+        try {
+          const result = await host.hosted?.workflowJobDispatch?.((body ?? {}) as Record<string, unknown>);
+          if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
+      }
+      if (path.startsWith("/api/workflow-jobs/")) {
+        const rest = path.slice("/api/workflow-jobs/".length);
+        const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
+        if (req.method === "POST" && rest.endsWith("/cancel")) {
+          const jobId = decodeURIComponent(rest.slice(0, -"/cancel".length));
+          try {
+            const result = await host.hosted?.workflowJobCancel?.(jobId, sessionId);
+            if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+        if (req.method === "GET" && rest && !rest.includes("/")) {
+          const jobId = decodeURIComponent(rest);
+          try {
+            const result = await host.hosted?.workflowJobStatus?.(jobId, sessionId);
+            if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
+            json(res, 200, result);
+          } catch (error) {
+            const result = hostedHttpFailure(error);
+            json(res, result.status, result.body);
+          }
+          return;
+        }
+      }
+      if (path === "/api/peers/remote-open" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        let body: Record<string, unknown>;
+        try { body = (await readJson(req, 64 * 1024)) as Record<string, unknown>; }
+        catch { json(res, 400, { error: "远端打开请求无效" }); return; }
+        const peerId = typeof body?.peerId === "string" ? body.peerId.trim() : "";
+        const assetPath = typeof body?.path === "string" ? body.path.trim() : "";
+        if (!peerId || !assetPath) { json(res, 400, { error: "缺少 peerId 或 path" }); return; }
+        try {
+          const result = await host.hosted?.resolveRemoteOpen?.({
+            sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+            peerId,
+            path: assetPath,
+            pluginHint: typeof body.pluginHint === "string" ? body.pluginHint : undefined,
+          });
+          if (!result) { json(res, 503, { error: "未配置本机 Peer Adapter" }); return; }
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
+      }
       if (req.method === "GET" && path === "/api/telemetry/config") {
         json(res, 200, telemetry.config.browser); return;
       }
@@ -341,37 +600,26 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         json(res, 200, runtimeActivity()); return;
       }
       if (req.method === "GET" && path === "/api/update/version") {
-        const versionTimeoutMs = options.versionCheckTimeoutMs ?? 3000;
-        const timeoutSentinel = Symbol("io_stalled");
-        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          let current: string | null | typeof timeoutSentinel = null;
-          if (host.selfUpdate) {
-            const pending = host.selfUpdate.runningVersion();
-            void pending.catch(() => {});
-            current = await Promise.race([
-              pending,
-              new Promise<typeof timeoutSentinel>((resolveTimeout) => {
-                timer = setTimeout(() => resolveTimeout(timeoutSentinel), versionTimeoutMs);
-                timer.unref?.();
-              }),
-            ]);
-          }
-          if (current === timeoutSentinel) {
-            const activity = runtimeActivity();
-            console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "bridge_health_io_stalled", level: "error", pid: process.pid, timeoutMs: versionTimeoutMs, idle: activity.idle, subscriberCount: activity.subscriberCount }));
-            telemetry.breadcrumb("health_io_stalled", { ...correlation, route: path, timeoutMs: versionTimeoutMs, idle: activity.idle });
-            json(res, 503, { error: "本地文件 I/O 无响应，后台可能已卡死", code: "io_stalled", idle: activity.idle, subscriberCount: activity.subscriberCount });
+          const probe = await probeVersionIo(path, correlation);
+          if (probe.stalled) {
+            replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死");
             return;
           }
-          json(res, 200, { current, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) });
+          json(res, 200, { current: probe.current, desktopProtocolVersion, ...(host.selfUpdate?.launcherIdentity ? { launcher: host.selfUpdate.launcherIdentity(), desktopHandoffProtocol: host.selfUpdate.launcherIdentity().handoffProtocol } : {}) });
         }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "无法读取版本"); }
-        finally { clearTimeout(timer); }
         return;
       }
       if (req.method === "GET" && path === "/api/update") {
-        try { json(res, 200, await host.selfUpdate?.check() ?? { canRestart: false, reason: "当前扩展不支持在线升级" }); }
+        try {
+          const probe = await probeVersionIo(path, correlation);
+          if (probe.stalled) {
+            replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再检查更新。");
+            return;
+          }
+          json(res, 200, await host.selfUpdate?.check() ?? { canRestart: false, reason: "当前扩展不支持在线升级" });
+        }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "检查更新失败"); }
         return;
       }
@@ -445,6 +693,17 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
         return;
       }
+      if (req.method === "GET" && path === "/api/side-chat") {
+        const parentSessionId = new URL(req.url ?? path, origin).searchParams.get("parentSessionId") ?? "";
+        try {
+          const current = meta();
+          const target = parentSessionId || current.sessionId;
+          json(res, 200, { chats: host.sideChatList?.(target) ?? [] });
+        } catch (error) {
+          fail(error, 400, error instanceof Error ? error.message : "无法读取侧边对话");
+        }
+        return;
+      }
       if (req.method === "GET" && path === "/api/plugin-management") {
         try { json(res, 200, pluginRegistry.inventory(await externalCatalog())); }
         catch (cause) { fail(cause, 503, "插件目录不可用"); }
@@ -484,7 +743,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         return;
       }
       if (req.method === "GET" && path === "/api/directory/capability") {
-        json(res, 200, { kind: pickerKind }); return;
+        json(res, 200, { kind: isRemoteDirectoryRequest(req.headers, req.socket.remoteAddress) ? "browse" : pickerKind }); return;
       }
       if (req.method === "GET" && path === "/api/events") {
         let initial: SessionView;
@@ -504,7 +763,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         streams.add(res, { type: "snapshot", session: initial });
         return;
       }
-      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
+      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
         if (!originMatches) {
           json(res, 403, { error: "来源不匹配" });
           return;
@@ -592,12 +851,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!("channel" in body) || (body.channel !== "stable" && body.channel !== "alpha")) { json(res, 400, { error: "更新通道无效" }); return; }
             if (!host.selfUpdate?.setChannel) { json(res, 409, { error: "当前后台不支持更新偏好，请先升级" }); return; }
+            const probe = await probeVersionIo(path, correlation);
+            if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
             json(res, 200, await host.selfUpdate.setChannel(body.channel));
             return;
           }
           if (path === "/api/update/cancel") {
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
             if (!host.selfUpdate?.cancel) { json(res, 409, { error: "当前后台不支持取消更新" }); return; }
+            if (!preparingUpdate) {
+              const probe = await probeVersionIo(path, correlation);
+              if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
+            }
             await host.selfUpdate.cancel();
             json(res, 200, { cancelled: true, dataPreserved: true }); return;
           }
@@ -619,6 +884,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             const confirm = (reasons: string[]) => json(res, 409, { error: reasons.join("；"), reason: "update_confirm_required" });
             const pending = pluginRegistry.restartConfirmations();
             if (pending.length && !force) { confirm(pending); return; }
+            // Probe disk I/O before entering preparingUpdate so a stalled backend fails fast
+            // instead of hanging indefinitely in "Installing..." and locking out retries.
+            const probe = await probeVersionIo(path, correlation);
+            if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再升级。"); return; }
             // Downloads own staged code only. Current chats and plugin management
             // remain available until the short, reversible restart checkpoint.
             preparingUpdate = true;
@@ -691,7 +960,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             json(res, 202, { accepted: true }); return;
           }
           if (path === "/api/directory/pick") {
-            if (pickerKind !== "native") { json(res, 409, { error: "本地目录选择器不可用" }); return; }
+            if (pickerKind !== "native" || isRemoteDirectoryRequest(req.headers, req.socket.remoteAddress)) { json(res, 409, { error: "本地目录选择器不可用" }); return; }
             const controller = new AbortController();
             res.once("close", () => controller.abort());
             json(res, 200, { path: await pickNativeDirectory(controller.signal) }); return;
@@ -714,6 +983,11 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               json(res, 400, { error: "工作区路径无效" }); return;
             }
             const sessionId = await host.addWorkspace(body.path, body.create);
+            json(res, 202, { accepted: true, sessionId }); return;
+          }
+          if (path === "/api/workspace/quick-chat") {
+            if (!host.newQuickChat) { json(res, 501, { error: "当前服务不支持临时对话" }); return; }
+            const sessionId = await host.newQuickChat();
             json(res, 202, { accepted: true, sessionId }); return;
           }
           if (path === "/api/workspace/select" || path === "/api/workspace/remove" || path === "/api/workspace/new-session") {
@@ -782,6 +1056,47 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               await host.deleteSession(body.workspaceId, body.id, body.path);
             }
             json(res, 202, { accepted: true }); return;
+          }
+          if (path.startsWith("/api/side-chat/")) {
+            const input = body as Record<string, unknown>;
+            const sideChatId = typeof input.sideChatId === "string" && input.sideChatId.trim() && input.sideChatId.length <= 200 ? input.sideChatId.trim() : undefined;
+            const mode = input.mode === "chat" || input.mode === "readonly" ? input.mode as SideChatMode : undefined;
+            if (input.mode !== undefined && !mode) { json(res, 400, { error: "侧边对话模式无效" }); return; }
+            if (input.includeParentContext !== undefined && typeof input.includeParentContext !== "boolean") { json(res, 400, { error: "上下文选项无效" }); return; }
+            const includeParentContext = typeof input.includeParentContext === "boolean" ? input.includeParentContext : undefined;
+            const provider = typeof input.provider === "string" && input.provider.trim() ? input.provider.trim() : undefined;
+            const modelId = typeof input.modelId === "string" && input.modelId.trim() ? input.modelId.trim() : undefined;
+            const thinkingLevel = typeof input.thinkingLevel === "string" && input.thinkingLevel.trim() ? input.thinkingLevel.trim() : undefined;
+            if (path === "/api/side-chat/abort") {
+              if (!sideChatId || !host.sideChatAbort) { json(res, !host.sideChatAbort ? 501 : 400, { error: !host.sideChatAbort ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              json(res, 200, { chat: await host.sideChatAbort(sideChatId) }); return;
+            }
+            if (path === "/api/side-chat/close") {
+              if (!sideChatId || !host.sideChatClose) { json(res, !host.sideChatClose ? 501 : 400, { error: !host.sideChatClose ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              await host.sideChatClose(sideChatId);
+              json(res, 200, { closed: true }); return;
+            }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (path === "/api/side-chat/open") {
+              if (!host.sideChatEnsure) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              json(res, 200, await host.sideChatEnsure(body.sessionId, sideChatId, { mode, includeParentContext, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/reset") {
+              if (!host.sideChatReset) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              json(res, 200, await host.sideChatReset(body.sessionId, sideChatId, { mode, includeParentContext, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/config") {
+              if (!sideChatId || !host.sideChatConfigure) { json(res, !host.sideChatConfigure ? 501 : 400, { error: !host.sideChatConfigure ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              json(res, 200, await host.sideChatConfigure(body.sessionId, sideChatId, { mode, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/send") {
+              if (!host.sideChatSend) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 32_000) { json(res, 400, { error: "消息无效或过长" }); return; }
+              correlation.operationId ??= randomUUID();
+              res.setHeader("X-Operation-ID", correlation.operationId);
+              const chat = await host.sideChatSend(body.sessionId, sideChatId, input.text, { mode, includeParentContext, provider, modelId, thinkingLevel }, correlation);
+              json(res, 202, chat); return;
+            }
           }
           if (path === "/api/thinking-level") {
             if (!("level" in body) || typeof body.level !== "string") { json(res, 400, { error: "推理强度无效" }); return; }

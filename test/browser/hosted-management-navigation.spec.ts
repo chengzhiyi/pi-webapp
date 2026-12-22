@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await page.addInitScript(() => { localStorage.setItem("pi-web-locale", "en"); localStorage.setItem("pi-web-theme", "light"); });
     let offline = true;
     await page.route("**/api/hosted-plugins", route => offline ? route.fulfill({ status: 503, json: { error: "fixture catalog offline" } }) : route.continue());
-    await page.goto(bridge.url); await page.getByRole("button", { name: "Plugins", exact: true }).click();
+    await page.goto(bridge.url); await ensureSidebarVisible(page); await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]"), toggle = panel.getByRole("switch", { name: "Enable Excalidraw", exact: true });
     const refresh = page.getByRole("button", { name: "Refresh plugins", exact: true });
     await expect(panel).toContainText("Installation unknown"); await expect(toggle).toBeDisabled();

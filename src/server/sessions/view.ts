@@ -3,6 +3,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { displayUserMessage } from "#contracts/user-message.ts";
 import type { PluginEntry } from "@chengzhiyi/pi-web-protocol";
 import type { SessionView, SubagentNotice, ViewBlock, ViewMessage } from "#contracts/bridge-contract.ts";
+import { attachMessageTiming, type MessageTimingTracker } from "./message-timing.ts";
 export type { SessionView, ViewBlock, ViewMessage, ViewUsage } from "#contracts/bridge-contract.ts";
 
 export interface SessionMeta {
@@ -174,12 +175,12 @@ export function sessionTitle(name: string | undefined, messages: ViewMessage[]):
   return sessionTitleFromPrompt(name, firstUser?.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n"));
 }
 
-export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = []): SessionView {
+export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = [], timings?: MessageTimingTracker): SessionView {
   const branch = ctx.sessionManager.getBranch();
   const messages: ViewMessage[] = [];
   for (const entry of branch) {
     const message = projectEntry(entry);
-    if (message) messages.push(message);
+    if (message) messages.push(entry.type === "message" ? attachMessageTiming(message, timings?.get(entry.message)) : message);
   }
   return {
     schemaVersion: 1,

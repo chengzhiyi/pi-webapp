@@ -11,6 +11,7 @@ import usageCss from "./TurnUsagePanel.module.css";
 import dialogCss from "./stat-dialog.module.css";
 import actionsCss from "./MessageIconActions.module.css";
 import { localize as t } from "#ui/locale/preference.ts";
+import { computeUsageSpeed, formatCompactTokens, formatLatencyMs, formatTokPerSec } from "./usage-metrics.ts";
 
 function toolSummary(block: ViewBlock): string {
   try {
@@ -61,8 +62,22 @@ export function TurnProcess({ toolCount, messageCount, open, onToggle }: {
 
 function formatTokens(value: number): string { return `${value.toLocaleString()} tok`; }
 
+function IconSpeedBolt14() {
+  return <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+    <path d="M8.8 1.8 3.2 9h4.1l-.9 5.2L12.8 7H8.7l.1-5.2Z" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>;
+}
+
+/** Transient live decode speed indicator occupying the TurnActions slot during active streaming. */
+export function StreamingSpeedRow({ tokPerSec }: { tokPerSec: number }) {
+  return <div className={usageCss.liveRow} role="status" aria-live="off">
+    <IconSpeedBolt14 />
+    <span>{`${t("正在生成", "Generating")} · ≈ ${formatTokPerSec(tokPerSec)}`}</span>
+  </div>;
+}
+
 /** Usage pill and stat dialog in the reply action row. */
-export function UsagePill({ usage, model }: { usage: ViewUsage; model: string | null }) {
+export function UsagePill({ usage, model, timedCallCount = 1 }: { usage: ViewUsage; model: string | null; timedCallCount?: number }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -88,11 +103,23 @@ export function UsagePill({ usage, model }: { usage: ViewUsage; model: string | 
   }, [open]);
   const billedInput = usage.input + usage.cacheRead + usage.cacheWrite;
   const cacheHit = billedInput > 0 ? Math.round(usage.cacheRead / billedInput * 100) : null;
+  const speed = computeUsageSpeed(usage);
+  const pillLabel = speed?.decodeTokPerSec !== null && speed?.decodeTokPerSec !== undefined
+    ? `${formatCompactTokens(usage.totalTokens)} · ${formatTokPerSec(speed.decodeTokPerSec)}`
+    : `${t("用量", "Usage")} ${formatTokens(usage.totalTokens)}`;
+  const speedHeadline = speed?.decodeTokPerSec !== null && speed?.decodeTokPerSec !== undefined
+    ? formatTokPerSec(speed.decodeTokPerSec)
+    : speed?.modelTotalMs !== null && speed?.modelTotalMs !== undefined
+      ? formatLatencyMs(speed.modelTotalMs)
+      : null;
+  const ttftLabel = timedCallCount > 1
+    ? t(`首字等待（${timedCallCount} 次调用）`, `Wait / TTFT (${timedCallCount} calls)`)
+    : t("首字延迟 (TTFT)", "TTFT");
   return <span ref={root} className={usageCss.root}>
-    <button type="button" className={usageCss.trigger} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-      <IconDatabaseOutline16 /><span className={usageCss.label}>{t("用量", "Usage")} {formatTokens(usage.totalTokens)}</span>
+    <button type="button" className={usageCss.trigger} aria-haspopup="dialog" aria-expanded={open} aria-label={speed?.decodeTokPerSec ? t(`本轮用量与速度：${pillLabel}`, `Turn usage and speed: ${pillLabel}`) : undefined} onClick={() => setOpen((value) => !value)}>
+      <IconDatabaseOutline16 /><span className={usageCss.label}>{pillLabel}</span>
     </button>
-    {open && createPortal(<div ref={panel} className={dialogCss.panel} role="dialog" aria-label={t("本轮用量", "Turn usage")} style={position ?? { top: -1000, left: -1000 }}>
+    {open && createPortal(<div ref={panel} className={dialogCss.panel} role="dialog" aria-label={t("本轮用量与速度", "Turn usage and speed")} style={position ?? { top: -1000, left: -1000 }}>
       <div className={dialogCss.title}><span className={dialogCss.titleLabel}><IconDatabaseOutline16 />{t("本轮用量", "Turn usage")}</span><span className={dialogCss.titleValue}>{formatTokens(usage.totalTokens)}</span></div>
       <div className={dialogCss.titleRule} aria-hidden />
       <dl className={dialogCss.details}>
@@ -103,17 +130,39 @@ export function UsagePill({ usage, model }: { usage: ViewUsage; model: string | 
         <dt>{t("缓存写入", "Cache write")}</dt><dd>{formatTokens(usage.cacheWrite)}</dd>
         <dt>{t("输出", "Output")}</dt><dd>{formatTokens(usage.output)}{usage.reasoning !== undefined && <span className={dialogCss.reasoning}>{t(`（其中推理 ${formatTokens(usage.reasoning)}）`, ` (including ${formatTokens(usage.reasoning)} reasoning)`)}</span>}</dd>
       </dl>
+      {speed && <div className={dialogCss.section}>
+        <div className={dialogCss.title}>
+          <span className={dialogCss.titleLabel}><IconSpeedBolt14 />{t("生成速度", "Generation speed")}</span>
+          {speedHeadline && <span className={dialogCss.titleValue}>{speedHeadline}</span>}
+        </div>
+        {speed.ttftSharePct !== null && speed.ttftMs !== null && speed.decodeMs !== null && <div className={dialogCss.breakdown}>
+          <div className={dialogCss.bar} aria-hidden="true">
+            <div className={dialogCss.barTtft} style={{ width: `${speed.ttftSharePct}%` }} />
+            <div className={dialogCss.barDecode} style={{ width: `${100 - speed.ttftSharePct}%` }} />
+          </div>
+          <div className={dialogCss.legend}>
+            <span className={dialogCss.legendItem}><span className={`${dialogCss.legendDot} ${dialogCss.legendDotTtft}`} />{t("首字", "TTFT")} {formatLatencyMs(speed.ttftMs)}</span>
+            <span className={dialogCss.legendItem}><span className={`${dialogCss.legendDot} ${dialogCss.legendDotDecode}`} />{t("吐字", "Decode")} {formatLatencyMs(speed.decodeMs)}</span>
+          </div>
+        </div>}
+        <dl className={dialogCss.details}>
+          {speed.ttftMs !== null && <><dt>{ttftLabel}</dt><dd>{formatLatencyMs(speed.ttftMs)}</dd></>}
+          {speed.prefillTokPerSec !== null && <><dt>{t("预填充估算", "Prefill est.")}</dt><dd>~{formatTokPerSec(speed.prefillTokPerSec)}</dd></>}
+          {speed.modelTotalMs !== null && <><dt>{t("模型总耗时", "Model time")}</dt><dd>{formatLatencyMs(speed.modelTotalMs)}</dd></>}
+        </dl>
+        <p className={dialogCss.footnote}>{t("按本地计时测算（含网络与排队），已排除工具执行耗时。", "Locally timed (includes network & queue); excludes tool execution.")}</p>
+      </div>}
     </div>, document.body)}
   </span>;
 }
 
-export function TurnActions({ text, timestamp, usage, model }: {
-  text: string; timestamp?: string; usage: ViewUsage | null; model: string | null;
+export function TurnActions({ text, timestamp, usage, model, timedCallCount }: {
+  text: string; timestamp?: string; usage: ViewUsage | null; model: string | null; timedCallCount?: number;
 }) {
   const { copied, onCopy } = useCopyFeedback(text);
   return <div className={actionsCss.actions}>
     {text && <button className={actionsCss.action} type="button" aria-label={copied ? t("已复制", "Copied") : t("复制回复", "Copy reply")} onClick={onCopy}><IconCopyOutline16 /></button>}
-    {usage && <UsagePill usage={usage} model={model} />}
+    {usage && <UsagePill usage={usage} model={model} timedCallCount={timedCallCount} />}
     {timestamp && <time className={actionsCss.timeEnd} dateTime={timestamp}>{new Date(timestamp).toLocaleTimeString(t("zh-CN", "en-US"), { hour: "2-digit", minute: "2-digit" })}</time>}
   </div>;
 }

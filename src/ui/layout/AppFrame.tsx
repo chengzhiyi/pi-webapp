@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { LayoutInfo, PanelInfo, SelectHook, SlotRenderer } from '../contract.ts'
-import { computeColumns, rightbarDragAction, rightbarElasticWidth, sidebarDragAction, sidebarElasticWidth, CENTER_MIN, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { computeColumns, rightbarDragAction, rightbarElasticWidth, sidebarDragAction, sidebarElasticWidth, CENTER_MIN, MOBILE_BREAKPOINT, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
 import { IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip } from '../primitives/index.ts'
 import { useDialogFocus } from '../primitives/useDialogFocus.ts'
 import { DialogFocusOwner } from '../primitives/dialog-focus-scope.ts'
@@ -160,11 +160,13 @@ export function AppFrame({
     }
   }, [actions])
 
+  const mobile = viewport < MOBILE_BREAKPOINT
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
   // Fullscreen keeps the rail in the grid; navigation opens over the dock.
-  const dockFullscreen = layoutInfo.rightbarShown && layoutInfo.rightbarFullscreen && viewport >= 767
+  const dockFullscreen = layoutInfo.rightbarShown && layoutInfo.rightbarFullscreen && !mobile
   const sidebarDrawerMode = narrow || dockFullscreen
   const drawerOpen = sidebarDrawerMode && layoutInfo.sidebarDrawerOpen
+  const mobileRailHidden = mobile && !drawerOpen
   const sidebarCollapsed = sidebarDrawerMode ? !drawerOpen : layoutInfo.sidebar === 0
   const sidebarPreference = sidebarCollapsed
     ? 0
@@ -268,7 +270,8 @@ export function AppFrame({
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
-  }), [renderSlot, sidebarCollapsed, sidebarWidth])
+    hideToggle: mobileRailHidden,
+  }), [renderSlot, sidebarCollapsed, sidebarWidth, mobileRailHidden])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
@@ -323,6 +326,18 @@ export function AppFrame({
       </div>}
       {/* Render after sidebar/center/rightbar columns so Chromium's draggable
           region pass subtracts this no-drag rect AFTER unioning their drag bars. */}
+      {desktopTitlebar !== 'macos' && mobileRailHidden && !layoutInfo.rightbarShown && (
+        <button
+          type="button"
+          className={css.mobileSidebarToggle}
+          aria-label={t('toggle.open')}
+          aria-expanded={false}
+          data-sidebar-toggle
+          onClick={actions.toggleSidebar}
+        >
+          <IconPanelLeftOpenOutline16 size={18} />
+        </button>
+      )}
       {desktopTitlebar === 'macos' && (
         <Tooltip label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
           <button

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
-import type { WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
-import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import type { TabContextReport, WorkbenchOpenFileOptions, WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
+import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedSafeAreaInsets, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import {
+  HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
+  normalizeSafeAreaInsets, readSafeAreaInsets, sameSafeAreaInsets,
+} from "../../../conversation/composer/floating-placement.ts";
 import { hostedApi } from "./api.ts";
 import { retainHostedCards } from "./catalog.ts";
 import { FrameAdapter, hostedFrames } from "./frame-adapter.ts";
@@ -13,35 +17,27 @@ import { notification, toolHeight, toolPresentation } from "../ui/tool-ui.ts";
 import { HostedPluginIcon } from "../ui/PluginIcon.tsx";
 import { hostedPluginArtwork } from "../ui/LauncherArtwork.tsx";
 import { HostedDeclarativeViewRenderer } from "../views/DeclarativeView.tsx";
+import { normalizeReturnBreadcrumb, parseHostedFileTabPath } from "../../file-handlers.ts";
+import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
+import { createHostedViewFailureTracker } from "./view-failures.ts";
 
-// A host outage fails a plugin's controller, panels and tool cards together, so
-// failed frames of one plugin share one app toast; Reconnect retries all of them.
-const failedViews = new Map<string, Map<object, () => void>>();
-function viewFailed(card: HostedPluginCard, owner: object, locale: "zh" | "en", cause: unknown, retry: () => void) {
-  const views = failedViews.get(card.pluginId) ?? new Map<object, () => void>();
-  failedViews.set(card.pluginId, views); views.set(owner, retry);
-  const zh = locale === "zh";
-  showToast({ key: `hosted-view:${card.pluginId}`, message: zh ? `${card.name} 连接中断` : `${card.name} lost its connection`,
-    detail: cause instanceof Error ? cause.message : String(cause), detailLabel: zh ? "诊断信息" : "Diagnostics",
-    action: { label: zh ? "重新连接" : "Reconnect", onClick: () => { const pending = [...views.values()]; views.clear(); for (const run of pending) run(); } } });
-}
-function viewRecovered(pluginId: string, owner: object) {
-  const views = failedViews.get(pluginId);
-  if (views?.delete(owner) && !views.size) dismissToast(`hosted-view:${pluginId}`);
-}
+const viewFailures = createHostedViewFailureTracker({ show: showToast, dismiss: dismissToast });
+const viewFailed = viewFailures.failed;
+const viewRecovered = viewFailures.recovered;
 
 interface HostedCallbacks { current: { openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> } }
 
-function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, reconnect, abort }: {
+function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }: {
   card: HostedPluginCard; mount: HostedMount; update?: unknown;
-  open(kind: string, id: string, title: string): void; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reconnect(): void; abort?(): Promise<void>;
+  open(kind: string, id: string, title: string): void; openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reportContext?(context: TabContextReport | null): void; reconnect(): void; abort?(): Promise<void>;
 }) {
+  const container = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
   const adapter = useRef<FrameAdapter | null>(null);
   const viewClient = useRef<HostedViewClient | null>(null);
   const ready = useRef<Promise<unknown>>(Promise.resolve());
-  const callbacks = useRef({ open, sendMessage, fillComposer, reconnect, abort }); callbacks.current = { open, sendMessage, fillComposer, reconnect, abort };
+  const callbacks = useRef({ open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }); callbacks.current = { open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort };
   const owner = useRef({}).current;
   const mounted = useRef(false);
   const [attempt, setAttempt] = useState(0);
@@ -57,11 +53,27 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
   const [presentation, setPresentation] = useState<{ title: string }>();
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
   const [currentTheme, setTheme] = useState(theme);
+  const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
+  const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
+  const [safeAreaInsets, setSafeAreaInsets] = useState<HostedSafeAreaInsets>(() => ({ ...ZERO_SAFE_AREA_INSETS }));
   useEffect(() => {
     const observer = new MutationObserver(() => setTheme(theme()));
     observer.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    if (!tracksSafeArea) return;
+    const panel = container.current?.closest("[data-sidebar-right-session]") ?? null;
+    const sync = (next: HostedSafeAreaInsets) => setSafeAreaInsets(previous => sameSafeAreaInsets(previous, next) ? previous : next);
+    sync(readSafeAreaInsets(panel));
+    if (!panel) return;
+    const onSafeArea = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<HostedSafeAreaInsets> | undefined>).detail;
+      sync(detail ? normalizeSafeAreaInsets(detail) : readSafeAreaInsets(panel));
+    };
+    panel.addEventListener(SAFE_AREA_CHANGE_EVENT, onSafeArea);
+    return () => panel.removeEventListener(SAFE_AREA_CHANGE_EVENT, onSafeArea);
+  }, [tracksSafeArea]);
   useEffect(() => {
     if (!iframe.current || card.generation === undefined) return;
     const identity: HostedViewIdentity = { pluginId: card.pluginId, generation: card.generation, sessionId: mount.sessionId, mountId: crypto.randomUUID() };
@@ -86,10 +98,42 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
         if (typeof value?.kind !== "string" || !card.contribution?.panels.includes(value.kind) || typeof value.contentId !== "string") throw new Error("Undeclared panel");
         callbacks.current.open(value.kind, value.contentId, typeof value.title === "string" ? value.title : card.name); return null;
       }
+      if (method === "openResource") {
+        if (typeof value?.path !== "string" || !value.path.trim()) throw new Error("Invalid resource path");
+        const openMode = value.openMode === "auto" || value.openMode === "local" || value.openMode === "remote-proxy" || value.openMode === "source" ? value.openMode : undefined;
+        const pluginHint = typeof value.pluginHint === "string" && value.pluginHint.trim() ? value.pluginHint.trim() : undefined;
+        const ownerNode = typeof value.ownerNode === "string" && value.ownerNode.trim() ? value.ownerNode.trim() : undefined;
+        const returnTo = normalizeReturnBreadcrumb(value.returnTo, card.pluginId) ?? undefined;
+        const opened = callbacks.current.openWorkspaceFile?.(value.path.trim(), {
+          ...(pluginHint ? { pluginHint } : {}),
+          ...(openMode ? { openMode } : {}),
+          ...(ownerNode ? { ownerNode } : {}),
+          ...(returnTo ? { returnTo } : {}),
+        }) ?? false;
+        return { opened };
+      }
       if (method === "sendMessage" && typeof value?.text === "string") { await callbacks.current.sendMessage(value.text); return null; }
       if (method === "fillComposer" && callbacks.current.fillComposer) {
         if (typeof value?.text !== "string" || !value.text.trim() || value.text.length > 8_000) throw new Error("Invalid composer draft");
         callbacks.current.fillComposer(value.text); return null;
+      }
+      if (method === "reportContext") {
+        if (input === null) { callbacks.current.reportContext?.(null); return null; }
+        if (!value || typeof value !== "object") throw new Error("Invalid tab context");
+        const detail = typeof value.detail === "string" ? value.detail.slice(0, 200) : undefined;
+        const reference = typeof value.reference === "string" ? value.reference.slice(0, 2_000) : undefined;
+        callbacks.current.reportContext?.(detail || reference ? { ...(detail ? { detail } : {}), ...(reference ? { reference } : {}) } : null);
+        return null;
+      }
+      if (method === "toggleComposer") {
+        const target = container.current?.closest("[data-sidebar-right-session]") ?? window;
+        target.dispatchEvent(new CustomEvent(HOSTED_TOGGLE_COMPOSER_EVENT, { bubbles: true }));
+        return null;
+      }
+      if (method === "pointerActivity") {
+        const target = container.current?.closest("[data-sidebar-right-session]") ?? window;
+        target.dispatchEvent(new CustomEvent(HOSTED_POINTER_ACTIVITY_EVENT, { bubbles: true }));
+        return null;
       }
       throw new Error(`Unsupported frame host method: ${method}`);
     });
@@ -99,34 +143,53 @@ function HostedFrame({ card, mount, update, open, sendMessage, fillComposer, rec
       await client.start();
       if (!alive) throw new Error("Frame mount cancelled");
       client.connecting();
-      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, { ...mount, theme: theme(), palette: hostedPalette(), hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true } });
+      const initialSafeArea = tracksSafeArea ? readSafeAreaInsets(container.current?.closest("[data-sidebar-right-session]") ?? null) : undefined;
+      await frame.connect((mount.kind === "controller" ? card.controllerUrl : card.documentUrl)!, {
+        ...mount,
+        theme: theme(),
+        palette: hostedPalette(),
+        ...(initialSafeArea ? { safeAreaInsets: initialSafeArea } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
+        hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true },
+      });
       client.listen();
       mounted.current = true;
       viewRecovered(card.pluginId, owner);
     })();
     ready.current = work;
-    const remove = hostedFrames.add({ identity, ready: work, adapter: frame, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
-    void work.catch(report);
+    const remove = hostedFrames.add({ identity, ready: work, adapter: frame, kind: mount.kind, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
+    void work.catch(cause => {
+      if (mount.kind === "controller") remove();
+      report(cause);
+    });
     return () => {
       alive = false; remove(); adapter.current = null; viewClient.current = null;
+      callbacks.current.reportContext?.(null);
       // Navigation/tab closure preflushes through FrameRegistry; generation changes freeze first.
       // React has removed/replaced the iframe here, so its realm/pagehide owns remote cleanup.
       // Do not issue a dispose RPC into a destroyed realm and retain a doomed timeout/port.
       void work.catch(() => {}).then(() => client.close()).catch(cause => console.error("Hosted view cleanup did not acknowledge edits", cause)).finally(() => frame.dispose());
     };
-  }, [card.pluginId, card.generation, card.documentUrl, card.controllerUrl, mount.sessionId, mount.kind, mount.contentId, attempt]);
+  }, [card.pluginId, card.generation, card.documentUrl, card.controllerUrl, workspaceAssetBase, mount.sessionId, mount.kind, mount.contentId, attempt]);
   useEffect(() => {
     void ready.current.then(() => {
       const target = adapter.current;
       // A generation switch freezes and later disposes the old frame, rejecting its pending
       // update after the new frame has recovered. Only the live frame's failures count.
-      return target?.call("update", { ...mount, ...(update as object ?? {}), theme: currentTheme, palette: hostedPalette() }).catch(cause => { if (adapter.current === target) fail.current(cause); });
+      return target?.call("update", {
+        ...mount,
+        ...(update as object ?? {}),
+        theme: currentTheme,
+        palette: hostedPalette(),
+        ...(tracksSafeArea ? { safeAreaInsets } : {}),
+        ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
+      }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
-  }, [update, mount.locale, currentTheme, mount.visible, mount.title]);
+  }, [update, mount.locale, currentTheme, mount.visible, mount.title, mount.focusNodeId, tracksSafeArea, safeAreaInsets, workspaceAssetBase]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
-  const content = <div data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
+  const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
     <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} allow={mount.kind === "controller" ? undefined : frameAllow(card.frameAllow)} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
   </div>;
   return mount.kind === "tool" ? <HostedToolCard title={presentation?.title} tool={update as ToolViewProps} locale={mount.locale}>{content}</HostedToolCard> : content;
@@ -148,21 +211,91 @@ function hostedPalette(): HostedPalette {
   return Object.fromEntries(Object.entries(paletteTokens).map(([key, token]) => [key, style.getPropertyValue(`--dsw-alias-${token}`).trim()])) as unknown as HostedPalette;
 }
 
+function hostedCommandFromCard(card: HostedPluginCard) {
+  const rawSegment = (card.pluginId.split("/").at(-1) ?? card.pluginId)
+    .replace(/^pi-(?:webapp-)?/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const nameSlug = card.name
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const name = rawSegment || nameSlug;
+  if (!name) return undefined;
+  const aliases = [nameSlug, card.name.toLowerCase().replace(/\s+/g, "")].filter(
+    (alias, index, all) => alias && alias !== name && /^[a-z0-9-_]+$/i.test(alias) && all.indexOf(alias) === index,
+  );
+  return {
+    name,
+    ...(aliases.length ? { aliases } : {}),
+    section: "tools" as const,
+    acceptsArgs: true,
+    hint: {
+      zh: `　输入需求用 ${card.name} 生成，或直接回车打开面板…`,
+      en: `  Describe what to create in ${card.name}, or press Enter to open…`,
+    },
+  };
+}
+
 function definition(card: HostedPluginCard, reconnect: () => void, callbacks: HostedCallbacks): LoadedPlugin {
   const contribution = card.contribution!;
   const panelKind = (kind: string) => `hosted:${card.pluginId}:${kind}`;
   const declarative = card.frontendMode === "declarative";
+  const command = hostedCommandFromCard(card);
+  const icon = (props: { size?: number }) => <HostedPluginIcon card={card} {...props} />;
+  const fileHandlers = contribution.fileHandlers?.map(handler => ({
+    extensions: handler.extensions,
+    mode: handler.mode,
+    kind: panelKind(handler.panelKind ?? contribution.panelAlias.kind),
+    label: contribution.entry.label,
+    icon,
+  }));
   return { id: card.pluginId, instanceId: `${card.pluginId}/${card.generation}`, definition: {
     id: card.pluginId, apiVersion: 1, activate() {},
     artifactTools: contribution.artifactTools,
     workbench: {
       apiVersion: 1,
-      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), icon: props => <HostedPluginIcon card={card} {...props} />,
+      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon,
         artwork: hostedPluginArtwork(card) },
-      panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => declarative
-        ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
-        : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-          mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} /> })),
+      ...(fileHandlers?.length ? { fileHandlers } : {}),
+      async onCommand(args, host) {
+        const entryKind = panelKind(contribution.entry.kind);
+        const title = typeof contribution.entry.label === "string" ? contribution.entry.label : contribution.entry.label[host.locale];
+        host.open(entryKind, "workspace", title);
+        const prompt = args.trim();
+        if (prompt && host.sendMessage) {
+          const instruction = host.locale === "zh"
+            ? `请使用 ${card.name} 工具完成以下任务：\n${prompt}`
+            : `Use ${card.name} to complete the following request:\n${prompt}`;
+          await host.sendMessage(instruction);
+        }
+      },
+      panels: contribution.panels.map(kind => ({
+        kind: panelKind(kind),
+        title: (contentId, fallback) => {
+          const filePath = parseHostedFileTabPath(contentId);
+          return filePath ? <><FileTypeIcon path={filePath} size={16} /><span>{fallback}</span></> : fallback;
+        },
+        component: (props: WorkbenchPanelProps) => {
+          const filePath = parseHostedFileTabPath(props.contentId) ?? undefined;
+          const mount = {
+            kind: (kind === contribution.entry.kind ? "workspace" : "editor") as "workspace" | "editor",
+            sessionId: props.session.sessionId,
+            contentId: props.contentId,
+            ...(filePath ? { filePath } : {}),
+            ...(props.focusNodeId ? { focusNodeId: props.focusNodeId } : {}),
+            title: props.title,
+            visible: props.visible,
+            locale: props.locale,
+            theme: theme(),
+          };
+          return declarative
+            ? <HostedDeclarativeViewRenderer card={card} mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
+            : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
+              mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} openWorkspaceFile={props.openWorkspaceFile} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} reportContext={props.reportContext} />;
+        },
+      })),
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session
         ? (declarative
           ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} tool={props} open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} renderMarkdown={props.renderMarkdown} />
@@ -177,6 +310,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
 /** The v1 runtime is untouched. Hosted frames and declarative views are adapted into existing workbench rendering slots. */
 export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en") {
   const [cards, setCards] = useState<HostedPluginCard[]>([]);
+  const [cardsById, setCardsById] = useState<ReadonlyMap<string, HostedPluginCard>>(() => new Map());
   const cardsRef = useRef<HostedPluginCard[]>(cards); cardsRef.current = cards;
   const recovery = useHostedReconciliation({ sessionId, locale, openRecovered: (pluginId, contentId) => {
     const prefix = cardsRef.current.find(card => card.pluginId === pluginId)?.contribution?.panelAlias.prefix;
@@ -189,11 +323,12 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
   const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !hasSession) { setCards([]); return; }
+    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
       setCards(previous => retainHostedCards(catalog.plugins, previous));
+      setCardsById(new Map(catalog.plugins.map(card => [card.pluginId, card])));
       setApprovals(catalog.approvals ?? []);
       // Only authoritative disabled/uninstalled state retires owned tabs. Pending
       // updates and failed reads must leave the mounted editor and undo intact.
@@ -213,5 +348,5 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));
   }, []);
-  return { plugins: connected ? plugins : [], inactivePlugins, recovery, controllers, error, approvals, decide };
+  return { plugins: connected ? plugins : [], cardsById, inactivePlugins, recovery, controllers, error, approvals, decide };
 }

@@ -21,3 +21,4 @@ desktop/dist/
 
 # A symlinked node_modules is not matched by "node_modules/".
 /website/node_modules
+.pi/cache/

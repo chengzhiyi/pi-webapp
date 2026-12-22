@@ -5,6 +5,7 @@ import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
+import { attachMessageTiming, MessageTimingTracker } from "./message-timing.ts";
 import { projectSessionTree } from "./tree.ts";
 import { WebPluginCatalog, pluginDevRoots } from "../plugins/registry/web-plugins.ts";
 import { listAllSessions } from "./session-index.ts";
@@ -51,6 +52,7 @@ interface WorkspaceRuntime {
   operation?: ErrorCorrelation;
   agentErrorReported?: boolean;
   tools: ToolDiagnostics;
+  timings: MessageTimingTracker;
   streaming: ViewMessage | null;
   networkDiagnostic?: ModelNetworkDiagnostic;
   prompts: EditablePromptQueue;
@@ -413,7 +415,7 @@ export class WorkspaceSessions {
           : this.active?.session.model ?? this.fallbackModel();
       const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: this.customTools });
       const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
-      const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, streaming: null, prompts: null!,
+      const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, timings: new MessageTimingTracker(), streaming: null, prompts: null!,
         detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined };
       runtime.prompts = old?.prompts ?? new EditablePromptQueue(() => {
         const owner = this.runtimes.get(manager.getSessionId()) ?? runtime;
@@ -433,6 +435,11 @@ export class WorkspaceSessions {
       let lastStreamAt = 0;
       const offChanged = bus.on(PLUGIN_CHANGED, () => publish({ type: "snapshot", session: this.snapshotOf(runtime) }));
       const offEvents = session.subscribe(event => {
+        if (event.type === "turn_start") runtime.timings.onTurnStart();
+        if (event.type === "message_start" && event.message.role === "assistant") runtime.timings.onAssistantStart();
+        if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "toolResult")) runtime.timings.onUserOrToolMessageEnd();
+        if (event.type === "message_end" && event.message.role === "assistant") runtime.timings.onAssistantEnd(event.message);
+        if (event.type === "agent_settled") runtime.timings.onSettled();
         if (detached && !runtime.closing) {
           if (event.type === "message_end" && event.message.role === "assistant") {
             if (event.message.stopReason === "error") record("error", event.message.errorMessage ?? "Agent response failed");
@@ -456,7 +463,15 @@ export class WorkspaceSessions {
           if (event.type === "agent_settled") { this.telemetry.breadcrumb("agent_end", context); tools.clear(); runtime.operation = undefined; }
         }
         if (event.type === "message_update" && event.message.role === "assistant") {
-          runtime.streaming = { id: "stream", role: "assistant", timestamp: new Date(event.message.timestamp).toISOString(), blocks: contentBlocks(event.message.content) };
+          const blocks = contentBlocks(event.message.content);
+          const liveTokPerSec = runtime.timings.onAssistantUpdate(blocks);
+          runtime.streaming = {
+            id: "stream",
+            role: "assistant",
+            timestamp: new Date(event.message.timestamp).toISOString(),
+            blocks,
+            ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
+          };
           if (Date.now() - lastStreamAt >= 60) {
             lastStreamAt = Date.now();
             publish({ type: "stream", message: runtime.streaming });
@@ -515,7 +530,7 @@ export class WorkspaceSessions {
     const messages: ViewMessage[] = [];
     for (const entry of branch) {
       const message = projectEntry(entry);
-      if (message) messages.push(message);
+      if (message) messages.push(entry.type === "message" ? attachMessageTiming(message, runtime.timings.get(entry.message)) : message);
     }
     return {
       schemaVersion: 1, sessionId: session.sessionManager.getSessionId(), cwd,

@@ -161,3 +161,37 @@ test("rejected view drain retains current runtime and the candidate, releases ma
   await assert.rejects(readFile(join(f.root, "pi-web/launcher.restart")), { code: "ENOENT" });
   await assert.rejects(readFile(join(f.root, "pi-web/update.json")), { code: "ENOENT" });
 });
+
+test("cancelling during the pre-download npm view phase aborts immediately", async t => {
+  const f = await setup(t);
+  let viewStarted!: () => void;
+  const started = new Promise<void>(resolve => { viewStarted = resolve; });
+  let viewAborted = false;
+  const updater = new SelfUpdater({
+    agentDir: f.root, packageRoot: f.packageRoot, launcherNonce: "fixture",
+    runNpm: async (_args, signal) => new Promise<string>((_resolve, reject) => {
+      viewStarted();
+      signal?.addEventListener("abort", () => { viewAborted = true; reject(signal.reason); }, { once: true });
+    }),
+  });
+  const preparation = updater.prepare();
+  const failed = assert.rejects(preparation, /cancelled/);
+  await started;
+  await updater.cancel();
+  await failed;
+  assert.equal(viewAborted, true, "downloadAbort signal must reach check() npm view");
+});
+
+test("cancelling a preparation stuck in an un-abortable operation times out cleanly instead of hanging", async t => {
+  const f = await setup(t);
+  let began!: () => void;
+  const started = new Promise<void>(resolve => { began = resolve; });
+  const updater = new SelfUpdater({
+    agentDir: f.root, packageRoot: f.packageRoot, launcherNonce: "fixture", cancelTimeoutMs: 50,
+    runNpm: async () => { began(); return new Promise<string>(() => {}); },
+  });
+  const preparation = updater.prepare();
+  void preparation.catch(() => {});
+  await started;
+  await assert.rejects(updater.cancel(), /取消超时.*重启 pi-webapp/);
+});

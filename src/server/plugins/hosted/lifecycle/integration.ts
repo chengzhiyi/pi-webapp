@@ -10,6 +10,7 @@ import type { HostedBridgeHandlers } from "../views/routes.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
 import { frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "../catalog/plugin-policies.ts";
 import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "../views/frame-csp.ts";
+import { decodeWorkspaceAssetSegments, parseWorkspaceAssetRoute, parseWorkspacePosterPath } from "../views/workspace-asset.ts";
 import { toToolResult } from "../runtime/tool-result.ts";
 import type { ExecuteApprovals } from "../capabilities/execute-approvals.ts";
 import { parseDeclarations } from "../capabilities/declarations.ts";
@@ -171,21 +172,135 @@ export class HostedPluginIntegration {
         // Existing status/flush capabilities must survive supervisor draining;
         // the coordinator fences CHANGE against its committed generation itself.
         if (input.operation === "register") this.generation(input.pluginId, input.generation);
-        return this.coordinator(input.pluginId).handle(input, this.viewScope(scope));
+        const coordinator = this.coordinator(input.pluginId);
+        const reply = await coordinator.handle(input, this.viewScope(scope));
+        if (["discard", "close", "recover", "cancel-initialization"].includes(input.operation)) {
+          const unblocked = !coordinator.hasActiveViews() && (this.devWatcher?.invalidateIfBlocked(input.pluginId) ?? false);
+          if (unblocked || input.operation === "discard" || input.operation === "recover") this.options.changed?.();
+        }
+        return reply;
       },
       hasActiveViews: () => [...this.views.values()].some(view => view.hasActiveViews()),
+      hasActiveJobs: () => this.options.capabilities?.jobs?.hasActiveJobs() ?? false,
       asset: async path => {
         const asset = await this.manager.assetRequest(path);
         if (!asset) return null;
         if (asset.mime === "image/svg+xml") return { bytes: asset.bytes, mime: asset.mime, csp: HOSTED_SVG_ASSET_CSP };
+        const policy = this.trusted.get(asset.pluginId);
         // Both the reviewed host policy and the served package must ask for WebAssembly.
-        const wasm = this.trusted.get(asset.pluginId)?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const media = Boolean(policy?.browser?.media);
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
-        const services = (this.trusted.get(asset.pluginId)?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
+        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
         const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
-        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, frames }) };
+        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, media, frames }) };
+      },
+      workspaceAsset: async rawPath => {
+        const parsed = parseWorkspaceAssetRoute(rawPath);
+        if (!parsed) return null;
+        const broker = this.manager.verifyAssetToken(parsed.pluginId, parsed.assetToken);
+        if (!broker) return null;
+        const policy = this.trusted.get(parsed.pluginId);
+        if (!policy?.workspace?.files?.length || this.recovery.has(parsed.pluginId)) return null;
+        let scope: HostedScope;
+        try { scope = this.scope(parsed.sessionId); }
+        catch { return null; }
+        const assets = this.options.capabilities?.assets;
+        const poster = parseWorkspacePosterPath(parsed.rawRelativeSegments);
+        if (poster) {
+          return assets ? assets.openPoster(scope.cwd, poster.sha256, poster.ext) : null;
+        }
+        const relativePath = decodeWorkspaceAssetSegments(parsed.rawRelativeSegments);
+        const local = await broker.openWorkspaceStream(scope.cwd, relativePath);
+        if (local) return local;
+        return assets ? assets.openRemoteAssetStream(scope.cwd, scope.workspaceId, relativePath) : null;
+      },
+      openWorkspaceBlob: async (sha256, sessionId) => {
+        const assets = this.options.capabilities?.assets;
+        if (!assets) return null;
+        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) return null;
+        const handle = await assets.ensureBlobAvailable(scope.cwd, scope.workspaceId, sha256);
+        if (!handle) return null;
+        const info = await handle.stat();
+        return { handle, size: info.size, mime: "application/octet-stream" };
+      },
+      putWorkspaceBlob: async (sha256, sessionId, bytes) => {
+        const assets = this.options.capabilities?.assets;
+        if (!assets) throw new HostedPluginError("hosted_unavailable", "Workspace assets service is unavailable", { status: 503 });
+        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
+        await assets.putCasBlob(scope.cwd, sha256, bytes);
+        return { ok: true, sha256, bytes: bytes.length };
+      },
+      workflowJobDispatch: async body => {
+        const wf = this.options.capabilities?.workflowJobs;
+        if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+        const sessionId = typeof body.sessionId === "string" ? body.sessionId : undefined;
+        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
+        return wf.dispatch(scope, "host", body as unknown as import("#contracts/workspace-assets.ts").WorkflowJobDispatchInput);
+      },
+      workflowJobStatus: async (jobId, sessionId) => {
+        const wf = this.options.capabilities?.workflowJobs;
+        if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
+        return wf.status(scope, jobId);
+      },
+      workflowJobCancel: async (jobId, sessionId) => {
+        const wf = this.options.capabilities?.workflowJobs;
+        if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
+        return wf.cancel(scope, jobId);
+      },
+      resolveRemoteOpen: async input => {
+        const peer = this.options.capabilities?.peerAdapter;
+        if (!peer || !(await peer.isConfigured())) {
+          throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+        }
+        const scope = input.sessionId ? this.scope(input.sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
+        return peer.resolveRemoteOpen({
+          peerId: input.peerId,
+          workspaceId: scope.workspaceId,
+          path: input.path,
+          ...(input.pluginHint ? { pluginHint: input.pluginHint } : {}),
+        });
       },
     };
+  }
+  /** Invoke a live plugin's reviewed action/tool directly for deterministic workflow jobs. */
+  async invokeWorkflowAction(
+    pluginId: string,
+    scope: HostedScope,
+    action: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    signal?.throwIfAborted();
+    const policy = this.trusted.get(pluginId);
+    if (!policy) throw new HostedPluginError("unknown_plugin", `Plugin not trusted: ${pluginId}`, { status: 404 });
+    const toolAction = Object.values(policy.tools).includes(action);
+    const uiAction = policy.actions.includes(action);
+    if (!toolAction && !uiAction) {
+      throw new HostedPluginError("action_denied", `Action ${pluginId}/${action} is not reviewed`, { status: 403 });
+    }
+    const live = this.manager.tools.find(t => t.pluginId === pluginId);
+    if (!live) throw new HostedPluginError("plugin_unavailable", `Plugin ${pluginId} is not active`, { status: 503 });
+    return this.manager.invoke(pluginId, live.generation, {
+      requestId: randomUUID(),
+      scope,
+      kind: toolAction ? "tool" : "action",
+      action,
+      input: params,
+    });
+  }
+  isAllowedWorkflowAction(pluginId: string, action: string): boolean {
+    const policy = this.trusted.get(pluginId);
+    if (!policy) return false;
+    return policy.actions.includes(action) || Object.values(policy.tools).includes(action);
   }
   private verifyTools(id: string, descriptors: readonly HostedToolDescriptor[]) {
     const policy = policyFor(this.trusted, id);
@@ -338,11 +453,23 @@ export class HostedPluginIntegration {
       const doc = this.documents.get(p.id);
       const policy = this.trusted.get(p.id);
       const activeReady = !!(p.enabled && p.assetBase && doc && policy);
+      const hasWorkspaceFiles = Boolean(policy?.workspace?.files?.length);
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
+      const viewCoord = this.views.get(p.id);
+      const viewBarrierPending = Boolean(
+        viewCoord?.barrierActive
+        || viewCoord?.hasRetainedViews(this.options.ownerId)
+        || (p.pendingVersion && viewCoord?.hasBlockingViews())
+        || p.error?.code === "view_barrier",
+      );
       return {
         pluginId: p.id, name: p.name, official: p.official, installed: p.installed, enabled: p.enabled,
         ...(p.external ? { external: true } : {}),
+        source: p.source,
+        runningVersion: p.runningVersion,
+        installedVersions: p.installedVersions,
+        viewBarrierPending,
         description: p.description, ...(secrets.has(p.id) ? { secrets: secrets.get(p.id) } : {}),
         icon: this.manager.installer.catalog.find(plugin => plugin.id === p.id)?.icon,
         ...(activeReady && p.iconPath ? { iconUrl: p.assetBase + p.iconPath, ...(p.iconMode ? { iconMode: p.iconMode } : {}) } : {}),
@@ -361,6 +488,7 @@ export class HostedPluginIntegration {
         ...(activeReady ? {
           ...(doc.document ? { documentUrl: p.assetBase + doc.document } : {}),
           ...(doc.controller ? { controllerUrl: p.assetBase + doc.controller } : {}),
+          ...(!this.recovery.has(p.id) && hasWorkspaceFiles && p.workspaceAssetPrefix ? { workspaceAssetPrefix: p.workspaceAssetPrefix } : {}),
           contribution: structuredClone(policy.contribution),
           ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
         } : {}),
@@ -416,7 +544,12 @@ export class HostedPluginIntegration {
           await this.manager.setPolicy(input.pluginId, { updatePolicy: input.updatePolicy, ...(input.updatePolicy === "pinned" ? { pinnedVersion: input.version } : {}) });
           return;
         }
-        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external">, input.version, download?.abort.signal);
+        if (input.operation === "refresh") {
+          this.options.dev?.refresh();
+          this.devWatcher?.invalidate(input.pluginId);
+        }
+        const targetVersion = input.targetVersion ?? input.version;
+        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external">, targetVersion, download?.abort.signal);
         if (this.recovery.has(input.pluginId) || result && typeof result === "object" && "reconnectRequired" in result && result.reconnectRequired) throw new HostedPluginError("reconnect_required", "Runtime committed but publication failed; explicit recovery required", { status: 503 });
       } finally { view.allowImmediateReopen(false); }
     });

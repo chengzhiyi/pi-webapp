@@ -41,14 +41,75 @@ test("poller batches 130 views fairly in 64-member chunks, one request at a time
   const stopped = calls; await sleep(50); assert.equal(calls, stopped);
 });
 
-test("one stale capability stops only its reader; network failure stops the remaining readers without implicit retries", async () => {
+test("one stale capability stops only its reader; persistent network failure stops remaining readers after bounded retries", async () => {
   let calls = 0; const received: string[] = [], failed: string[] = [];
   const poller = new HostedViewPoller(5, async views => {
     if (++calls > 1) throw new Error("offline");
     return { replies: views.map(v => v.viewToken === "bad" ? { failure: { status: 409, body: { error: "stale" } } } : { reply: { viewToken: v.viewToken, commands: [] } }) };
   });
   for (const token of ["good", "bad"]) poller.add({ input: () => ({ ...identity, viewToken: token, operation: "poll", after: 0 }), accept: async () => { received.push(token); }, fail: () => { failed.push(token); } });
-  await sleep(70); assert.deepEqual(received, ["good"]); assert.deepEqual(failed, ["bad", "good"]); assert.equal(calls, 2);
+  await sleep(120); assert.deepEqual(received, ["good"]); assert.deepEqual(failed, ["bad", "good"]); assert.equal(calls, 5);
+  await sleep(30); assert.equal(calls, 5, "stopped readers must not keep polling");
+});
+
+test("transient transport errors recover automatically and reset the retry budget", async () => {
+  let calls = 0, received = 0; const failed: unknown[] = [];
+  const poller = new HostedViewPoller(5, async views => {
+    calls++;
+    if (calls === 1 || calls === 2) throw Object.assign(new Error("The user aborted a request."), { name: "AbortError" });
+    if (calls === 4 || calls === 5) throw Object.assign(new Error("Service Unavailable"), { status: 503 });
+    return { replies: views.map(v => ({ reply: { viewToken: v.viewToken, commands: [] } })) };
+  });
+  const remove = poller.add({
+    input: () => ({ ...identity, viewToken: "token", operation: "poll", after: 0 }),
+    accept: async () => { received++; },
+    fail: error => { failed.push(error); },
+  });
+  await sleep(140);
+  remove();
+  assert.deepEqual(failed, []);
+  assert.ok(received >= 2, `expected at least 2 successful polls after transient errors, got ${received}`);
+});
+
+test("non-transient HTTP 4xx transport errors stop readers immediately without retrying", async () => {
+  let calls = 0; const failed: unknown[] = [];
+  const poller = new HostedViewPoller(5, async () => {
+    calls++;
+    throw Object.assign(new Error("Unauthorized"), { status: 401 });
+  });
+  poller.add({
+    input: () => ({ ...identity, viewToken: "token", operation: "poll", after: 0 }),
+    accept: async () => {},
+    fail: error => { failed.push(error); },
+  });
+  await sleep(50);
+  assert.equal(calls, 1);
+  assert.equal(failed.length, 1);
+});
+
+test("default transport reports an explicit timeout error instead of a bare abort message", async t => {
+  const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation); else Reflect.deleteProperty(globalThis, "location");
+  });
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(new DOMException("The user aborted a request.", "AbortError"));
+    }, { once: true });
+  })) as typeof fetch;
+  let failed!: (error: unknown) => void;
+  const done = new Promise<unknown>(resolve => { failed = resolve; });
+  const poller = new HostedViewPoller(5, undefined, { maxTransientRetries: 0, timeoutMs: 20 });
+  poller.add({
+    input: () => ({ ...identity, viewToken: "token", operation: "poll", after: 0 }),
+    accept: async () => {},
+    fail: failed,
+  });
+  const error = await done;
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /timed out/i);
 });
 
 test("late aggregate reply cannot operate on an unmounted view", async () => {

@@ -196,6 +196,14 @@ export class HostedDevWatcher {
   stop(): void { this.running = false; this.stopped = true; clearTimeout(this.timer); }
   /** Forget what was last applied for a plugin so the next poll re-evaluates it (cheap when nothing changed). */
   invalidate(id: string): void { const state = this.roots.get(id); if (state) state.applied = undefined; this.idleTicks = 0; }
+  /** Re-arm a plugin whose last dev switch stopped on a view barrier once its views clear. */
+  invalidateIfBlocked(id: string): boolean {
+    const state = this.roots.get(id);
+    if (state?.state !== "error" || state.code !== "view_barrier") return false;
+    state.applied = undefined;
+    this.idleTicks = 0;
+    return true;
+  }
   /** Resolves when the poll that was running at stop() has finished (bounded when `timeoutMs` is given so a stalled FS scan cannot block shutdown). */
   idle(timeoutMs?: number): Promise<void> {
     if (timeoutMs === undefined) return this.current;
@@ -208,7 +216,7 @@ export class HostedDevWatcher {
   info(): HostedDevInfo {
     return {
       notices: this.options.sources.notices().map(n => ({ level: n.level, ...(n.pluginId ? { pluginId: n.pluginId } : {}), message: n.message })),
-      sources: [...this.roots].map(([pluginId, r]) => ({ pluginId, root: r.root, state: r.state, ...(r.version ? { version: r.version } : {}), ...(r.message ? { message: r.message } : {}) })),
+      sources: [...this.roots].map(([pluginId, r]) => ({ pluginId, root: r.root, state: r.state, ...(r.version ? { version: r.version } : {}), ...(r.code ? { code: r.code } : {}), ...(r.message ? { message: r.message } : {}) })),
     };
   }
   private log(message: string) { (this.options.log ?? (m => console.error(`pi-webapp [hosted-dev] ${m}`)))(message); }
@@ -262,6 +270,7 @@ export class HostedDevWatcher {
       const notInstalled = detail.code === "not_installed";
       if (saving) this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" });
       else if (notInstalled) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
+      else if (detail.code === "view_barrier") this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
       else this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` });
     }
     state.at = new Date().toISOString(); // tooling waits for "an outcome newer than my build", even when the outcome text repeats

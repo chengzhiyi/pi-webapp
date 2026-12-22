@@ -6,6 +6,7 @@ import type {
   AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, LoginMethod,
   ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, BridgeEvent, PromptDelivery, QueuedPromptAction,
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
+  SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
 import { parseBridgeEvent } from "../../contracts/bridge-events.ts";
 export type {
@@ -15,6 +16,7 @@ export type {
   LoginMethod, ProviderView, ProviderModelFields, ProviderModelRow, ProviderModelsView,
   ProviderModelChange, CustomProviderInput, LoginPrompt, LoginEvent, LoginView,
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
+  SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
 import { accessToken } from "./access-token.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
@@ -48,10 +50,15 @@ export async function getSubagentHistory(workspaceId: string, id: string, signal
   return get<ViewMessage[]>(`/api/subagent-history?${new URLSearchParams({ workspaceId, id })}`, signal);
 }
 
+import { isLoopbackHostname } from "./loopback-host.ts";
+export { isLoopbackHostname } from "./loopback-host.ts";
+
 export function usePiBridge() {
   const locale = useLocale();
   const [session, setSession] = useState<SessionView | null>(null);
   const [streaming, setStreaming] = useState<ViewMessage | null>(null);
+  const [sideChats, setSideChats] = useState<Record<string, SideChatView>>({});
+  const [sideChatStreams, setSideChatStreams] = useState<Record<string, ViewMessage | null>>({});
   const [connection, setConnection] = useState<ConnectionState>(token ? "connecting" : "missing-token");
   const [error, setError] = useState("");
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -148,6 +155,29 @@ export function usePiBridge() {
                   streamingActive = active;
                   setStreaming(event.message);
                 }
+                if (event.type === "side_chat") {
+                  setSideChats((current) => ({ ...current, [event.chat.sideChatId]: event.chat }));
+                  if (event.chat.idle || "streaming" in event.chat) {
+                    setSideChatStreams((current) => ({ ...current, [event.chat.sideChatId]: event.chat.streaming ?? null }));
+                  }
+                }
+                if (event.type === "side_chat_stream") {
+                  setSideChatStreams((current) => ({ ...current, [event.sideChatId]: event.message }));
+                }
+                if (event.type === "side_chat_closed") {
+                  setSideChats((current) => {
+                    if (!(event.sideChatId in current)) return current;
+                    const next = { ...current };
+                    delete next[event.sideChatId];
+                    return next;
+                  });
+                  setSideChatStreams((current) => {
+                    if (!(event.sideChatId in current)) return current;
+                    const next = { ...current };
+                    delete next[event.sideChatId];
+                    return next;
+                  });
+                }
                 if (event.type === "workspaces") {
                   acceptsWorkspaceBootstrap = false;
                   setWorkspaces(event.value);
@@ -232,6 +262,10 @@ export function usePiBridge() {
 
   useEffect(() => {
     if (connection !== "connected") return;
+    if (typeof window !== "undefined" && !isLoopbackHostname(window.location.hostname)) {
+      setDirectoryPickerKind("browse");
+      return;
+    }
     let active = true;
     void get<{ kind: DirectoryPickerKind }>("/api/directory/capability").then((value) => { if (active) setDirectoryPickerKind(value.kind); }).catch(() => { if (active) setDirectoryPickerKind("browse"); });
     return () => { active = false; };
@@ -355,6 +389,10 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return (await post("/api/workspace/add", { sessionId: session.sessionId, path, create }) as { sessionId?: string }).sessionId;
     },
+    async newQuickChat() {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      return (await post("/api/workspace/quick-chat", { sessionId: session.sessionId }) as { sessionId?: string }).sessionId;
+    },
     async selectWorkspace(id: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       await post("/api/workspace/select", { sessionId: session.sessionId, id });
@@ -443,6 +481,52 @@ export function usePiBridge() {
     async updateConfig(kind: ConfigKind, scope: ConfigScope, action: "add" | "remove", value: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/config", { sessionId: session.sessionId, kind, scope, action, value }) as Promise<ConfigView>;
+    },
+    sideChats,
+    sideChatStreams,
+    async listSideChats(parentSessionId?: string): Promise<SideChatView[]> {
+      if (!session || connection !== "connected") return [];
+      const target = parentSessionId ?? session.sessionId;
+      const result = await get<{ chats: SideChatView[] }>(`/api/side-chat?parentSessionId=${encodeURIComponent(target)}`);
+      setSideChats((current) => {
+        const next = { ...current };
+        for (const chat of result.chats) next[chat.sideChatId] = chat;
+        return next;
+      });
+      return result.chats;
+    },
+    async openSideChat(sideChatId: string, options?: { mode?: SideChatMode; includeParentContext?: boolean }): Promise<SideChatView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const chat = await post("/api/side-chat/open", { sessionId: session.sessionId, sideChatId, ...options }) as SideChatView;
+      setSideChats((current) => ({ ...current, [chat.sideChatId]: chat }));
+      return chat;
+    },
+    async sendSideChat(sideChatId: string, text: string, options?: { mode?: SideChatMode; includeParentContext?: boolean; provider?: string; modelId?: string; thinkingLevel?: string }): Promise<SideChatView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const chat = await post("/api/side-chat/send", { sessionId: session.sessionId, sideChatId, text, ...options }) as SideChatView;
+      setSideChats((current) => ({ ...current, [chat.sideChatId]: chat }));
+      return chat;
+    },
+    async abortSideChat(sideChatId: string): Promise<void> {
+      if (!session || connection !== "connected") return;
+      await post("/api/side-chat/abort", { sessionId: session.sessionId, sideChatId });
+    },
+    async resetSideChat(sideChatId: string, options?: { mode?: SideChatMode; includeParentContext?: boolean }): Promise<SideChatView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const chat = await post("/api/side-chat/reset", { sessionId: session.sessionId, sideChatId, ...options }) as SideChatView;
+      setSideChats((current) => ({ ...current, [chat.sideChatId]: chat }));
+      setSideChatStreams((current) => ({ ...current, [chat.sideChatId]: null }));
+      return chat;
+    },
+    async configureSideChat(sideChatId: string, update: { mode?: SideChatMode; provider?: string; modelId?: string; thinkingLevel?: string }): Promise<SideChatView> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const chat = await post("/api/side-chat/config", { sessionId: session.sessionId, sideChatId, ...update }) as SideChatView;
+      setSideChats((current) => ({ ...current, [chat.sideChatId]: chat }));
+      return chat;
+    },
+    async closeSideChat(sideChatId: string): Promise<void> {
+      if (!session || connection !== "connected") return;
+      await post("/api/side-chat/close", { sessionId: session.sessionId, sideChatId });
     },
   };
 }

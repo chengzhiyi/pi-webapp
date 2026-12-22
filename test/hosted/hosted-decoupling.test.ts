@@ -226,8 +226,11 @@ test("generic fileDownload respects plugin-declared safe extensions and blocks e
   const csv = new Blob(["a,b\n1,2"], { type: "text/csv" });
   assert.equal(fileDownload({ blob: csv, name: "report.csv" }, { extensions: ["csv"] }).name, "report.csv");
   assert.throws(() => fileDownload({ blob: csv, name: "report.csv" }, { extensions: ["json"] }), /Unsupported file download/);
-  const html = new Blob(["<script>alert(1)</script>"], { type: "text/html" });
-  assert.throws(() => fileDownload({ blob: html, name: "evil.html" }, { extensions: ["html"] }), /Unsupported file download/);
+  const html = new Blob(["<h1>Doc</h1>"], { type: "text/html" });
+  assert.equal(fileDownload({ blob: html, name: "doc.html" }, { extensions: ["html"] }).name, "doc.html");
+  assert.throws(() => fileDownload({ blob: html, name: "doc.html" }, { extensions: ["json"] }), /Unsupported file download/);
+  const script = new Blob(["alert(1)"], { type: "text/javascript" });
+  assert.throws(() => fileDownload({ blob: script, name: "evil.js" }, { extensions: ["js"] }), /Unsupported file download/);
 });
 
 test("recoveryDrafts supports generic plugin draft keys without Excalidraw hardcoding", () => {

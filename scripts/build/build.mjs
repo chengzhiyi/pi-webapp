@@ -1,7 +1,7 @@
 import { build as viteBuild } from "vite";
 import { build as esbuild } from "esbuild";
 import { sentryEsbuildPlugin } from "@sentry/esbuild-plugin";
-import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { root, buildInfo, sentryBuildOptions, prepareSourceMaps, nodeSourceMapPlugin } from "./build-config.mjs";
@@ -31,9 +31,38 @@ async function preserveAndStrip(output, name) {
   await stripMaps(output);
 }
 
+async function atomicSwapDir(staging, target) {
+  const backup = `${target}.prev-${process.pid}-${Date.now()}`;
+  let movedBackup = false;
+  try {
+    await rename(target, backup);
+    movedBackup = true;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  try {
+    await rename(staging, target);
+  } catch (error) {
+    if (movedBackup) await rename(backup, target).catch(() => {});
+    throw error;
+  }
+  if (movedBackup) await rm(backup, { recursive: true, force: true }).catch(() => {});
+}
+
 if (side === "all" || side === "browser") {
-  try { await viteBuild(); await preserveAndStrip(resolve(root, "web/dist"), "browser"); }
-  finally { await stripMaps(resolve(root, "web/dist")).catch(() => {}); }
+  const target = resolve(root, "web/dist");
+  const staging = resolve(root, `web/.dist-staging-${process.pid}-${Date.now()}`);
+  const prevOutDir = process.env.PI_WEB_OUT_DIR;
+  process.env.PI_WEB_OUT_DIR = staging;
+  try {
+    await viteBuild();
+    await preserveAndStrip(staging, "browser");
+    await atomicSwapDir(staging, target);
+  } finally {
+    if (prevOutDir === undefined) delete process.env.PI_WEB_OUT_DIR;
+    else process.env.PI_WEB_OUT_DIR = prevOutDir;
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+  }
 }
 if (side === "all" || side === "node") {
   // Only runtime dependencies and Pi's host-provided peers stay external. Everything else the server imports

@@ -4,7 +4,7 @@ export function retainHostedCards(incoming: HostedPluginCard[], previous: Hosted
   const next = incoming.filter(card => card.enabled && card.generation !== undefined && card.contribution && card.documentUrl && card.controllerUrl).map(card => {
     const old = previous.find(value => value.pluginId === card.pluginId);
     return old && old.generation === card.generation && old.name === card.name && old.icon === card.icon && old.documentUrl === card.documentUrl && old.controllerUrl === card.controllerUrl
-      && JSON.stringify(old.contribution) === JSON.stringify(card.contribution) ? old : card;
+      && old.workspaceAssetPrefix === card.workspaceAssetPrefix && JSON.stringify(old.contribution) === JSON.stringify(card.contribution) ? old : card;
   });
   return next.length === previous.length && next.every((card, index) => card === previous[index]) ? previous : next;
 }

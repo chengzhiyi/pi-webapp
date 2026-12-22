@@ -23,7 +23,7 @@ const routes = new Set([
   "/api/workspace/files/list", "/api/workspace/files/preview", "/api/workspace/files/raw", "/api/workspace/files/write", "/api/workspace/files/status", "/api/workspace/files/search",
   "/api/plugins", "/api/plugin-action", "/api/plugin-interaction", "/api/resume", "/api/update", "/api/update/version", "/api/update/channel", "/api/runtime/activity", "/api/provider/models", "/api/provider/logout", "/api/provider/login/active",
   "/api/telemetry/config", "/api/image", "/api/attachment", "/api/attachment/remove", "/api/session", "/api/providers", "/api/models", "/api/config", "/api/workspaces", "/api/commands", "/api/events", "/api/message", "/api/prompt-queue", "/api/abort", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level",
-  "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/directory/capability", "/api/directory/list", "/api/directory/create", "/api/directory/pick",
+  "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/directory/capability", "/api/directory/list", "/api/directory/create", "/api/directory/pick",
 ]);
 
 /** These handlers may throw errors that contain conversations, plugin input or credentials. */

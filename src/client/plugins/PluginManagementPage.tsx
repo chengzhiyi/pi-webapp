@@ -5,7 +5,7 @@ import { Modal } from "#ui/primitives/Modal.tsx";
 import { ExcalidrawIcon } from "#ui/primitives/ExcalidrawIcon.tsx";
 import { Tooltip } from "#ui/primitives/Tooltip.tsx";
 import { showToast } from "#ui/primitives/Toast.tsx";
-import { IconBranchOutlineRegular, IconFolderCloseRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import { IconBranchOutlineRegular, IconFolderCloseRegular, IconGlobeOutlineRegular, IconInfoOutlineRegular, IconPluginPinwheelOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 import css from "./PluginManagementPage.module.css";
 import { HostedPluginManagement } from "./hosted/ui/management.tsx";
 
@@ -78,6 +78,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
       case "terminal": return <TerminalGlyph size={size} />;
       case "files": return <IconFolderCloseRegular size={size} />;
       case "drawing": return <ExcalidrawIcon size={size} />;
+      case "hub": return <IconGlobeOutlineRegular size={size} />;
       default: return <IconPluginPinwheelOutlineRegular size={size} />;
     }
   };

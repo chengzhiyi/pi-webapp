@@ -27,6 +27,16 @@
   --piw-header-leading-inset: 100px;
 }
 
+/* Mobile (< 767px) hides the 56px icon rail to give full width to the
+   conversation and exposes a compact top-left drawer button in the 44px bar. */
+.frame[data-sidebar-zero]:not([data-desktop-titlebar='macos']) {
+  --piw-header-leading-inset: 38px;
+}
+
+.frame[data-sidebar-zero]:not([data-sidebar-drawer]) .sidebarCol {
+  display: none;
+}
+
 /* Windows titleBarOverlay reserves space for native caption buttons on the right. */
 .frame[data-desktop-titlebar='windows'][data-rightbar-collapsed] {
   --piw-header-trailing-inset: 138px;
@@ -212,6 +222,35 @@
 
 .overlayLayer > * {
   pointer-events: auto;
+}
+
+.mobileSidebarToggle {
+  position: absolute;
+  top: calc((var(--piw-topbar-height, 44px) - 32px) / 2 + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.mobileSidebarToggle:hover,
+.mobileSidebarToggle:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.mobileSidebarToggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
 }
 
 /* Fixed macOS sidebar toggle seated right next to the traffic lights so its

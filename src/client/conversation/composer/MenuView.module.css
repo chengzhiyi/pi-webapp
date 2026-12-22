@@ -72,6 +72,11 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.item.disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .sectionTitle {
   flex: none;
   min-height: 23px;

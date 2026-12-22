@@ -12,7 +12,7 @@ import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { OFFICIAL_ENTRIES } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 // Only enabled workspace capabilities have launchers; the optional drawing
 // package is absent in this fixture. Historical drawing recovery has no launcher.
-const launcherLabels = { en: ["Git changes", "Workspace files", "Open terminal"], zh: ["Git 改动", "工作区文件", "打开终端"] };
+const launcherLabels = { en: ["Side chat", "Git changes", "Workspace files", "Open terminal"], zh: ["侧边对话", "Git 改动", "工作区文件", "打开终端"] };
 
 async function expectTopAlignedGrid(grid: Locator, locale: "zh" | "en", desktop: boolean) {
   await expect(grid).toBeVisible();
@@ -170,6 +170,7 @@ test("hosted launchers use their declared category and hide only decorative art 
     await panel.getByRole("group", { name: "Workspace tools", exact: true }).screenshot({ path: testInfo.outputPath("launcher-groups.png"), animations: "disabled" });
     await page.setViewportSize({ width: 320, height: 1040 });
     for (const card of [excalidraw!, pencil!]) {
+      await card.scrollIntoViewIfNeeded();
       await expect(card.locator("svg").first()).toBeVisible();
       await expect(card.locator("svg").last()).toBeHidden();
       await expect(card).toBeInViewport({ ratio: 1 });

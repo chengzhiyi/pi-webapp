@@ -3,7 +3,9 @@ import { localize as t } from "./locale.mjs";
 /** A desktop-only exit must not depend on the backend's health or its ability to
  * flush plugin views. When an owned backend positively reports that it is completely
  * idle with no other clients, stop it cleanly on quit so empty daemons do not linger
- * across days of sleep/wake cycles; otherwise ask the user explicitly.
+ * across days of sleep/wake cycles; otherwise ask the user explicitly. When attached
+ * to an existing external/shared service, closing the desktop never touches it, so
+ * exit directly without a blocking confirmation modal.
  */
 export async function confirmDesktopQuit({ appName, backend, updater, showMessageBox }) {
   await updater?.assertQuitSafe(); // Native-staged updates may install on normal exit.
@@ -30,10 +32,6 @@ export async function confirmDesktopQuit({ appName, backend, updater, showMessag
         if (recovery.response !== 1) return false;
       }
     }
-  } else if (backend) {
-    const answer = await showMessageBox({ type: "info", title: t("关闭桌面应用", "Close Desktop App"),
-      message: t("当前连接的是已有服务，关闭桌面不会停止它。", "You are connected to an existing service. Closing the desktop app will not stop it."), buttons: [t("取消", "Cancel"), t("关闭桌面", "Close Desktop")], defaultId: 0, cancelId: 0 });
-    if (answer.response !== 1) return false;
   }
   await updater?.assertQuitSafe(); // Recheck after an asynchronous stop or confirmation.
   return true;

@@ -54,10 +54,28 @@ export class HostedViewCoordinator {
     }
     return false;
   }
+  /** True when a switch barrier or freeze is currently active. */
+  get barrierActive(): boolean { return this.switching || this.barrier !== null; }
+  /** True when unconfirmed views from a prior barrier await explicit reconciliation. */
+  hasRetainedViews(ownerId?: string): boolean {
+    if (!ownerId) return this.recoveries.size > 0;
+    for (const view of this.recoveries.values()) if (view.scope.ownerId === ownerId) return true;
+    return false;
+  }
+  /** True when currently registered views would block an immediate switch without explicit reopen consent. */
+  hasBlockingViews(): boolean { return !this.canSwitch(); }
   /** Lets an owner see views that may never acknowledge a barrier, so each can be discarded explicitly. */
-  pendingViews(ownerId: string) {
+  pendingViews(ownerId: string, now = Date.now()) {
     return this.authoringViews().filter(view => view.scope.ownerId === ownerId)
-      .map(view => ({ ...view.identity, viewToken: view.token, kind: view.kind, dirty: view.dirty, busy: view.busy }));
+      .map(view => ({
+        ...view.identity,
+        viewToken: view.token,
+        kind: view.kind,
+        dirty: view.dirty,
+        busy: view.busy,
+        stale: !view.waiter && now - view.seenAt > this.staleMs,
+        lastSeenAt: view.seenAt,
+      }));
   }
   private sameScope(view: Pick<View, "identity" | "scope">, input: HostedViewIdentity, scope: AuthenticatedViewScope) {
     return view.scope.ownerId === scope.ownerId && view.scope.workspaceId === scope.workspaceId

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
@@ -6,7 +7,9 @@ import { buildInfo, sentryBuildOptions, prepareSourceMaps } from "./scripts/buil
 // @ts-ignore Build-only asset inventory generator.
 
 const src = fileURLToPath(new URL("./web/src/", import.meta.url));
-const output = fileURLToPath(new URL("./web/dist", import.meta.url));
+const output = process.env.PI_WEB_OUT_DIR
+  ? resolve(process.env.PI_WEB_OUT_DIR)
+  : fileURLToPath(new URL("./web/dist", import.meta.url));
 
 export default defineConfig(async () => {
   const info = await buildInfo();
@@ -20,7 +23,7 @@ export default defineConfig(async () => {
       { name: "pi-web-sentry-final-maps", writeBundle: { order: "pre", sequential: true, handler: () => prepareSourceMaps(output, true) } },
     ],
     build: {
-      outDir: "../dist",
+      outDir: output,
       emptyOutDir: true,
       cssCodeSplit: true,
       manifest: true,

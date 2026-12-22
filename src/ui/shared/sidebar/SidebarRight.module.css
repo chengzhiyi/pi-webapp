@@ -162,8 +162,58 @@
   height: 15px;
 }
 
+.returnBreadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.returnBreadcrumb:hover {
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+}
+
 .iconButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.versionBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-skeleton);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.versionBadge[data-tone='info'] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.versionBadge[data-tone='danger'] {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  color: var(--dsw-alias-state-error-primary);
 }
 
 /* The expand button's glyph, so collapse and expand share one affordance. */
@@ -172,6 +222,7 @@
 }
 
 .panelBody {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-height: 0;

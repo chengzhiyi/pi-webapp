@@ -1,14 +1,24 @@
-import { lstat, mkdir, open, realpath, readdir, link, rename, unlink, copyFile, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath, readdir, link, rename, unlink, copyFile, rm, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HostedInvocation, HostedStateRecord } from "@chengzhiyi/pi-web-protocol";
 import { HostedPluginError, isMissing } from "../runtime/errors.ts";
 import { sha256 } from "./resources.ts";
 import { DEFAULT_WORKSPACE_FILES, type WorkspaceFileRule } from "../catalog/plugin-policies.ts";
+import { workspaceAssetMime } from "../views/workspace-asset.ts";
 import { atomicJson, boundedRead, privateDirectory, readJson, readJournal, withStorageLock } from "./storage.ts";
 
 const MAX_STATE = 192 * 1024 * 1024;
 const MAX_FILE = 512 * 1024;
+const LIST_SKIP_DIRS = new Set([".git", "node_modules", ".film"]);
+const DEFAULT_LIST_DEPTH = 3;
+const MAX_LIST_DEPTH = 4;
+const DEFAULT_LIST_ENTRIES = 200;
+const MAX_LIST_ENTRIES = 500;
+const MAX_LIST_SCAN_DIRS = 2000;
+export interface WorkspaceListEntry { path: string; size: number; mtimeMs: number; extension: string }
+export interface WorkspaceListResult { entries: WorkspaceListEntry[]; truncated: boolean }
 export interface ActiveHostedPlugin { version: string; generation: number; stateRef: string; schema: number; enabled: boolean; operationId: string }
 export type ActivationTarget = Omit<ActiveHostedPlugin, "generation" | "operationId">;
 interface StateEnvelope extends HostedStateRecord { requestId: string; inputHash: string }
@@ -27,6 +37,10 @@ function validateActive(value: ActiveHostedPlugin | null): ActiveHostedPlugin | 
   if (value && (!refValid(value.stateRef) || typeof value.version !== "string" || !Number.isSafeInteger(value.generation) || value.generation < 1 || !Number.isSafeInteger(value.schema) || value.schema < 1 || typeof value.enabled !== "boolean" || typeof value.operationId !== "string")) throw new HostedPluginError("invalid_storage", "Invalid active plugin record");
   return value;
 }
+export interface HostedStateCommitHooks {
+  onBeforeCommit?(cwd: string, relativePath: string): Promise<unknown>;
+  onAfterCommit?(cwd: string, workspaceId: string, relativePath: string): Promise<unknown>;
+}
 /** Owns the only commit path. Every write AND generation transition takes the same disk lock. */
 export class HostedStateBroker {
   readonly root: string;
@@ -34,9 +48,11 @@ export class HostedStateBroker {
   private readonly legacy?: (invocation: HostedInvocation) => Promise<unknown>;
   private readonly checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>;
   private readonly files: readonly WorkspaceFileRule[];
+  private readonly commitHooks?: HostedStateCommitHooks;
   constructor(storageRoot: string, pluginId: string, legacy?: (invocation: HostedInvocation) => Promise<unknown>,
-    checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>, files: readonly WorkspaceFileRule[] = DEFAULT_WORKSPACE_FILES) {
-    this.root = join(storageRoot, sha256(pluginId)); this.pluginId = pluginId; this.legacy = legacy; this.checkpoint = checkpoint; this.files = files;
+    checkpoint?: (stage: "forked" | "prepared" | "committed" | "cleaned") => Promise<void>, files: readonly WorkspaceFileRule[] = DEFAULT_WORKSPACE_FILES,
+    commitHooks?: HostedStateCommitHooks) {
+    this.root = join(storageRoot, sha256(pluginId)); this.pluginId = pluginId; this.legacy = legacy; this.checkpoint = checkpoint; this.files = files; this.commitHooks = commitHooks;
   }
   private rule(path: unknown): WorkspaceFileRule {
     const rule = typeof path === "string" ? this.files.find(item => path.toLowerCase().endsWith(item.extension)) : undefined;
@@ -44,6 +60,7 @@ export class HostedStateBroker {
     return rule;
   }
   active(): Promise<ActiveHostedPlugin | null> { return readJson<ActiveHostedPlugin>(join(this.root, "active.json")).then(validateActive); }
+  previous(): Promise<ActiveHostedPlugin | null> { return readJson<ActiveHostedPlugin>(join(this.root, "previous.json")).then(validateActive); }
   async recover(): Promise<{ active: ActiveHostedPlugin | null; recovered: "none" | "committed" | "not_committed" }> {
     return withStorageLock(this.root, async () => {
       const active = await this.active();
@@ -208,6 +225,7 @@ export class HostedStateBroker {
           return rule.binary ? { base64: bytes.toString("base64"), bytes: bytes.length, hash: sha256(bytes) } : { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), hash: sha256(bytes) };
         }
         case "workspace.commit": return this.commitFile(active, request, input);
+        case "workspace.list": return this.listFiles(request.scope.cwd, input);
         case "legacy.read": return this.legacy ? this.legacy(request) : null;
         default: throw new HostedPluginError("method_denied", "Unknown host broker method");
       }
@@ -230,7 +248,8 @@ export class HostedStateBroker {
       catch (error) {
         if (!isMissing(error)) throw error;
         if (i < parts.length - 1) {
-          if (!createParent || !rule.createDirectory || relative(root, current) !== rule.createDirectory) throw new HostedPluginError("invalid_path", "Workspace directory does not exist");
+          const relDir = relative(root, current);
+          if (!createParent || !rule.createDirectory || (relDir !== rule.createDirectory && !relDir.startsWith(rule.createDirectory + sep))) throw new HostedPluginError("invalid_path", "Workspace directory does not exist");
           try { await mkdir(current, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
           info = await lstat(current);
         }
@@ -240,6 +259,165 @@ export class HostedStateBroker {
     const parent = await realpath(dirname(target));
     if (parent !== root && !parent.startsWith(root + sep)) throw new HostedPluginError("invalid_path", "Workspace directory changed");
     return { target, parent };
+  }
+  /** Read-only workspace file opener for capability-qualified HTTP streaming. Enforces rule allowlist, symlink/hardlink guards, and maxBytes. */
+  async openWorkspaceStream(cwd: string, relativePath: string): Promise<{ handle: FileHandle; size: number; mime: string } | null> {
+    if (typeof relativePath !== "string" || !relativePath || relativePath.length > 4096 || relativePath.includes("\\") || relativePath.includes("\0") || isAbsolute(relativePath) || win32.isAbsolute(relativePath)) {
+      throw new HostedPluginError("invalid_path", "Use a workspace-relative asset path", { status: 400 });
+    }
+    const rawParts = relativePath.split("/");
+    if (rawParts.some(seg => !seg || seg === "." || seg === "..")) {
+      throw new HostedPluginError("invalid_path", "Workspace asset path traversal is forbidden", { status: 400 });
+    }
+    if (rawParts.some(seg => seg.startsWith("."))) {
+      throw new HostedPluginError("invalid_path", "Hidden workspace files are not accessible", { status: 403 });
+    }
+    const lower = relativePath.toLowerCase();
+    const rule = this.files.find(item => lower.endsWith(item.extension));
+    if (!rule) {
+      throw new HostedPluginError("invalid_path", "Workspace file type is not allowed", { status: 403 });
+    }
+    const mime = workspaceAssetMime(rule);
+    const root = await realpath(cwd);
+    const target = resolve(root, relativePath);
+    const rel = relative(root, target);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new HostedPluginError("invalid_path", "Workspace path escapes root", { status: 403 });
+    }
+    let current = root;
+    const parts = rel.split(sep);
+    for (let i = 0; i < parts.length; i++) {
+      current = join(current, parts[i]!);
+      let info: Awaited<ReturnType<typeof lstat>>;
+      try { info = await lstat(current); }
+      catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+      if (info.isSymbolicLink() || (i < parts.length - 1 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1)) {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+    }
+    const parent = await realpath(dirname(target));
+    if (parent !== root && !parent.startsWith(root + sep)) {
+      throw new HostedPluginError("invalid_path", "Workspace directory changed", { status: 403 });
+    }
+    let handle: FileHandle;
+    try {
+      handle = await open(target, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      if (code === "ELOOP") {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+      throw error;
+    }
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink !== 1) {
+        throw new HostedPluginError("invalid_path", "Workspace path contains a link or non-regular file", { status: 403 });
+      }
+      if (stat.size > rule.maxBytes) {
+        throw new HostedPluginError("file_too_large", "Workspace file exceeds reviewed size limit", { status: 403 });
+      }
+      return { handle, size: stat.size, mime };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  }
+  private async listFiles(cwd: string, input: Record<string, unknown>): Promise<WorkspaceListResult> {
+    const maxDepth = input.maxDepth === undefined ? DEFAULT_LIST_DEPTH : input.maxDepth;
+    if (!Number.isSafeInteger(maxDepth) || (maxDepth as number) < 1 || (maxDepth as number) > MAX_LIST_DEPTH) {
+      throw new HostedPluginError("invalid_input", `maxDepth must be an integer between 1 and ${MAX_LIST_DEPTH}`);
+    }
+    const maxEntries = input.maxEntries === undefined ? DEFAULT_LIST_ENTRIES : input.maxEntries;
+    if (!Number.isSafeInteger(maxEntries) || (maxEntries as number) < 1 || (maxEntries as number) > MAX_LIST_ENTRIES) {
+      throw new HostedPluginError("invalid_input", `maxEntries must be an integer between 1 and ${MAX_LIST_ENTRIES}`);
+    }
+    const rawPrefix = input.prefix;
+    if (rawPrefix !== undefined && typeof rawPrefix !== "string") {
+      throw new HostedPluginError("invalid_input", "prefix must be a string");
+    }
+    const root = await realpath(cwd);
+    let startDir = root;
+    if (rawPrefix !== undefined && rawPrefix !== "" && rawPrefix !== ".") {
+      if (rawPrefix.length > 4096 || rawPrefix.includes("\\") || rawPrefix.includes("\0") || isAbsolute(rawPrefix) || win32.isAbsolute(rawPrefix)) {
+        throw new HostedPluginError("invalid_path", "Use a workspace-relative prefix");
+      }
+      const trimmed = rawPrefix.replace(/\/+$/u, "");
+      if (!trimmed) throw new HostedPluginError("invalid_path", "Use a workspace-relative prefix");
+      const segments = trimmed.split("/");
+      if (segments.some(seg => !seg || seg === "." || seg === ".." || seg.startsWith("."))) {
+        throw new HostedPluginError("invalid_path", "Workspace prefix cannot traverse or enter hidden directories");
+      }
+      if (segments.some(seg => LIST_SKIP_DIRS.has(seg))) return { entries: [], truncated: false };
+      const candidate = resolve(root, trimmed);
+      const rel = relative(root, candidate);
+      if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new HostedPluginError("invalid_path", "Workspace prefix escapes root");
+      }
+      let current = root;
+      for (const seg of segments) {
+        current = join(current, seg);
+        let info: Awaited<ReturnType<typeof lstat>>;
+        try { info = await lstat(current); }
+        catch (error) {
+          if (isMissing(error)) return { entries: [], truncated: false };
+          throw error;
+        }
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          throw new HostedPluginError("invalid_path", "Workspace prefix contains a link or non-directory");
+        }
+      }
+      const realStart = await realpath(current);
+      if (realStart !== root && !realStart.startsWith(root + sep)) {
+        throw new HostedPluginError("invalid_path", "Workspace prefix escapes root");
+      }
+      startDir = realStart;
+    }
+    const entries: WorkspaceListEntry[] = [];
+    const depthLimit = maxDepth as number;
+    const entryLimit = maxEntries as number;
+    let truncated = false;
+    let scannedDirs = 0;
+    let queue = [startDir];
+    for (let depth = 1; depth <= depthLimit && queue.length && !truncated; depth++) {
+      const next: string[] = [];
+      for (const dir of queue) {
+        if (truncated) break;
+        if (++scannedDirs > MAX_LIST_SCAN_DIRS) { truncated = true; break; }
+        let names: string[];
+        try { names = await readdir(dir); }
+        catch { continue; }
+        names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        for (const name of names) {
+          if (name.startsWith(".") || LIST_SKIP_DIRS.has(name)) continue;
+          const full = join(dir, name);
+          const info = await lstat(full).catch(() => null);
+          if (!info || info.isSymbolicLink()) continue;
+          if (info.isDirectory()) {
+            if (depth < depthLimit) next.push(full);
+            continue;
+          }
+          if (!info.isFile()) continue;
+          const lower = name.toLowerCase();
+          const matched = this.files.find(rule => lower.endsWith(rule.extension));
+          if (!matched) continue;
+          if (entries.length >= entryLimit) { truncated = true; break; }
+          entries.push({
+            path: relative(root, full).split(sep).join("/"),
+            size: info.size,
+            mtimeMs: Math.round(info.mtimeMs),
+            extension: matched.extension,
+          });
+        }
+      }
+      queue = next;
+    }
+    entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return { entries, truncated };
   }
   private async commitFile(active: ActiveHostedPlugin, request: HostedInvocation, input: Record<string, unknown>): Promise<{ hash: string }> {
     const rule = this.rule(input.path);
@@ -270,11 +448,17 @@ export class HostedStateBroker {
       const latest = await boundedRead(target, rule.maxBytes);
       if ((latest ? sha256(latest) : null) !== input.expectedHash) throw new HostedPluginError("file_conflict", "Workspace file changed during save");
       await this.assertGeneration(request.generation); // Still inside the shared activation/commit lock.
+      if (input.expectedHash !== null && this.commitHooks?.onBeforeCommit) {
+        await this.commitHooks.onBeforeCommit(request.scope.cwd, String(input.path)).catch(() => {});
+      }
       if (input.expectedHash === null) {
         try { await link(temp, target); } catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new HostedPluginError("file_conflict", "Workspace file was created concurrently"); throw error; }
         await unlink(temp); temp = undefined;
       } else { await rename(temp, target); temp = undefined; }
       await atomicJson(path, { requestId: request.requestId, inputHash, nextHash, committed: true } satisfies FileIntent);
+      if (this.commitHooks?.onAfterCommit) {
+        await this.commitHooks.onAfterCommit(request.scope.cwd, request.scope.workspaceId, String(input.path)).catch(() => {});
+      }
       return { hash: nextHash };
     } finally { if (temp) await unlink(temp).catch(() => {}); await lock.close(); await unlink(`${target}.lock`); }
   }

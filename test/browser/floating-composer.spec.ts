@@ -50,7 +50,7 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     const mainEditor = page.getByRole("textbox", { name: "Send a message to the current Pi session" });
     await mainEditor.fill("Draft typed in the chat");
     await page.getByRole("button", { name: "Open right sidebar" }).click();
-    await panel.getByRole("button", { name: "Workspace files", exact: true }).click();
+    await panel.getByRole("group", { name: "Workspace tools" }).getByRole("button", { name: "Workspace files", exact: true }).click();
     await expect(panel).toHaveAttribute("data-sidebar-right-panel", "push");
     // The conversation is visible beside the panel: one composer only.
     await expect(floating).toHaveCount(0);
@@ -64,6 +64,20 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     await expect(editor).toHaveText("Draft typed in the chat");
     const chip = region.locator("[data-floating-context]");
     await expect(chip).toContainText("Files");
+    // The context chip sits inline at the start of line 1; line 1 text begins right after it
+    // and wrapped / subsequent lines flow underneath it across the full editor width.
+    const [chipBox, editorBox] = [(await chip.boundingBox())!, (await editor.boundingBox())!];
+    expect(Math.abs(chipBox.y - editorBox.y)).toBeLessThan(12);
+    const firstCharX = await editor.evaluate((el) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const node = walker.nextNode();
+      if (!node) return -1;
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, 1);
+      return range.getBoundingClientRect().left;
+    });
+    expect(firstCharX).toBeGreaterThanOrEqual(chipBox.x + chipBox.width);
     // It sits at the bottom centre of the panel body, clear of the tab strip.
     const panelBox = (await panel.boundingBox())!;
     // Polled: the 160ms entry scale settles first.
@@ -87,7 +101,50 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     await code.getByText("line 4", { exact: true }).click({ modifiers: ["Shift"] });
     await expect(chip).toContainText("notes.txt · L2–4");
 
+    // Multi-line draft expands the editor to full bar width (no empty column above the right buttons)
+    // and wraps underneath the leading chip; shortening it collapses cleanly back to a single row.
+    await editor.fill("1".repeat(170));
+    await expect(chip).toHaveAttribute("data-pinned", "true");
+    const lineContainer = region.locator("[data-floating-form] [data-multiline]");
+    await expect(lineContainer).toBeVisible();
+    const wrappedGeometry = await editor.evaluate((el) => {
+      const chipEl = el.parentElement?.querySelector("[data-floating-context]");
+      const formEl = el.closest("[data-floating-form]");
+      const controlsEl = formEl?.querySelector("[data-floating-model]")?.parentElement;
+      const chipRect = chipEl?.getBoundingClientRect();
+      const editorRect = el.getBoundingClientRect();
+      const controlsRect = controlsEl?.getBoundingClientRect();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const texts: Text[] = [];
+      let current = walker.nextNode();
+      while (current) { if (current.textContent) texts.push(current as Text); current = walker.nextNode(); }
+      const firstText = texts[0];
+      const lastText = texts.at(-1);
+      if (!chipRect || !controlsRect || !firstText || !lastText) return null;
+      const r1 = document.createRange(); r1.setStart(firstText, 0); r1.setEnd(firstText, 1);
+      const allRects = [...(() => { const r = document.createRange(); r.selectNodeContents(lastText); return r.getClientRects(); })()];
+      const firstLineRect = allRects[0];
+      const lastLineRect = allRects.at(-1);
+      if (!firstLineRect || !lastLineRect) return null;
+      return {
+        chip: { left: chipRect.left, right: chipRect.right, top: chipRect.top, bottom: chipRect.bottom },
+        editor: { width: editorRect.width, right: editorRect.right },
+        controls: { left: controlsRect.left, right: controlsRect.right, top: controlsRect.top },
+        line1Start: r1.getBoundingClientRect(),
+        firstLine: firstLineRect,
+        lastLine: lastLineRect,
+      };
+    });
+    expect(wrappedGeometry).not.toBeNull();
+    expect(wrappedGeometry!.line1Start.left).toBeGreaterThanOrEqual(wrappedGeometry!.chip.right);
+    expect(wrappedGeometry!.firstLine.right).toBeGreaterThan(wrappedGeometry!.controls.left + 40);
+    expect(wrappedGeometry!.lastLine.left).toBeLessThan(wrappedGeometry!.chip.left + 8);
+    expect(wrappedGeometry!.lastLine.top).toBeGreaterThanOrEqual(wrappedGeometry!.chip.bottom - 2);
+    expect(wrappedGeometry!.controls.top).toBeGreaterThanOrEqual(wrappedGeometry!.lastLine.bottom - 2);
+    await shot(page, "1b-multiline");
+
     await editor.fill("Explain these notes");
+    await expect(lineContainer).toHaveCount(0);
     await expect(chip).toHaveAttribute("data-pinned", "true");
     await editor.press("Enter");
     await reply.ready;
@@ -165,12 +222,9 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     expect(moved.x - panelBox.x).toBeCloseTo(12, 0);
     const inMoved = await panel.evaluate(element => getComputedStyle(element).getPropertyValue("--pi-floating-composer-inset"));
     expect(inMoved.trim()).toBe("");
-    // The place survives a reload.
+    // The place survives a reload (open panel & fullscreen state also persist across reload).
     await page.reload();
-    await page.getByRole("button", { name: "Open right sidebar" }).click();
-    const guideFiles = panel.getByRole("button", { name: "Workspace files", exact: true });
-    if (await guideFiles.isVisible()) await guideFiles.click();
-    await panel.getByRole("button", { name: "Fullscreen", exact: true }).click();
+    await expect(floating).toBeVisible();
     await expect(floating).toHaveAttribute("data-edge", "top");
     // Double-click resets to the bottom centre.
     await page.getByRole("region", { name: "Ask Pi" }).getByRole("button", { name: /Move composer/ }).dblclick();

@@ -22,9 +22,10 @@ function StandaloneUpdateShortcut(props: Props) {
 function UpdateShortcutContent({ wide, hideError, controller }: Props & { controller: AppUpdateController }) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
-  const { status, checking, installing, targetVersion, restartTimedOut, error, install } = controller;
-  // Failures surface in the app-wide toast stack, never inline under the sidebar entry.
-  useErrorToast("app-update", hideError ? null : error && t("升级未完成，当前版本和数据已保留。可稍后重试。", "Update did not finish; the current version and data are retained. You can retry."), error ?? undefined, t("诊断信息", "Diagnostics"));
+  const { status, checking, installing, targetVersion, restartTimedOut, installError, install } = controller;
+  // Only installation/cancellation/restart failures belong in the app-wide update-failed toast;
+  // passive background version-check failures stay inside Settings.
+  useErrorToast("app-update", hideError ? null : installError && t("升级未完成，当前版本和数据已保留。可稍后重试。", "Update did not finish; the current version and data are retained. You can retry."), installError || undefined, t("诊断信息", "Diagnostics"));
   if (!status?.available || !status.canRestart) return null;
   const label = installing ? t("正在升级…", "Updating…")
     : targetVersion ? t("正在重启…", "Restarting…")

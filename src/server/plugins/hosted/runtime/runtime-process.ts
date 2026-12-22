@@ -7,6 +7,22 @@ import type { HostedPackage } from "../state/resources.ts";
 import { HostedPluginError, failure } from "./errors.ts";
 
 export const MAX_HOSTED_MESSAGE_BYTES = 192 * 1024 * 1024;
+/** Explicit positive allowlist for hosted plugin worker processes.
+ * Preserves system toolchain paths and local ADC config while stripping all host secrets, API keys, tokens, PI_* and NODE_OPTIONS.
+ */
+export const HOSTED_WORKER_ENV_ALLOWLIST = [
+  "LANG", "LC_ALL", "TZ", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR",
+  "PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CONFIG",
+] as const;
+
+export function buildHostedWorkerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of HOSTED_WORKER_ENV_ALLOWLIST) {
+    if (source[key]) env[key] = source[key];
+  }
+  return env;
+}
 export type BrokerCall = (invocation: HostedInvocation, method: string, input: unknown) => Promise<unknown>;
 interface Pending {
   resolve(value: unknown): void;
@@ -30,9 +46,7 @@ export class HostedRuntimeProcess {
   private readonly broker: BrokerCall;
   private constructor(pkg: HostedPackage, generation: number, entry: string, broker: BrokerCall) {
     this.package = pkg; this.generation = generation; this.broker = broker;
-    const env: NodeJS.ProcessEnv = {};
-    // In particular do not inherit PI_*, PAPERCLIP_*, tokens, NODE_OPTIONS or user npm configuration.
-    for (const key of ["LANG", "LC_ALL", "TZ", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR"]) if (process.env[key]) env[key] = process.env[key];
+    const env = buildHostedWorkerEnv();
     this.child = fork(entry, [], { env, execArgv: [], cwd: pkg.root, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" });
     this.child.on("message", message => { void this.receive(message); });
     this.child.once("error", error => this.fail(error));

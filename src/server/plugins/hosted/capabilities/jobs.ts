@@ -32,7 +32,7 @@ export interface JobRunnerOptions {
   idleMs?: number;
   fetch?: typeof fetch;
 }
-export type JobState = "running" | "done" | "failed" | "cancelled" | "timed_out";
+export type JobState = "queued" | "running" | "done" | "failed" | "cancelled" | "timed_out";
 export interface JobView {
   jobId: string; command: string; state: JobState; exitCode: number | null;
   /** Combined stdout/stderr, ANSI removed, keys redacted, the last 64 KiB. */
@@ -115,6 +115,13 @@ export class HostedJobRunner {
     this.loaded = this.load().catch(() => {});
   }
   handles(method: string): boolean { return METHODS.has(method); }
+  /** True while any tracked job is queued or running. */
+  hasActiveJobs(): boolean {
+    for (const job of this.jobs.values()) {
+      if (job.state === "running" || job.state === "queued") return true;
+    }
+    return false;
+  }
 
   /** Kept service ports, and services a previous host run left running (adopted: Studio still holds the person's edit record). */
   private async load() {

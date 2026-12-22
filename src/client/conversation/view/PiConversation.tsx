@@ -16,7 +16,7 @@ import { ReasoningRow } from "#client/conversation/message/ReasoningRow.tsx";
 import { AgentActivity } from "#client/conversation/message/AgentActivity.tsx";
 import { conversationActivity, conversationIsWorking } from "../model/conversation-activity.ts";
 import { useActivityElapsed } from "../model/use-activity-elapsed.ts";
-import { ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
+import { StreamingSpeedRow, ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
 import { useHostedTranscript } from "../../plugins/hosted/ui/transcript.ts";
 import { cardAwaitsUser, conversationTurns, sameTurn, sameTurnResults, toolResults, toolViewCalls, toolViewTurnKey, type ConversationTurn } from "../model/conversation-turns.ts";
 import { PiTrajectory } from "#client/conversation/trajectory/PiTrajectory.tsx";
@@ -86,6 +86,7 @@ interface Props {
   renderToolView?: (call: ViewBlock, result: ViewMessage | undefined, running: boolean) => ReactNode;
   plugins: LoadedPlugin[];
   onPluginAction: (pluginId: string, action: string, input?: unknown) => Promise<unknown>;
+  onWorkbenchCommand?: (pluginId: string, args: string) => Promise<void>;
   session: SessionView | null;
   streaming: ViewMessage | null;
   connection: ConnectionState;
@@ -239,6 +240,8 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
   const latestAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant");
   const recovered = superseded || Boolean(latestAssistant && !latestAssistant.error && latestAssistant.id !== failedMessages.at(-1)?.id);
   const failures = recovered ? [] : failedMessages.filter((message) => !dismissedFailures.has(message.id));
+  const streamingMessage = running ? turn.messages.find((message) => message.id === "stream") : undefined;
+  const timedCallCount = turn.messages.filter((message) => message.role === "assistant" && message.usage?.ttftMs !== undefined).length;
   return <div className="pi-turn" data-turn={turn.index}>
     {turn.messages.filter((message) => message.role === "user" || message.role === "notice").map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} />)}
     {process.length > 0 && <>
@@ -251,7 +254,8 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
     {answerBlocks.length > 0 && lastAssistant && <PiMessage message={{ ...lastAssistant, blocks: answerBlocks }} results={results} loadImage={loadImage} running={lastAssistant.id === "stream"} />}
     {turn.messages.filter((message) => message.role === "tool" && (!message.toolCallId || !results.has(message.toolCallId))).map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} />)}
     {failures.map((message) => <ModelErrorCard key={`${message.id}-error`} error={message.error!} onDismiss={() => setDismissedFailures(current => new Set(current).add(message.id))} />)}
-    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} />}
+    {running && streamingMessage?.liveTokPerSec !== undefined && <StreamingSpeedRow tokPerSec={streamingMessage.liveTokPerSec} />}
+    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} timedCallCount={timedCallCount} />}
     {renderPluginSlot("turn.tail", { id: turn.id, completed: !running, messageIds: turn.messages.map((message) => message.id), toolCallIds: turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)) })}
   </div>;
 }, (previous, next) => {
@@ -337,7 +341,7 @@ interface ComposerDraft {
  * (draft, uploads, commands, send rules) into the floating shell instead of the
  * docked card, so nothing is copied between two composers.
  */
-function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerFill, composerNotice, externalDraft, onOpenTree, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction }: Pick<Props, "session" | "composerFill" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; composerNotice?: ReactNode; externalDraft?: { id: number; sessionId: string; text: string } | null; onOpenTree?: () => void; onSend: ComposerSend }) {
+function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerFill, composerNotice, externalDraft, onOpenTree, session, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction, onWorkbenchCommand }: Pick<Props, "session" | "composerFill" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction" | "onWorkbenchCommand"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; composerNotice?: ReactNode; externalDraft?: { id: number; sessionId: string; text: string } | null; onOpenTree?: () => void; onSend: ComposerSend }) {
   const locale = useLocale();
   // Keep unsent text and uploads scoped to their session for this tab's lifetime.
   // Setters capture the originating key, so late async replies cannot edit another chat.
@@ -413,18 +417,22 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const availableCommands = useMemo(() => buildComposerCommands(builtInCommands(), commands, plugins, locale), [commands, plugins, locale]);
   const commandMatch = resolveComposerCommand(draft, availableCommands);
   const pluginCommand = commandMatch?.command.pluginId ? commandMatch.command : undefined;
+  const workbenchCommand = commandMatch?.command.workbenchPluginId ? commandMatch.command : undefined;
+  const workbenchDisabled = Boolean(workbenchCommand?.requiresWorkspace && !session?.cwd);
   // Keep a typed query editable while the slash menu is open. Selecting an
   // option or typing a separator turns the recognized command into an atom.
   const commandBadge = commandMatch && commandMenu !== "slash" && draft.startsWith(commandMatch.token)
-    && (commandMatch.command.fromCatalog || commandMatch.command.pluginId)
+    && (commandMatch.command.fromCatalog || commandMatch.command.pluginId || (commandMatch.command.workbenchPluginId && commandMatch.command.acceptsArgs))
     ? commandBadgeView(commandMatch.token, commandMatch.command.label, commandMatch.command.icon) : null;
   const claimHint = commandBadge && !commandMatch?.text
     ? commandText(commandMatch?.command.input?.hint, locale) ?? (commandBadge.token.startsWith("/skill:") ? t("　输入参数（可选）", "  Add optional arguments") : null)
     : null;
-  const canSend = canAttach && !session?.interactions?.length && !(running && draft.trimStart().startsWith("/"))
-    && (modelsStatus === "ready" && modelSelected || !running && (localCommand || !!pluginCommand))
-    && (draft.trim().length > 0 || attachments.length > 0) && attachments.every((item) => item.status === "ready")
-    && (!pluginCommand || attachments.length === 0 || pluginCommand.input?.attachments === true);
+  const canSend = workbenchCommand
+    ? canAttach && !workbenchDisabled
+    : canAttach && !session?.interactions?.length && !(running && draft.trimStart().startsWith("/"))
+      && (modelsStatus === "ready" && modelSelected || !running && (localCommand || !!pluginCommand))
+      && (draft.trim().length > 0 || attachments.length > 0) && attachments.every((item) => item.status === "ready")
+      && (!pluginCommand || attachments.length === 0 || pluginCommand.input?.attachments === true);
   const primaryAction = selectComposerAction(plugins, session, locale, draft, attachments.length);
   const PrimaryIcon = primaryAction?.icon;
   const canInvokePrimary = canCommand && (primaryAction?.kind === "resume" || primaryAction?.kind === "invoke")
@@ -432,7 +440,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const canStop = running && !working && !suspended;
   const query = commandMenu === "slash" ? draft.slice(1).toLowerCase() : "";
   const visibleCommands = commandMenu === null ? [] : filterComposerCommands(
-    running ? availableCommands.filter(command => !command.pluginId && command.name === "file") : availableCommands,
+    running ? availableCommands.filter(command => command.allowWhileRunning || (!command.pluginId && command.name === "file")) : availableCommands,
     query, commandMenu === "slash");
 
   // Floating placement: the same draft, drawn over the workspace panel.
@@ -495,6 +503,10 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const openTranscript = (open: boolean) => { followTranscript.current = true; setTranscriptOpen(open); if (open) setReply(null); };
   const needsInput = suspended || !!session?.interactions?.length;
   const floatingApi = useRef<FloatingComposerApi | null>(null);
+  const floatingLineRef = useRef<HTMLDivElement>(null);
+  const floatingEditorRef = useRef<HTMLDivElement>(null);
+  const floatingControlsRef = useRef<HTMLDivElement>(null);
+  const [floatingMultiline, setFloatingMultiline] = useState(false);
   // Focus follows the draft across the handoff: the editor remounts in its new place.
   const lastFloating = useRef(isFloating);
   const handoffFocus = useRef(false);
@@ -513,7 +525,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     if (action) requestAnimationFrame(action);
   };
 
-  useEffect(() => { setCommandMenu(null); }, [session?.sessionId, running]);
+  useEffect(() => { setCommandMenu(null); }, [session?.sessionId]);
   useEffect(() => () => {
     for (const entry of Object.values(draftsRef.current)) {
       for (const item of entry.attachments) {
@@ -531,8 +543,29 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     return () => document.removeEventListener("pointerdown", outside, true);
   }, [commandMenu]);
 
-  const chooseCommand = async (command: ComposerCommand) => {
-    if (!canAttach || !canCommand && (command.pluginId || command.name !== "file")) return;
+  const chooseCommand = async (command: ComposerCommand, fromTab = false) => {
+    if (!canAttach) return;
+    if (command.workbenchPluginId) {
+      if (command.requiresWorkspace && !session?.cwd) return;
+      setCommandMenu(null);
+      if (command.composeInInput || (fromTab && command.acceptsArgs)) {
+        setDraft(`/${command.name} `);
+        textarea.current?.focus();
+        return;
+      }
+      setDraft("");
+      if (attachments.length > 0) {
+        showToast({ key: "workbench-command-attachments", tone: "info", message: t("侧边工具指令未发送附件，文件仍保留在输入框", "Workbench commands do not send attachments; your files remain in the composer") });
+      }
+      if (onWorkbenchCommand) {
+        setWorking(true);
+        try { await onWorkbenchCommand(command.workbenchPluginId, ""); setAttachmentError(""); }
+        catch (cause) { setAttachmentError(cause instanceof Error ? cause.message : String(cause)); }
+        finally { setWorking(false); }
+      }
+      return;
+    }
+    if (!canCommand && (command.pluginId || command.name !== "file")) return;
     if (commandMenu === "slash" && ["file", "tree", "model", "compact", "new"].includes(command.name)) setDraft("");
     setCommandMenu(null);
     if (!command.pluginId && command.name === "file") { fileInput.current?.click(); return; }
@@ -666,12 +699,19 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     setWorking(true);
     const text = draft.trim();
     const sentAttachments = attachments;
-    if (!localCommand) {
+    if (!localCommand && !workbenchCommand) {
       setDraft("");
       setAttachments([]);
     }
     try {
-      if (localCommand) {
+      if (workbenchCommand && onWorkbenchCommand && commandMatch) {
+        setAttachmentError("");
+        if (sentAttachments.length) {
+          showToast({ key: "workbench-command-attachments", tone: "info", message: t("侧边工具指令未发送附件，文件仍保留在输入框", "Workbench commands do not send attachments; your files remain in the composer") });
+        }
+        await onWorkbenchCommand(workbenchCommand.workbenchPluginId!, commandMatch.text);
+        setDraft("");
+      } else if (localCommand) {
         if (text === "/tree") onOpenTree?.();
         else if (text === "/model") setModelOpenSignal((value) => value + 1);
         else await (text === "/compact" ? onCompact() : onNewSession());
@@ -689,8 +729,13 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
         setReply(null);
         await onSend(text, sentAttachments.map((item) => item.receipt!.id), sentAttachments.map((item) => item.file), delivery, chipContext);
       }
-    } catch {
-      if (!localCommand) { setDraft(text); setAttachments(sentAttachments); }
+    } catch (cause) {
+      if (workbenchCommand) {
+        setAttachmentError(cause instanceof Error ? cause.message : String(cause));
+      } else if (!localCommand) {
+        setDraft(text);
+        setAttachments(sentAttachments);
+      }
       // The bridge displays request errors next to the composer.
     } finally {
       primaryInFlight.current = false;
@@ -721,18 +766,64 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     }
   };
 
-  const menuView = commandMenu !== null && <PiCommandMenu commands={visibleCommands} active={activeCommand} grouped={!query} onHover={setActiveCommand} onPick={(command) => { void chooseCommand(command); }} />;
+  const menuView = commandMenu !== null && <PiCommandMenu commands={visibleCommands} active={activeCommand} grouped={!query} hasWorkspace={Boolean(session?.cwd)} onHover={setActiveCommand} onPick={(command) => { void chooseCommand(command); }} />;
   const fileInputView = <input ref={fileInput} className="pi-file-input" type="file" multiple tabIndex={-1} aria-label={t("选择要上传的文件", "Choose files to upload")} onChange={(event) => { addFiles([...(event.target.files ?? [])]); event.target.value = ""; }} />;
   const railView = attachments.length > 0 && <div className="pi-attachment-rail" role="group" aria-label={t("待发送附件", "Pending attachments")}>
           {attachments.map((item) => <PiAttachmentItem key={item.key} file={item.file} status={item.status} error={item.error} onRemove={() => removeAttachment(item)} onRetry={() => { setAttachmentError(""); setAttachments((current) => current.map((entry) => entry.key === item.key ? { ...entry, status: "uploading", error: undefined } : entry)); uploadAttachment(item.key, item.file); }} />)}
         </div>;
-  const editorView = <PiComposerEditor ref={textarea} value={draft} commandBadge={commandBadge} hint={claimHint}
+  const hasFloatingChip = Boolean(isFloating && chipContext);
+  useLayoutEffect(() => {
+    if (!isFloating) { setFloatingMultiline(false); return; }
+    const line = floatingLineRef.current;
+    const editorBox = floatingEditorRef.current;
+    const controls = floatingControlsRef.current;
+    if (!line || !editorBox || !controls) return;
+    const evaluate = () => {
+      if (!draft) { setFloatingMultiline(false); return; }
+      if (draft.includes("\n")) { setFloatingMultiline(true); return; }
+      const input = editorBox.querySelector<HTMLElement>("[contenteditable]");
+      if (!input) return;
+      const style = getComputedStyle(input);
+      const lineHeight = parseFloat(style.lineHeight) || 24;
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const wrapped = input.getBoundingClientRect().height > Math.max(40, padY + lineHeight) + lineHeight * 0.4;
+      setFloatingMultiline(current => {
+        if (!current) return wrapped;
+        if (wrapped) return true;
+        const singleRowWidth = line.clientWidth - controls.getBoundingClientRect().width - 2;
+        const paragraph = input.querySelector("p");
+        if (!paragraph) return false;
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        const rects = [...range.getClientRects()];
+        if (rects.length === 0) return false;
+        const usedWidth = Math.max(...rects.map(r => r.right)) - input.getBoundingClientRect().left + 12;
+        return usedWidth > singleRowWidth - 20;
+      });
+    };
+    evaluate();
+    const observer = new ResizeObserver(evaluate);
+    observer.observe(line);
+    observer.observe(editorBox);
+    return () => observer.disconnect();
+  }, [isFloating, draft, chipLabel, hasFloatingChip]);
+
+  const floatingChipView = isFloating && chipContext ? <span className={floatingCss.chip} data-pinned={hasDraft || undefined} data-floating-context title={hasDraft ? t(`本条消息会附带「${chipContext.title} · ${chipLabel}」`, `This message is about ${chipContext.title} · ${chipLabel}`) : t(`当前标签页：${chipContext.title}`, `Tab in view: ${chipContext.title}`)}>
+    {chipContext.kind === "files" || chipContext.kind === "file-preview"
+      ? <FileTypeIcon {...(chipContext.detail ? { path: chipContext.detail.split(" · ")[0]! } : { kind: "folder" as const })} size={14} className={floatingCss.chipIcon} />
+      : <svg className={floatingCss.chipIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M2 6.2h12" stroke="currentColor" strokeWidth="1.3" /></svg>}
+    <span className={floatingCss.chipLabel}>{chipLabel}</span>
+    <button type="button" className={floatingCss.chipRemove} aria-label={t("不附带标签页上下文", "Remove tab context")} onClick={() => { setContextRemoved(true); textarea.current?.focus(); }}>
+      <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+    </button>
+  </span> : null;
+  const editorView = <PiComposerEditor ref={textarea} value={draft} leadingChip={floatingChipView} commandBadge={commandBadge} hint={claimHint}
           editable={canAttach} placeholder={ready && !noModels && modelsStatus === "ready" && modelSelected && isFloating ? (chipContext ? t(`询问 Pi 关于「${chipLabel}」…`, `Ask Pi about ${chipLabel}…`) : t("询问 Pi…", "Ask Pi…")) : noModels ? t("先连接模型，再开始对话", "Connect a model to start chatting") : ready && modelsStatus === "ready" && !modelSelected ? t("先选择模型，再开始对话", "Choose a model to start chatting") : ready ? (session && plugins.map((plugin) => plugin.definition.composerPlaceholder?.(session, locale)).find(Boolean) || t("给 Pi 发送消息", "Message Pi")) : t("打开 Pi 中 /web 给出的完整地址", "Open the full address provided by /web in Pi")}
           ariaLabel={t("给当前 Pi 会话发送消息", "Send a message to the current Pi session")}
           menuOpen={commandMenu !== null} activeOption={commandMenu !== null && visibleCommands[activeCommand] ? `pi-command-${activeCommand}` : undefined}
           onChange={(next) => {
             setDraft(next);
-            if (canCommand && /^\/[^\s]*$/.test(next) && next !== commandBadge?.token) { setCommandMenu("slash"); setActiveCommand(0); }
+            if (canAttach && /^\/[^\s]*$/.test(next) && next !== commandBadge?.token) { setCommandMenu("slash"); setActiveCommand(0); }
             else if (commandMenu === "slash") setCommandMenu(null);
           }}
           onPaste={(event) => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); addFiles(files); } }}
@@ -745,7 +836,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
                     setActiveCommand((index) => (index + (event.key === "ArrowDown" ? 1 : -1) + visibleCommands.length) % Math.max(visibleCommands.length, 1));
                     return;
                   }
-                  if ((event.key === "Enter" || event.key === "Tab") && visibleCommands[activeCommand]) { event.preventDefault(); void chooseCommand(visibleCommands[activeCommand]); return; }
+                  if ((event.key === "Enter" || event.key === "Tab") && visibleCommands[activeCommand]) { event.preventDefault(); void chooseCommand(visibleCommands[activeCommand], event.key === "Tab"); return; }
                 }
                 if (event.key === "Escape" && isFloating) { event.preventDefault(); floatingApi.current?.releaseFocus(); return; }
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -763,7 +854,8 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const modelControl = noModels
     ? <button className="pi-model-setup-trigger" type="button" onClick={onConfigureModels}>{t("配置模型", "Set up a model")}</button>
     : <PiModelSelect compact={isFloating} openSignal={modelOpenSignal} current={session?.model ?? null} models={models} disabled={!ready || !session?.idle} onSelect={onSetModel} thinkingLevel={session?.thinkingLevel ?? null} thinkingLevels={session?.thinkingLevels ?? []} onSelectThinkingLevel={onSetThinkingLevel} />;
-  const slashHint = running && draft.trimStart().startsWith("/") && <div className="pi-prompt-hint">{t("运行中不执行斜杠指令，请等待当前回复结束", "Wait for the current reply before running slash commands")}</div>;
+  const slashHint = running && draft.trimStart().startsWith("/") && !workbenchCommand && !(commandMenu === "slash" && visibleCommands.length > 0)
+    && <div className="pi-prompt-hint">{t("运行中仅支持侧边工具指令（如 /btw），其他指令请等待当前回复结束", "Only side-tool commands (such as /btw) can run while busy; wait for the reply for other commands")}</div>;
 
   if (floating) {
     const latest = floatingStatus.latestReply;
@@ -846,34 +938,37 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
           {menuView}
           {fileInputView}
           {railView}
-          <div className={floatingCss.line}>
-            {chipContext && <span className={floatingCss.chip} data-pinned={hasDraft || undefined} data-floating-context title={hasDraft ? t(`本条消息会附带「${chipContext.title} · ${chipLabel}」`, `This message is about ${chipContext.title} · ${chipLabel}`) : t(`当前标签页：${chipContext.title}`, `Tab in view: ${chipContext.title}`)}>
-              {chipContext.kind === "files" || chipContext.kind === "file-preview"
-                ? <FileTypeIcon {...(chipContext.detail ? { path: chipContext.detail.split(" · ")[0]! } : { kind: "folder" as const })} size={14} className={floatingCss.chipIcon} />
-                : <svg className={floatingCss.chipIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M2 6.2h12" stroke="currentColor" strokeWidth="1.3" /></svg>}
-              <span className={floatingCss.chipLabel}>{chipLabel}</span>
-              <button type="button" className={floatingCss.chipRemove} aria-label={t("不附带标签页上下文", "Remove tab context")} onClick={() => { setContextRemoved(true); textarea.current?.focus(); }}>
-                <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+          <div ref={floatingLineRef} className={floatingCss.line} data-multiline={floatingMultiline || undefined}>
+            <div ref={floatingEditorRef} className={floatingCss.editor}>{editorView}</div>
+            <div ref={floatingControlsRef} className={floatingCss.controls}>
+              <span className={floatingCss.model} data-floating-model>{modelControl}</span>
+              <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
+              <span className={floatingCss.divider} aria-hidden="true" />
+              <button className={floatingCss.action} type="button" data-active={transcriptOpen || undefined} aria-expanded={transcriptOpen}
+                aria-label={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")} title={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => openTranscript(!transcriptOpen)}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M2.8 4.4A1.6 1.6 0 0 1 4.4 2.8h7.2a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.2l-2.8 2.2V11h0a1.6 1.6 0 0 1-1.6-1.6z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                  <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
               </button>
-            </span>}
-            <div className={floatingCss.editor}>{editorView}</div>
-            <span className={floatingCss.model} data-floating-model>{modelControl}</span>
-            <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
-            <span className={floatingCss.divider} aria-hidden="true" />
-            <button className={floatingCss.action} type="button" data-active={transcriptOpen || undefined} aria-expanded={transcriptOpen}
-              aria-label={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")} title={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")}
-              onMouseDown={(event) => event.preventDefault()} onClick={() => openTranscript(!transcriptOpen)}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <path d="M2.8 4.4A1.6 1.6 0 0 1 4.4 2.8h7.2a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.2l-2.8 2.2V11h0a1.6 1.6 0 0 1-1.6-1.6z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
-                <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-              </svg>
-            </button>
-            <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <span className={floatingCss.send}>{sendControls}</span>
+              {api.canToggleDock && <button className={floatingCss.action} type="button" data-floating-dock-toggle data-active={api.docked || undefined} aria-pressed={api.docked}
+                aria-label={api.docked ? t("切换为悬浮", "Float composer") : t("固定到底部", "Dock at bottom")}
+                title={api.docked ? t("切换为悬浮输入框", "Switch back to floating composer") : t("固定到底部，为底部工具栏留出空间", "Dock at bottom to reserve space below plugin content")}
+                onMouseDown={(event) => event.preventDefault()} onClick={api.toggleDock}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  {api.docked
+                    ? <><rect x="2.5" y="3" width="11" height="7" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M3 13h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></>
+                    : <><rect x="2.5" y="2.5" width="11" height="11" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M2.5 10.2h11" stroke="currentColor" strokeWidth="1.35" /><rect x="4.5" y="11.4" width="7" height="1.1" rx="0.55" fill="currentColor" /></>}
+                </svg>
+              </button>}
+              <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <span className={floatingCss.send}>{sendControls}</span>
+            </div>
           </div>
           {slashHint}
         </form>;
@@ -931,7 +1026,7 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
   return { working, label, elapsedSeconds, tail, queued, latestReply };
 }
 
-export function PiConversation({ floating = null, composerFill, leadingControl, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction }: Props) {
+export function PiConversation({ floating = null, composerFill, leadingControl, rightbarControl, composerInteraction, projectPicker, session, streaming, connection, error, onDismissError, onSend, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction, onWorkbenchCommand }: Props) {
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
@@ -1217,6 +1312,7 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
                 type="button"
                 className="pi-tree-trigger"
                 disabled={connection !== "connected" || summarizing !== null}
+                aria-label={t("打开会话树 (/tree)", "Open session tree (/tree)")}
                 title={t("打开会话树 (/tree)", "Open session tree (/tree)")}
                 onClick={() => openTree()}
               >
@@ -1256,7 +1352,7 @@ export function PiConversation({ floating = null, composerFill, leadingControl, 
             <div className={`${conversationCss.composerStack} ${empty ? conversationCss.composerHero : ""}`}>
               {empty && <HeroShell t={heroText} renderSlot={(_key: string, _props: unknown, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null} />}
               {!floating && composerInteraction}
-              <PiInputBar composerFill={composerFill} projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} />
+              <PiInputBar composerFill={composerFill} projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} onWorkbenchCommand={onWorkbenchCommand} />
             </div>
           </div>
           {showLatest && <div className={chatCss.toBottomSlot}>

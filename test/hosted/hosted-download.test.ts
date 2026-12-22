@@ -65,3 +65,36 @@ test("fileDownload supports policy-permitted 3D Stage mp4, webm, glb, and pi3d e
   // Spoofed MIME still rejected
   assert.throws(() => fileDownload({ name: "scene.glb", blob: new Blob(["x"], { type: "text/javascript" }) }, stage3dPolicy));
 });
+
+test("fileDownload supports policy-permitted pidoc, html, canvas, subtitle, audio, and zip exports while preserving least privilege", () => {
+  const mediaPolicy = { extensions: ["pidoc", "html", "canvas", "wav", "mp3", "ogg", "m4a", "vtt", "srt", "ass", "zip"], maxBytes: 64 * 1024 * 1024 };
+  for (const [name, type] of [
+    ["script.pidoc", "application/json"],
+    ["script.pidoc", "application/json;charset=utf-8"],
+    ["doc.html", "text/html"],
+    ["doc.html", "text/html;charset=utf-8"],
+    ["board.canvas", "application/json"],
+    ["narration.wav", "audio/wav"],
+    ["bgm.mp3", "audio/mpeg"],
+    ["sfx.ogg", "audio/ogg"],
+    ["voice.m4a", "audio/mp4"],
+    ["voice2.m4a", "audio/x-m4a"],
+    ["captions.vtt", "text/vtt"],
+    ["captions.srt", "application/x-subrip"],
+    ["captions-plain.srt", "text/plain"],
+    ["styled.ass", "text/x-ssa"],
+    ["bundle.zip", "application/zip"],
+  ]) {
+    const blob = new Blob(["fixture"], { type });
+    assert.deepEqual(fileDownload({ name, blob }, mediaPolicy), { name, blob }, `${name} (${type})`);
+  }
+  // Least privilege: denied under default policy without explicit extension grant
+  assert.throws(() => fileDownload({ name: "script.pidoc", blob: new Blob(["{}"], { type: "application/json" }) }));
+  assert.throws(() => fileDownload({ name: "page.html", blob: new Blob(["<html></html>"], { type: "text/html" }) }));
+  assert.throws(() => fileDownload({ name: "board.canvas", blob: new Blob(["{}"], { type: "application/json" }) }));
+  assert.throws(() => fileDownload({ name: "narration.wav", blob: new Blob(["x"], { type: "audio/wav" }) }));
+  assert.throws(() => fileDownload({ name: "bgm.mp3", blob: new Blob(["x"], { type: "audio/mpeg" }) }));
+  assert.throws(() => fileDownload({ name: "bundle.zip", blob: new Blob(["x"], { type: "application/zip" }) }));
+  // Executable scripts remain disallowed even if listed in policy extensions
+  assert.throws(() => fileDownload({ name: "evil.js", blob: new Blob(["alert(1)"], { type: "text/javascript" }) }, { extensions: ["js"] }));
+});

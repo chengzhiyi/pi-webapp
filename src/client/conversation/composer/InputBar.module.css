@@ -139,9 +139,19 @@
 }
 
 /* Auto-grow anchor: the contenteditable is in normal flow and sets the
-   draft's height; the placeholder rides it absolutely. */
+   draft's height; the placeholder and optional leading chip ride it absolutely. */
 .grow {
   position: relative;
+}
+
+.leadingChip {
+  position: absolute;
+  top: calc(8px + var(--piw-content-font-delta, 0px) / 2);
+  left: 10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  max-width: var(--pi-composer-leading-chip-max-width, calc(100% - 76px));
 }
 
 /* Machine pending dot (adjudicating / submitting). */
@@ -182,9 +192,15 @@
 }
 
 /* Lexical paragraphs are <p> blocks: strip the UA margins so the surface
-   keeps the textarea's line rhythm. */
+   keeps the textarea's line rhythm. The first paragraph indents past an
+   optional leading chip so line 1 continues right after it while wrapped
+   and subsequent lines flow underneath across the full editor width. */
 .input p {
   margin: 0;
+}
+
+.input p:first-child {
+  text-indent: var(--pi-composer-leading-inset, 0px);
 }
 
 /* Claim ghost hint as generated content after the last paragraph: the bar
@@ -395,3 +411,40 @@
 
 /* Keep the editor mounted while a plugin owns the visible composer. */
 .root.suspended { display: none; }
+
+@media (max-width: 766px) {
+  .root {
+    padding: 0 var(--piw-composer-side-clearance) max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .root:has([data-composer-stats]) {
+    padding-bottom: max(4px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .card {
+    gap: 8px;
+    border-radius: 18px;
+  }
+
+  .row {
+    gap: 8px;
+    padding: 2px 6px 6px;
+  }
+
+  .tools,
+  .modes,
+  .trailing {
+    gap: 6px;
+  }
+
+  .select {
+    max-width: 150px;
+  }
+}
+
+/* Prevent iOS Safari auto-zoom when tapping the composer on touch phones. */
+@media (max-width: 766px) and (pointer: coarse) {
+  .card {
+    font-size: max(16px, var(--piw-content-font-size, 16px));
+  }
+}

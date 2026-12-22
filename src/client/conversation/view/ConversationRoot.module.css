@@ -492,3 +492,50 @@
 .root[data-phase='settling'] .composerSeat {
   visibility: hidden;
 }
+
+@media (max-width: 766px) {
+  .root {
+    --piw-composer-side-clearance: 8px;
+  }
+
+  .header {
+    height: calc(var(--piw-topbar-height, 44px) + env(safe-area-inset-top, 0px));
+    min-height: calc(var(--piw-topbar-height, 44px) + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) calc(10px + var(--piw-header-trailing-inset, 0px) + env(safe-area-inset-right, 0px)) 0 calc(10px + var(--piw-header-leading-inset, 0px) + env(safe-area-inset-left, 0px));
+  }
+
+  .titleRow {
+    gap: 6px;
+  }
+
+  .titleCluster {
+    gap: 6px;
+  }
+
+  .crumbs {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+
+  .headerActions {
+    gap: 4px;
+  }
+
+  .headerUtilities {
+    gap: 4px;
+    margin-left: 4px;
+  }
+
+  .headerCorner {
+    margin-left: 4px;
+    margin-right: 0;
+  }
+
+  .tab {
+    padding: 3px 8px;
+  }
+
+  .heroWorkspaceRow {
+    padding: 0 10px;
+  }
+}

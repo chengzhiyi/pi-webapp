@@ -13,8 +13,8 @@ export interface HostedPluginPolicy {
   /** Subset of `actions` admitted during a switch barrier (checkpoint synchronization only). */
   checkpointActions: readonly string[];
   contribution: HostedContribution;
-  /** Reviewed browser permissions. `wasm` adds 'wasm-unsafe-eval' to this plugin's served resources only. */
-  browser?: { wasm?: boolean; frames?: readonly string[]; allow?: readonly FrameFeature[] };
+  /** Reviewed browser permissions. `wasm` adds 'wasm-unsafe-eval'; `media` adds `media-src 'self' data: blob:` to this plugin's served resources only. */
+  browser?: { wasm?: boolean; media?: boolean; frames?: readonly string[]; allow?: readonly FrameFeature[] };
   /** Reviewed host-run toolchain: which commands and services this plugin may ask the host to run. */
   jobs?: JobsPolicy;
   /** Reviewed workspace file rules. Absent = the historical `.excalidraw` text rule. */

@@ -23,6 +23,7 @@ interface Props {
   selectedSubagentId: string | null;
   workspaces: WorkspaceListView;
   onAdd: (path: string, create: boolean) => Promise<void>;
+  onQuickChat?: () => Promise<void>;
   directoryPickerKind: DirectoryPickerKind | null;
   pickDirectory: () => Promise<string | null>;
   listDirectory: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
@@ -37,7 +38,7 @@ interface Props {
 interface SessionTarget { workspaceId: string; id: string; path: string | null; name: string; running: boolean }
 
 /** Workspace browser with a header, workspace groups and session rows. */
-export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = true, expandSidebar, session, selectedSubagentId, workspaces, onAdd, directoryPickerKind, pickDirectory, listDirectory, createDirectory, onRemove, onSelectSession, onNewSession, onRenameSession, onDeleteSession }: Props) {
+export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = true, expandSidebar, session, selectedSubagentId, workspaces, onAdd, onQuickChat, directoryPickerKind, pickDirectory, listDirectory, createDirectory, onRemove, onSelectSession, onNewSession, onRenameSession, onDeleteSession }: Props) {
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
   const [workspaceMenuId, setWorkspaceMenuId] = useState<string | null>(null);
@@ -118,7 +119,8 @@ export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = t
   }, [wide, session?.sessionId, selectedSubagentId, expanded, expandedTasks]);
   const matchesText = (value: string) => value.toLocaleLowerCase().includes(needle);
   const matchesRow = (row: WorkspaceSessionView): boolean => matchesText(row.name) || matchesText(subagentTitle(row)) || (tree.children.get(row.id) ?? []).some(matchesRow);
-  const workspaceMatches = (workspace: WorkspaceListView["items"][number]) => matchesText(workspace.title) || matchesText(workspace.path);
+  const workspaceLabel = (workspace: WorkspaceListView["items"][number]) => workspace.scratch ? t("临时对话", "Quick chats") : workspace.title;
+  const workspaceMatches = (workspace: WorkspaceListView["items"][number]) => matchesText(workspaceLabel(workspace)) || matchesText(workspace.title) || (!workspace.scratch && matchesText(workspace.path));
 
   const closeSearch = () => {
     setQuery(""); setSearchExpanded(false); searchButton.current?.focus();
@@ -202,6 +204,9 @@ export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = t
         {searchExpanded && <button type="button" className={browserCss.clearButton} aria-label={t("关闭搜索", "Close search")} onClick={(event) => { event.stopPropagation(); closeSearch(); }}><IconCloseFill14 /></button>}
       </div></div>}
       <div className={`${browserCss.headerActions} ${wide && searchExpanded ? browserCss.headerActionsHidden : ""}`}>
+        {wide && onQuickChat && (
+          <button type="button" className={browserCss.iconButton} aria-label={t("开启临时对话", "Start quick chat")} title={t("开启临时对话（不绑定项目目录）", "Start quick chat (no project folder)")} disabled={disabled} onClick={() => { void run(async () => { await onQuickChat(); setQuery(""); }); }}><IconNewChatOutline16 size={16} /></button>
+        )}
         <button type="button" className={browserCss.iconButton} aria-label={t("添加工作区", "Add workspace")} title={t("添加工作区", "Add workspace")} disabled={disabled || directoryPickerKind === null} onClick={() => { void beginPick(); }}><IconProjectAddOutline16 size={wide ? 16 : 18} /></button>
       </div>
     </div>
@@ -215,25 +220,27 @@ export function PiWorkspaceBrowser({ wide, navigationBusy = false, connected = t
         const showAll = workspaceMatches(workspace);
         const showOrphans = orphans.length > 0 && (showAll || orphans.some(matchesRow));
         const orphanTitle = t("未关联子任务", "Unlinked subtasks");
+        const displayTitle = workspaceLabel(workspace);
+        const displayTooltip = workspace.scratch ? t("临时对话（不绑定项目目录）", "Quick chats (no project folder)") : workspace.path;
         return <div key={workspace.id} className={css.group} role="listitem">
           <div className={css.workspaceLine} data-menu-open={workspaceMenuId === workspace.id || undefined}>
-            <button type="button" className={`${rowsCss.projectRow} ${css.workspaceButton}`} aria-expanded={open} aria-controls={`${listId}-${workspace.id}`} title={workspace.path} disabled={busy} onContextMenu={event => {
+            <button type="button" className={`${rowsCss.projectRow} ${css.workspaceButton}`} aria-expanded={open} aria-controls={`${listId}-${workspace.id}`} title={displayTooltip} disabled={busy} onContextMenu={event => {
               if (disabled) return;
               event.preventDefault();
               event.stopPropagation();
               setSessionMenuId(null);
               setWorkspaceMenuId(workspace.id);
             }} onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(workspace.id)) next.delete(workspace.id); else next.add(workspace.id); return next; })}>
-              <span className={rowsCss.slot} aria-hidden="true"><span data-workspace-leading="folder" className={`${css.folder} ${active ? css.folderActive : ""}`}>{open ? <IconFolderOpen16 size={16} /> : <IconFolderClose16 size={16} />}</span></span><span className={`${rowsCss.title} ${css.workspaceTitle}`}>{workspace.title}</span>
+              <span className={rowsCss.slot} aria-hidden="true"><span data-workspace-leading={workspace.scratch ? "scratch" : "folder"} className={`${css.folder} ${active ? css.folderActive : ""}`}>{workspace.scratch ? <IconNewChatOutline16 size={16} /> : open ? <IconFolderOpen16 size={16} /> : <IconFolderClose16 size={16} />}</span></span><span className={`${rowsCss.title} ${css.workspaceTitle}`}>{displayTitle}</span>
               {unavailable && <span className={css.unavailable}>{t("不可用", "Unavailable")}</span>}
             </button>
             <span className={css.rowActions} data-workspace-actions>
-              <PiWorkspaceActions workspaceId={workspace.id} unavailable={unavailable} title={workspace.title} active={active} disabled={disabled} open={workspaceMenuId === workspace.id}
-                onOpenChange={open => setWorkspaceMenuId(open ? workspace.id : null)} onRemove={() => { setError(""); setRemoveTarget({ id: workspace.id, title: workspace.title }); }} />
-              <button type="button" className={css.rowAction} title={unavailable ? t("目录不可用，请恢复目录或移除后重新添加", "Directory unavailable; restore it or remove and add the workspace again") : t("新建会话", "New session")} aria-label={t(`在 ${workspace.title} 新建会话`, `Create a session in ${workspace.title}`)} disabled={disabled || unavailable} onClick={() => { void run(async () => { await onNewSession(workspace.id); setQuery(""); setExpanded(current => new Set([...current, workspace.id])); }); }}><IconNewChatOutline16 size={16} /></button>
+              <PiWorkspaceActions workspaceId={workspace.id} unavailable={unavailable} title={displayTitle} active={active} disabled={disabled} open={workspaceMenuId === workspace.id}
+                onOpenChange={open => setWorkspaceMenuId(open ? workspace.id : null)} onRemove={() => { setError(""); setRemoveTarget({ id: workspace.id, title: displayTitle }); }} />
+              <button type="button" className={css.rowAction} title={unavailable ? t("目录不可用，请恢复目录或移除后重新添加", "Directory unavailable; restore it or remove and add the workspace again") : t("新建会话", "New session")} aria-label={t(`在 ${displayTitle} 新建会话`, `Create a session in ${displayTitle}`)} disabled={disabled || unavailable} onClick={() => { void run(async () => { await onNewSession(workspace.id); setQuery(""); setExpanded(current => new Set([...current, workspace.id])); }); }}><IconNewChatOutline16 size={16} /></button>
             </span>
           </div>
-          <div id={`${listId}-${workspace.id}`} role="group" aria-label={workspace.title} hidden={!open}>
+          <div id={`${listId}-${workspace.id}`} role="group" aria-label={displayTitle} hidden={!open}>
           {open && roots.filter(item => showAll || matchesRow(item)).map((item) => {
             const current = !selectedSubagentId && active && session?.sessionId === item.id;
             const running = session?.sessionId === item.id ? !session.idle : item.idle === false;

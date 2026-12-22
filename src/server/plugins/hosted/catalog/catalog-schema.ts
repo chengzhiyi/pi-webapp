@@ -1,4 +1,4 @@
-import type { HostedContribution } from "#contracts/hosted-plugins.ts";
+import type { HostedContribution, HostedFileHandler } from "#contracts/hosted-plugins.ts";
 import { isWorkbenchEntryCategory } from "#contracts/workbench.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
@@ -59,14 +59,35 @@ class Reader {
   }
 }
 
+function fileHandlers(r: Reader, value: unknown, path: string, panels: readonly string[]): HostedFileHandler[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 16) r.fail(path, "must be an array of 1 to 16 file handlers");
+  const seen = new Set<string>();
+  return value.map((raw, i) => {
+    const p = `${path}[${i}]`;
+    const item = r.object(raw, p, ["extensions", "mode", "panelKind"], ["extensions", "mode"]);
+    const extensions = r.strings(item.extensions, `${p}.extensions`, /^\.[a-z0-9]{1,16}$/, 16);
+    if (!extensions.length) r.fail(`${p}.extensions`, "must list at least one extension");
+    for (const ext of extensions) {
+      if (seen.has(ext)) r.fail(`${p}.extensions`, `duplicates extension "${ext}"`);
+      seen.add(ext);
+    }
+    if (item.mode !== "default" && item.mode !== "option") r.fail(`${p}.mode`, 'must be "default" or "option"');
+    const panelKind = item.panelKind !== undefined ? r.string(item.panelKind, `${p}.panelKind`, 64, ACTION) : undefined;
+    if (panelKind !== undefined && !panels.includes(panelKind)) r.fail(`${p}.panelKind`, `lists "${panelKind}", which is not one of its panels`);
+    return { extensions, mode: item.mode, ...(panelKind !== undefined ? { panelKind } : {}) };
+  });
+}
+
 function contribution(r: Reader, value: unknown, path: string): HostedContribution {
-  const c = r.object(value, path, ["entry", "panels", "artifactTools", "toolViews", "panelAlias"]);
+  const c = r.object(value, path, ["entry", "panels", "artifactTools", "toolViews", "panelAlias", "fileHandlers"], ["entry", "panels", "artifactTools", "toolViews", "panelAlias"]);
   const entry = r.object(c.entry, `${path}.entry`, ["label", "description", "kind", "category", "requiresWorkspace", "multiple"], ["label", "description", "kind"]);
   const category = entry.category;
   if (category !== undefined && !isWorkbenchEntryCategory(category)) r.fail(`${path}.entry.category`, 'must be "workspace" or "design"');
   if (entry.requiresWorkspace !== undefined && typeof entry.requiresWorkspace !== "boolean") r.fail(`${path}.entry.requiresWorkspace`, "must be a boolean");
   if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") r.fail(`${path}.entry.multiple`, "must be a boolean");
   const alias = r.object(c.panelAlias, `${path}.panelAlias`, ["prefix", "kind", "title"]);
+  const panels = r.strings(c.panels, `${path}.panels`, ACTION, 16);
+  const handlers = c.fileHandlers !== undefined ? fileHandlers(r, c.fileHandlers, `${path}.fileHandlers`, panels) : undefined;
   return {
     entry: {
       label: r.string(entry.label, `${path}.entry.label`, 64),
@@ -76,8 +97,9 @@ function contribution(r: Reader, value: unknown, path: string): HostedContributi
       ...(entry.requiresWorkspace !== undefined ? { requiresWorkspace: entry.requiresWorkspace } : {}),
       ...(entry.multiple !== undefined ? { multiple: entry.multiple } : {}),
     },
-    panels: r.strings(c.panels, `${path}.panels`, ACTION, 16), artifactTools: r.strings(c.artifactTools, `${path}.artifactTools`, TOOL, 128), toolViews: r.strings(c.toolViews, `${path}.toolViews`, TOOL, 128),
+    panels, artifactTools: r.strings(c.artifactTools, `${path}.artifactTools`, TOOL, 128), toolViews: r.strings(c.toolViews, `${path}.toolViews`, TOOL, 128),
     panelAlias: { prefix: r.string(alias.prefix, `${path}.panelAlias.prefix`, 32, /^[a-z][a-z0-9-]{0,30}:$/), kind: r.string(alias.kind, `${path}.panelAlias.kind`, 32, ACTION), title: r.string(alias.title, `${path}.panelAlias.title`, 64) },
+    ...(handlers ? { fileHandlers: handlers } : {}),
   };
 }
 
@@ -126,9 +148,13 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
   r.subset(contributes.toolViews, toolNames, `${path}.contribution.toolViews`, "tools");
   const policy: HostedPluginPolicy = { tools: tools as Record<string, string>, readonlyActions, actions, checkpointActions, contribution: contributes };
   if (p.browser !== undefined) {
-    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "frames", "allow"] : ["wasm"], []);
+    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "media", "frames", "allow"] : ["wasm", "media"], []);
     if (browser.wasm !== undefined && typeof browser.wasm !== "boolean") r.fail(`${path}.browser.wasm`, "must be a boolean");
-    policy.browser = browser.wasm === undefined ? {} : { wasm: browser.wasm as boolean };
+    if (browser.media !== undefined && typeof browser.media !== "boolean") r.fail(`${path}.browser.media`, "must be a boolean");
+    policy.browser = {
+      ...(browser.wasm !== undefined ? { wasm: browser.wasm as boolean } : {}),
+      ...(browser.media !== undefined ? { media: browser.media as boolean } : {}),
+    };
     if (browser.frames !== undefined) policy.browser.frames = r.strings(browser.frames, `${path}.browser.frames`, ACTION, 16);
     if (browser.allow !== undefined) {
       const allow = r.strings(browser.allow, `${path}.browser.allow`, ACTION, FRAME_FEATURES.length);

@@ -27,74 +27,88 @@ npx pi-webapp
 
 ## 用交互式插件组装你的工作台
 
-大多数 Agent 扩展只是在聊天框背后挂载无头工具；在 **pi-webapp** 里，可选插件把 **Agent 执行能力与完整交互界面**融为一体——让你随时从对话无缝切入专业画布亲手精修，又不丢失上下文。
+大多数 Agent 扩展只是在聊天框背后挂载无头工具；在 **pi-webapp** 里，可选插件把 **Agent 执行能力与完整交互界面**融为一体——让你在同一个本地工作台里导演 3D 场景、设计真实软件界面、剪辑多轨视频、绘制架构图并构建实时公式电子表格，随时从对话无缝切入专业画布亲手精修，又不丢失上下文。
 
-### Excalidraw：把想法变成可编辑的手绘图稿
+### 3D Stage：本地交互式 3D 舞台、角色动画与视频导出
 
-**说出想法 → 动手调整 → 保存成果。** 直接让 Agent 绘制架构图、流程图或概念草图，图稿会出现在对话中；点击 **Edit（编辑）** 即可进入原生 Excalidraw 画布，而不是只能查看一张静态图片。
+**空白舞台或内置 3D 短片起步 → 对话搭景或拖入 `.glb` 模型 → 交互调姿与机位锁定 → 导出高清图/MP4。** 基于 MIT Three.js 构建（`@chengzhiyi/pi-3d`），支持自然语言编排声明式 3D 舞台、多轨关键帧动画与可点击交互部件，也支持直接拖入本地 `.glb` / `.gltf` / `.obj` / `.stl` 模型至工作区 `scenes/`。开箱内置 **《掌心的光》3D 动画短片**（128 个场景对象、4 套 GLB 模型、98 条关键帧轨道）与 **概念超跑交互展厅** 精选示例，一键即可体验 3D 叙事动画与点击开关车门。
 
-[![全屏打开的 Excalidraw 原生画布，展示三区域系统架构图与右下角悬浮对话窗口](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
+[![全屏 3D Stage 实时渲染内置示例《掌心的光》3D 动画短片，展示 128 个场景对象、时间轴与右下角悬浮对话条](assets/readme/stage-3d.png)](assets/readme/stage-3d.png)
 
-*截图来自真实插件界面，使用预设英文示例，并非实时模型生成记录。点击图片可查看原图。*
+*真实 3D Stage 插件界面渲染内置《掌心的光》示例场景（128 个对象、4 套 GLB 与 98 条轨道），提示词为预设演示，并非现场模型运行记录。点击查看大图。*
 
-- **在上下文中起稿：** 基于本地工作区内容用自然语言生成图稿，无需另开绘图服务。
-- **亲手精修、互不覆盖：** 自由移动图形、修改文字、调整布局（支持原生撤销与重做）；手改后再让 Agent 继续补充，会弹出候选对比供你审阅，绝不静默覆盖你的手稿。
-- **保留可编辑源文件：** 将 `.excalidraw` 源文件直接保存到工作区，或从画布导出 PNG / SVG。
+- **全离线本地优先：** 随包离线打包 Three.js 与 Studio 光影环境，零 `eval`、零外网 CDN 请求，模型与导出资产统一落在工作区 `scenes/`。
+- **内置动画、子部件操控与点击交互：** 支持播放 `.glb` 内置 `AnimationClip`、双击命名子部件附着 `W`/`E`/`R` 变换轴独立摆位，或按 **`I`** 进入交互模式直接点击车门/引擎盖/灯光触发平滑动画。
+- **手调锁定防覆盖：** 锁定主相机或单个物体后，Agent 后续修改绝不静默覆盖，冲突项通过顶部审阅横幅交由你决定 **保留手调 / 应用建议**。
+- **无缝对接 `pi-video`：** 一键导出 1080p/4K PNG（支持透明底）或确定性零掉帧 MP4/WebM 视频，直接交给 `@chengzhiyi/pi-video` 合片。
 
-**可选插件：** 在「**插件 → 官方插件**」中显式安装并启用 `@chengzhiyi/pi-excalidraw`，需要可用的兼容发行版。插件不随宿主内置，也不会自动安装，无需额外绘图服务账号。[安装、保存与恢复说明](docs/diagrams.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-3d`（**3D Stage**）。基于 MIT Three.js 构建；不随宿主内置或自动安装。[安装、内置示例与 3D 导视频流程](website/zh/3d.md)。
 
-### OpenPencil：和 Agent 在真正的设计画布上做界面
+### OpenPencil：和 Agent 在真正的设计画布上设计桌面与移动软件
 
-**提出需求 → 即时落稿 → 撤销或继续精修。** 让 Agent 设计一个页面、仪表盘或组件，它的改动会在 [OpenPencil](https://github.com/open-pencil/open-pencil) 画布上即时落地：被修改的画框会自动选中，最近一步可一键 **撤销**。
+**描述产品界面 → 画布实时落稿 → 锁定图层、交互预览或一键撤销。** 让 Agent 设计一套完整的品牌官网、桌面端应用或响应式移动端界面，改动会在 [OpenPencil](https://github.com/open-pencil/open-pencil) 画布上实时落地：支持自动布局、真实组件变体、即时撤销，并在右侧 **Agent** 面板里精确掌控 Pi 的修改权限与修订记录。
 
-[![全屏打开的 OpenPencil 画布，展示三屏金融应用界面、撤销提示与右下角悬浮对话窗口](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![全屏 OpenPencil 画布展示 LUMINA 04 黑金质感品牌官网桌面端与同步响应式移动端画板，以及右侧 Agent 修订历史与图层锁定护栏](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
-*截图来自真实插件界面，Agent 回合为脚本预设，并非实时模型生成记录。点击图片可查看原图。*
+*真实 OpenPencil 插件界面展示桌面端应用（`1080 × 700`）与配套移动端（`360 × 700`），Agent 回合为脚本预设，并非现场模型运行记录。点击查看大图。*
 
-- **完整的设计编辑器：** 画框、自动布局、组件、钢笔、文字、布尔运算、页面与图层，另有代码（JSX / React + Tailwind / HTML）和 Lint（设计检查）面板，可导出 PNG/JPG/WebP/SVG。
-- **主动权始终在你手里：** Agent 发送的是带类型的设计操作而非粗暴覆盖。可以锁定图层或将修改限制在选中范围内；撤销、保存与锁定权限只属于你，Agent 无法覆盖它没看到的改动。
-- **实时交互预览：** **预览** 会在画布上直接运行设计稿，按钮、开关、滑块、标签页与输入框均可真实交互。
-- **源文件直落本地：** 设计稿以 `.fig` 保存在工作区 `designs/` 下，随项目目录一起管理与演进。
+- **完整专业设计编辑器：** 画框、自动布局、组件变体、钢笔、文字、布尔运算、页面与图层，另有 **代码**（JSX / React + Tailwind / HTML）与 **Lint** 检查面板，可导出 PNG/JPG/WebP/SVG。
+- **主动权始终在你手里：** Agent 发送带类型的设计操作而非粗暴覆盖。可在 **Agent** 标签页锁定图层或将修改限定在选区内；撤销、保存与锁定只属于你。
+- **实时交互预览：** 点击 **预览** 直接在画布上运行设计稿，按钮、开关、滑块、标签页与输入框均可真实交互。
+- **本地 `.fig` 资产闭环：** 支持直接打开 `.fig` / `.jam` / `.pen` / `.drawio` 文件，并将成果保存至工作区 `designs/` 随项目版本管理。
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-pencil`（**OpenPencil**）。插件不随宿主内置，也不会自动安装，在本地运行，无需账号；不包含 OpenPencil 自带的 AI 对话，这件事由 Pi 来做。尚未进入稳定版。[安装、设计与保存](website/zh/design.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-pencil`（**OpenPencil**）。不随宿主内置，基于 WebAssembly 本地运行、无需账号；不包含 OpenPencil 自带 AI 对话，由 Pi 统一负责。尚未进入稳定版。[安装、设计与保存](website/zh/design.md)。
 
-### Video：基于 OpenFilm 与 Agent 一起创作并精修视频
+### Video：基于 OpenFilm Studio 与 Agent 协同剪辑多轨影片
 
-**构思分镜 → 在 Studio 微调 → 继续让 Agent 迭代。** 让 Agent 用 HTML 编排动画与解说视频、抽帧预览，并渲染输出 MP4/MOV/WebM；同时可在内嵌的 **OpenFilm Studio** 中直接手动调整时间轴与画面，Agent 后续修改时会自动合并并保留你的手动改动。
+**编排真实镜头与动效 → 锁定音轨 → 在 Studio 精细剪辑 → 渲染最高 4K 成片。** 将 `pi-3d` 导出的 3D 动画片段、透明 HTML 电影片头与字幕叠层、以及锁定的原声配乐统一编排进内嵌的 **OpenFilm Studio** 多轨时间轴。你可以直接在时间轴微调切点、淡入淡出和画面排版——Agent 后续迭代会自动合并，完整保留你的手工修改与锁定轨道。
 
-[![全屏打开的 OpenFilm Studio，展示双分镜片头预览、时间轴轨道与右下角悬浮对话窗口](assets/readme/video.png)](assets/readme/video.png)
+[![全屏 OpenFilm Studio 正在剪辑三轨 3D 短片工程：V2 透明片头与字幕轨、V1 3D 实渲染视频轨、A1 锁定原声配乐轨与右侧属性检查器](assets/readme/video.png)](assets/readme/video.png)
 
-*使用预置双分镜示例工程截取的真实 OpenFilm Studio 界面，并非现场模型运行过程。点击图片查看大图。*
+*真实 OpenFilm Studio 界面展示三轨 3D 短片剪辑工程（V2 透明标题/字幕、V1 3D 渲染镜头、A1 锁定配乐轨），使用预设演示工作区，并非现场模型运行过程。点击查看大图。*
 
-- **Agent 与 Studio 协同：** Agent 负责生成和更新分镜工程，你在 Studio 中直观微调画面与节奏，双方改动互不覆盖。
-- **抽帧检查与导出：** 支持抽帧预览（`video_look`）以及最高 4K 的多进程渲染（`video_render`）。
-- **扎根本地工作区：** 视频工程保存在当前工作区目录下，随时复用、版本管理与持续迭代。
+- **真正的多轨人机协同：** 在声明式 `film.html` 中组合 3D/MP4 镜头、HTML 动效标题、字幕与锁定音轨（`<section locked>`），同时在 Studio 直观精修。
+- **抽帧质检与 4K 渲染：** 支持让 Agent 自动抽帧检查画面（`video_look`）及多 Worker 并发导出最高 4K MP4/MOV/WebM（`video_render`）。
+- **扎根本地工作区：** 所有素材、分镜 HTML 与 `film.html` 都在本机目录内，随时复剪、复用和版本管理。
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-video`（**Video**）。需要本机已安装 `ffmpeg`/`ffprobe`；首次使用时会自动下载 OpenFilm 及无头浏览器（约 130 MB）。[安装与创作流程](website/zh/video.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-video`（**Video**）。需要本机已安装 `ffmpeg`/`ffprobe`；首次使用时会自动下载 OpenFilm 及无头浏览器（约 130 MB）。[安装与多轨剪辑流程](website/zh/video.md)。
 
-### Sheets：本地整理 CSV、计算真实公式，手改单元格绝不覆盖
+### Excalidraw：把复杂系统架构变成可编辑的手绘图稿
 
-**本地读流水 → 画布随手改 → 增量合并不覆盖。** 让 Agent 直接读取工作区 `.csv` 或 `.xlsx`，在 [Univer Sheets](https://univer.ai/) 画布里整理出多张表并写入真实 Excel 公式（`=SUMIF`、`=SUM`、`=IF` 与跨表引用）。你在表格里手动修改任意单价或数值会自动锁定保护；后续让 Agent 并入新流水或补列时，一旦触及手改格，顶部立即弹出冲突横幅供你确认并只合入非冲突改动，最后直接导出保留真实公式的 `.xlsx` 回本地目录。
+**说出架构思路 → 亲手精修细节 → 保留 `.excalidraw` 源文件。** 让 Agent 基于本地代码库或设计讨论绘制分层架构图、流程图或概念草图，图稿直接呈现在对话中；点击 **编辑** 即可进入完整原生 Excalidraw 画布，而不是只能看一张静态图。
 
-[![全屏 Sheets 编辑器展示冲突横幅，对比你的内容与 Agent 建议值并提供应用非冲突修改按钮](assets/readme/sheets.png)](assets/readme/sheets.png)
+[![全屏 Excalidraw 原生画布展示四区域本地优先 AI 工作台端到端架构图、CAS 冲突保护回路与右下角悬浮对话条](assets/readme/excalidraw.png)](assets/readme/excalidraw.png)
 
-*使用预设 Q4 对账演示数据截取的真实插件界面，并非现场模型运行记录。点击图片可查看原图。*
+*真实 Excalidraw 插件界面与预设四区域系统架构图示例，并非实时模型生成记录。点击查看大图。*
 
-- **原始数据不离本机：** 直接读取本地 `.csv` / `.xlsx` / `.pisheet`，无需把业务表上传到第三方在线表格；插件内置资源完全离线加载。
-- **手改数字自动锁定：** 人工调整后自动上锁，冲突时提供 **应用非冲突修改 / 保留原表** 逐格对比横幅与 **已保护 N 格** 管理入口。
-- **带真实公式导出：** 支持导出 `.xlsx`（保留多表实时 Excel 公式与计算缓存值）、`.csv` 及 `.pisheet` 快照到工作区 `sheets/` 目录。
+- **在上下文中起稿：** 基于本地工作区内容自然语言出图，无需另开在线绘图工具。
+- **亲手精修、互不覆盖：** 自由移动节点、改文案、重连箭头（支持原生撤销/重做）；手改后再让 Agent 补充调整，会弹出候选对比供你审阅。
+- **保留可编辑源文件：** 保存 `.excalidraw` 源文件，或导出 1×/2×/3× PNG 与 SVG。
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-sheets`（**Sheets**）。基于 Apache-2.0 Univer Sheets 内核与 MIT ExcelJS 构建；不随宿主内置或自动安装，支持单人本地工作区协作。[安装与使用指南](website/zh/sheets.md)。
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-excalidraw`。不随宿主内置或自动安装，无需绘图服务账号。[安装、保存与恢复说明](website/zh/diagrams.md)。
 
-### 3D Stage：本地交互式 3D 舞台、模型动画与视频导出
+### Sheets：本地构建实时 Excel 公式模型，手改单元格绝不覆盖
 
-**空白 3D 舞台 → 对话搭景或拖入模型 → 点击交互与手调锁定 → 导出高清图/视频。** 打开即跟随宿主明暗主题的空白 Three.js 舞台（`@chengzhiyi/pi-3d`）：你可以用自然语言让 Agent 搭建 3D 场景、关键帧动画与可点击交互（例如点击打开车门、掀开引擎盖或屋顶），也可以直接拖入 `.glb` / `.gltf` / `.obj` / `.stl` 模型到工作区 `scenes/`。支持播放 `.glb` 内置动画、展开或双击操控子部件、锁定手调机位/摆位防覆盖，并一键导出 1080p/4K PNG 或无掉帧 MP4/WebM 视频对接 `@chengzhiyi/pi-video`。
+**导入 CSV/XLSX → 编写实时公式 → 增量合并不覆写手改。** 让 Agent 把本地 `.csv` 或 `.xlsx` 整理为多表业务与财务模型，在 [Univer Sheets](https://univer.ai/) 画布中写入真实 Excel 公式（`=SUM`、`=SUMIF`、`=IF` 及跨表汇总）。你在表格里手改的任意数值都会自动加锁保护；后续 Agent 批量更新一旦触及手改格，立即弹出居中悬浮冲突审阅弹框（顶部同步保留紧凑待审阅胶囊按钮，不挤占表格画布），让你一键只合入非冲突改动。
 
-- **全离线本地优先：** 随包离线打包 Three.js 与 Studio 反射环境，零 `eval`、零外网 CDN 请求，模型与导出资产统一落在工作区 `scenes/`。
-- **可交互部件与内置动画：** 按 **`I`** 进入交互模式直接点击 3D 部件触发开关动画，支持切换 `.glb` 内置 `AnimationClip` 与 `"<模型id>::<子部件名>"` 轨道动画。
-- **手调锁定防覆盖：** 锁定主相机或单个物体后，Agent 后续修改绝不静默覆盖，冲突项通过审阅横幅交由你决定 **保留手调 / 应用建议**。
+[![全屏 Sheets 编辑器展示 12 条产品线的 Q4 SaaS 收入与毛利模型、实时公式计算以及保护两处手改单价的居中悬浮冲突审阅弹框](assets/readme/sheets.png)](assets/readme/sheets.png)
 
-**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-3d`（**3D Stage**）。基于 MIT Three.js 构建；不随宿主内置或自动安装。[安装与使用指南](website/zh/3d.md)。
+*真实 Sheets 插件界面与预设 Q4 SaaS 收入毛利模型及居中冲突审阅弹框，并非现场模型运行记录。点击查看大图。*
+
+- **原始数据不离本机：** 直接读写工作区 `.csv` / `.xlsx` / `.pisheet`，无需上传敏感报表至第三方云端；所有资源完全离线加载。
+- **手改数字自动锁定：** 人工调整后自动上锁，冲突时以居中弹框提供 **应用非冲突修改 / 保留原表** 逐格对比，并配工具栏冲突徽章与 **已保护 N 格** 管理入口。
+- **带真实公式导出：** 支持导出 `.xlsx`（完整保留多表实时 Excel 公式与计算缓存值）、`.csv` 与 `.pisheet` 回工作区 `sheets/` 目录。
+
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-sheets`（**Sheets**）。基于 Apache-2.0 Univer Sheets 内核与 MIT ExcelJS 构建；不随宿主内置或自动安装，单人本地工作区工具。[安装与使用指南](website/zh/sheets.md)。
+
+### Docs：在纯净纸面画布里与 Agent 协作写文档
+
+**打开本地 `.md` 或模板起步 → 划词一键 AI 改写 → 审阅红绿修订 → 静默无损自动保存。** 基于 BlockNote/Tiptap 构建（`@chengzhiyi/pi-docs`），Docs 将首页与专注单列纸面编辑分离，默认收起侧边抽屉，提供右侧浮动大纲，并与悬浮 `π` 球实时同步文档与选区上下文。
+
+- **绝不静默覆盖你的文字：** Agent 通过 `doc_patch` 提出的改动会以正文红绿对比修订和批注线程呈现，逐条采纳或忽略由你决定。
+- **无损同步工作区 `.md`：** 完整保留 YAML Frontmatter、首行 H1 标题与 4 种 Callout 块，支持静默自动保存与外部磁盘冲突恢复。
+
+**可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-docs`（**Docs**）。基于 BlockNote/Tiptap 构建，资源完全离线随包打包；不随宿主内置或自动安装，单人本地工作区工具。[安装与使用指南](website/zh/docs.md)。
 
 ## 内置软件工程工作流
 
@@ -112,7 +126,7 @@ npx pi-webapp
 | 能力 | 你可以做什么 |
 | --- | --- |
 | **实时个人 Agent 对话** | 发送消息与图片/文件附件，暂停、插话引导（Steer）与继续任务；在首条消息前切换工作区目录、模型及思考级别，使用 Pi 扩展 `/` 命令与技能；在上下文中阅读 Markdown、代码、数学公式、推理和工具结果。 |
-| **模型、技能与交互式插件** | 配置自备模型（BYOK）与提供方，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；按需安装官方交互式插件（**Excalidraw** 图表、**OpenPencil** UI 设计、**Video** OpenFilm 视频、**Sheets** 电子表格、**3D Stage** 交互式 Three.js 3D 舞台），兼容的第三方 Web 插件也可贡献完整界面。 |
+| **模型、技能与交互式插件** | 配置自备模型（BYOK）与提供方，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；按需安装官方交互式插件（**Excalidraw** 图表、**OpenPencil** UI 设计、**Video** OpenFilm 视频、**Sheets** 电子表格、**Docs** 协作文档、**3D Stage** 交互式 Three.js 3D 舞台），兼容的第三方 Web 插件也可贡献完整界面。 |
 | **会话树与多项目工作区** | 发现已有 Pi 会话、嵌套展示子代理任务历史、在独立运行的聊天之间切换，并用原生的 **`/tree` 会话分支树**探索不同创意路径（带书签标签、过滤、回溯编辑和停靠式 Markdown 预览）。 |
 | **灵活的共创工作台布局** | 统一的 44px 无边框外壳与 `对话 / 轨迹` 切换控件，支持分栏、全屏画布与可拖拽悬浮输入框；桌面端内置多标签 **网页预览**，全屏专注时也能随时唤出对话。 |
 | **对话旁的本地文件浏览与编辑** | 浏览工作区目录、按文件名或 `?` 全文搜索、点击聊天路径直达文件，**直接编辑并保存 Markdown/文本/代码**（含磁盘冲突保护）、预览图片，并在 macOS/Windows 上用系统应用打开。 |
@@ -137,7 +151,7 @@ npx pi-webapp
 
 1. 进入「**设置 → 模型**」，配置提供方并选择有权使用的模型。
 2. 选择或添加本地工作区目录，开始一次对话。
-3. 前往「**插件 → 官方插件**」按需安装交互式插件（**Excalidraw**、**OpenPencil**、**Video**、**Sheets**），或打开右上角工具面板使用内置的「**文件**」「**终端**」「**Git 改动**」。
+3. 前往「**插件 → 官方插件**」按需安装交互式插件（**3D Stage**、**OpenPencil**、**Video**、**Excalidraw**、**Sheets**、**Docs**），或打开右上角工具面板使用内置的「**文件**」「**终端**」「**Git 改动**」。
 
 模型访问权限需自行配置；本地界面不等于离线推理。请勿分享带访问令牌的本地 URL，也不要把服务直接暴露到公网。
 
@@ -203,7 +217,7 @@ pi
 | **宿主边界上的操作保护** | 本地传输校验令牌与请求来源；文件预览限制工作区及符号链接范围；Git 写入拒绝过期状态，并协调同工作树的已知聊天。这些检查不等于操作系统沙箱。 |
 | **多入口复用同一套界面** | React + TypeScript 构建工作台，Vite/esbuild 完成打包，Electron 提供桌面外壳，无需另维护一套桌面对话 UI。 |
 
-**绘图、UI 设计、视频与表格为可选扩展，而非内置能力：** 在插件管理中显式安装、启用官方 `@chengzhiyi/pi-excalidraw`（绘图）、`@chengzhiyi/pi-pencil`（OpenPencil UI 设计）、`@chengzhiyi/pi-video`（OpenFilm 视频）或 `@chengzhiyi/pi-sheets`（Univer 电子表格）。宿主不携带编辑器和专用字体，首次离线启动不会自动安装。Hosted 插件使用独立 Node 子进程管理生命周期，但不是安全沙箱。本分支开发协议和插件产物仅用于验证，并非已发布版本。更新行为、旧图稿及备份保留方式见[绘图迁移与恢复](docs/diagrams.md)。
+**3D 舞台、UI 设计、视频、绘图、表格与文档为可选扩展，而非内置能力：** 在插件管理中显式安装、启用官方 `@chengzhiyi/pi-3d`（3D Stage）、`@chengzhiyi/pi-pencil`（OpenPencil UI 设计）、`@chengzhiyi/pi-video`（OpenFilm 视频）、`@chengzhiyi/pi-excalidraw`（绘图）、`@chengzhiyi/pi-sheets`（Univer 电子表格）或 `@chengzhiyi/pi-docs`（Docs 协作文档）。宿主不携带编辑器和专用字体，首次离线启动不会自动安装。Hosted 插件使用独立 Node 子进程管理生命周期，但不是安全沙箱。本分支开发协议和插件产物仅用于验证，并非已发布版本。更新行为、旧图稿及备份保留方式见[绘图迁移与恢复](docs/diagrams.md)。
 
 ### 源码导航
 
@@ -220,7 +234,7 @@ pi
 
 ## 使用指南与开发
 
-- **新用户：** [快速开始](website/zh/getting-started.md) · [对话](website/zh/conversation.md) · [会话与工作区](website/zh/sessions.md) · [文件、终端与 Git](website/zh/workspace-tools.md) · [图表](website/zh/diagrams.md) · [UI 设计](website/zh/design.md) · [视频](website/zh/video.md)
+- **新用户：** [快速开始](website/zh/getting-started.md) · [对话](website/zh/conversation.md) · [会话与工作区](website/zh/sessions.md) · [文件、终端与 Git](website/zh/workspace-tools.md) · [3D 舞台](website/zh/3d.md) · [UI 设计](website/zh/design.md) · [视频](website/zh/video.md) · [图表](website/zh/diagrams.md) · [电子表格](website/zh/sheets.md)
 - **配置：** [配置概览](website/zh/configuration.md) · [模型与提供方](website/zh/models.md) · [包、技能与插件](website/zh/extensions.md) · [更新](website/zh/updates.md) · [安全与隐私](website/zh/security.md)
 - **帮助与参考：** [排错](website/zh/troubleshooting.md) · [常见问题](website/zh/faq.md) · [命令行](website/zh/reference/cli.md) · [环境变量](website/zh/reference/environment.md)
 - **参与开发：** [架构说明](docs/architecture.md) · [Web 插件](docs/web-plugins.md) · [桌面构建](docs/desktop.md) · [开发者](website/zh/developers.md)

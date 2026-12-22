@@ -151,3 +151,35 @@ for (const leave of ["section", "dialog"] as const) test(`settings update remain
     expect(installs).toBe(1);
   } finally { await bridge.close(); }
 });
+
+test("opening without an access token does not request /api/update or show an update-failed toast", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let updateRequests = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/update") updateRequests++;
+  });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(new URL(bridge.url).origin);
+    await expect(page.getByRole("alert")).toContainText(/请在 Pi 终端输入 \/web|Enter \/web in the Pi terminal/);
+    await expect(page.getByText(/升级未完成|Update did not finish/)).toHaveCount(0);
+    expect(updateRequests).toBe(0);
+  } finally { await bridge.close(); }
+});
+
+test("background update-check failure does not show an update-failed toast outside Settings", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let checkDone = false;
+  await page.route("**/api/update", async route => {
+    checkDone = true;
+    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "npm 暂不可用" }) });
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect.poll(() => checkDone).toBe(true);
+    await expect(page.getByText(/升级未完成|Update did not finish/)).toHaveCount(0);
+    await page.getByRole("button", { name: /Pi 设置|Pi Settings/ }).click();
+    await expect(page.getByRole("region", { name: /^(应用更新|App updates)$/ }).getByRole("alert")).toContainText("npm 暂不可用");
+  } finally { await bridge.close(); }
+});

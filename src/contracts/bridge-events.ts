@@ -1,4 +1,4 @@
-import type { BridgeEvent, SessionView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
+import type { BridgeEvent, SessionView, SideChatView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
 
 // Validate known fields, allow additive fields and preserve plugin-owned data as opaque.
@@ -22,6 +22,7 @@ function message(value: unknown): value is ViewMessage {
       && string(block.text) && optionalStrings(block, ["toolName", "toolCallId"]))(value.blocks)
     && optionalStrings(value, ["toolName", "toolCallId", "model", "error"])
     && optional(value, "isError", boolean)
+    && optional(value, "liveTokPerSec", rate => number(rate) && (rate as number) >= 0)
     && optional(value, "subagentInput", input => value.role === "user" && (input === "dispatch" || input === "steering"))
     && optional(value, "subagentNotice", notice => value.role === "notice" && record(notice)
       && ["completed", "failed", "cancelled", "unknown"].includes(notice.status as string)
@@ -30,7 +31,9 @@ function message(value: unknown): value is ViewMessage {
       && string(summary.fromId))
     && optional(value, "usage", usage => record(usage)
       && ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"].every(key => number(usage[key]))
-      && optional(usage, "reasoning", number));
+      && optional(usage, "reasoning", number)
+      && optional(usage, "ttftMs", ms => number(ms) && (ms as number) >= 0)
+      && optional(usage, "decodeMs", ms => number(ms) && (ms as number) >= 0));
 }
 
 function session(value: unknown): value is SessionView {
@@ -64,6 +67,21 @@ function workspaces(value: unknown): value is WorkspaceListView {
         && ["running", "completed", "failed", "cancelled", "unknown"].includes(task.status as string)))(value.sessions);
 }
 
+function sideChat(value: unknown): value is SideChatView {
+  return record(value)
+    && strings(value, ["sideChatId", "parentSessionId", "cwd"])
+    && (value.mode === "chat" || value.mode === "readonly")
+    && boolean(value.includeParentContext)
+    && number(value.parentMessageCount)
+    && nullable(string)(value.model)
+    && nullable(string)(value.thinkingLevel)
+    && array(string)(value.thinkingLevels)
+    && boolean(value.idle)
+    && array(message)(value.messages)
+    && optional(value, "streaming", nullable(message))
+    && optional(value, "error", string);
+}
+
 function errorEvent(value: unknown): value is Extract<BridgeEvent, { type: "error" }> {
   return record(value) && value.type === "error" && string(value.message)
     && optionalStrings(value, ["errorCode", "errorId", "requestId", "operationId"])
@@ -80,6 +98,19 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       throw new Error("Invalid session snapshot");
     case "stream":
       if (value.message === null || message(value.message)) return { type: "stream", message: value.message };
+      break;
+    case "side_chat":
+      if (sideChat(value.chat)) return { type: "side_chat", chat: value.chat };
+      break;
+    case "side_chat_stream":
+      if (strings(value, ["sideChatId", "parentSessionId"]) && (value.message === null || message(value.message))) {
+        return { type: "side_chat_stream", sideChatId: value.sideChatId as string, parentSessionId: value.parentSessionId as string, message: value.message as ViewMessage | null };
+      }
+      break;
+    case "side_chat_closed":
+      if (strings(value, ["sideChatId", "parentSessionId"])) {
+        return { type: "side_chat_closed", sideChatId: value.sideChatId as string, parentSessionId: value.parentSessionId as string };
+      }
       break;
     case "workspaces":
       if (workspaces(value.value)) return { type: "workspaces", value: value.value };

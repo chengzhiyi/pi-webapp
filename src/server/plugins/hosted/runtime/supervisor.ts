@@ -39,6 +39,7 @@ export class HostedPluginSupervisor {
   get pid(): number | undefined { return this.worker?.pid; }
   get tools() { return this.worker?.tools ?? []; }
   get pendingVersion(): string | null { return this.pendingPackage?.version ?? null; }
+  get runningVersion(): string | null { return this.worker?.package.version ?? null; }
   get generation(): number | null { return this.worker?.generation ?? null; }
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.operations.then(operation, operation);

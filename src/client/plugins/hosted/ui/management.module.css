@@ -10,6 +10,10 @@
 .devProblems code { overflow-wrap: anywhere; font-size: 11px; }
 .devProblems li[data-level='warning'] { color: var(--dsw-alias-label-tertiary); }
 .section .devProblems p { color: var(--dsw-alias-label-tertiary); }
+.devBarrierItem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pendingViews { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: 8px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.pendingViewRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pendingViewRow code { overflow-wrap: anywhere; font-size: 11px; color: var(--dsw-alias-label-primary); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .actions button { max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
 .section > button { align-self: flex-start; max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
@@ -18,4 +22,7 @@
 .configuration { display: flex; flex-direction: column; gap: 12px; }
 .externalInstall { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 .externalInput { flex: 1 1 200px; min-width: 0; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; }
+.barrierWarning { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); border-radius: 8px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rollbackGroup { display: inline-flex; align-items: center; gap: 6px; }
+.rollbackSelect { height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; }
 @media(max-width:600px) { .rowActions { gap: 7px; } .rowActions > button:first-child { padding-inline: 8px; } }

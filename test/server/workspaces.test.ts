@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkspaceRegistry } from "../../src/server/workspaces/workspaces.ts";
+import { WorkspaceRegistry, ensureScratchWorkspaceDirectory, scratchWorkspacePath } from "../../src/server/workspaces/workspaces.ts";
 
 test("workspace records use canonical directory identity and survive reload", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-web-workspaces-"));
@@ -53,5 +53,24 @@ test("discovers saved Pi workspaces without restoring ones removed from the side
     assert.deepEqual(new Set(reloaded.list().map((item) => item.path)), new Set([await realpath(first), await realpath(second)]));
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ensures a dedicated canonical scratch workspace directory for quick chats", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-web-scratch-"));
+  try {
+    const expected = scratchWorkspacePath(agentDir);
+    const created = await ensureScratchWorkspaceDirectory(agentDir);
+    assert.equal(created, await realpath(expected));
+    assert.equal((await stat(created)).isDirectory(), true);
+
+    const registry = new WorkspaceRegistry(join(agentDir, "pi-web", "workspaces.json"));
+    await registry.load();
+    const first = await registry.add(created, false);
+    const second = await registry.add(created, false);
+    assert.equal(second.id, first.id);
+    assert.equal(registry.list().length, 1);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
   }
 });

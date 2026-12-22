@@ -30,8 +30,12 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
           "toolViews": ["excalidraw_create_view", "diagram_create", "diagram_patch"],
-          "panelAlias": { "prefix": "diagram:", "kind": "editor", "title": "Excalidraw" }
-        }
+          "panelAlias": { "prefix": "diagram:", "kind": "editor", "title": "Excalidraw" },
+          "fileHandlers": [
+            { "extensions": [".excalidraw"], "mode": "default", "panelKind": "editor" }
+          ]
+        },
+        "workspace": { "files": [{ "extension": ".excalidraw", "binary": false, "maxBytes": 4194304, "createDirectory": "diagrams" }] }
       }
     },
     {
@@ -62,7 +66,10 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["pencil_apply_changes"],
           "toolViews": [],
-          "panelAlias": { "prefix": "pencil:", "kind": "editor", "title": "OpenPencil" }
+          "panelAlias": { "prefix": "pencil:", "kind": "editor", "title": "OpenPencil" },
+          "fileHandlers": [
+            { "extensions": [".fig"], "mode": "default", "panelKind": "editor" }
+          ]
         },
         "browser": { "wasm": true },
         "workspace": { "files": [{ "extension": ".fig", "binary": true, "maxBytes": 67108864, "createDirectory": "designs" }] },
@@ -78,11 +85,25 @@
         "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["panels", "jobs", "browser.frames", "tool.images"],
+      "recommendedVersion": "0.1.2",
+      "requiredCapabilities": ["panels", "jobs", "browser.frames", "browser.media", "tool.images"],
       "policy": {
-        "tools": { "video_open": "open", "video_look": "look", "video_render": "render", "video_job": "job", "video_manual": "manual" },
-        "readonlyActions": ["look", "job", "manual"],
+        "tools": {
+          "video_open": "open",
+          "video_look": "look",
+          "video_render": "render",
+          "video_job": "job",
+          "video_manual": "manual",
+          "video_qa": "qa",
+          "video_tts_sync": "tts_sync",
+          "video_audio_mix": "audio_mix",
+          "video_captions_patch": "captions_patch",
+          "video_dual_aspect": "dual_aspect",
+          "video_render_scene3d": "render_scene3d",
+          "video_voice_direct": "voice_direct",
+          "video_cancel": "cancel_job"
+        },
+        "readonlyActions": ["look", "job", "manual", "qa"],
         "actions": ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
         "checkpointActions": [],
         "contribution": {
@@ -92,9 +113,10 @@
           "toolViews": [],
           "panelAlias": { "prefix": "video:", "kind": "workspace", "title": "Video" }
         },
-        "browser": { "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
+        "browser": { "media": true, "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
         "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
-        "runtime": { "invokeTimeoutMs": 60000 }
+        "runtime": { "invokeTimeoutMs": 180000 },
+        "downloads": { "extensions": ["mp4", "webm", "wav", "mp3", "vtt", "srt", "ass", "png", "json"], "maxBytes": 67108864 }
       }
     },
     {
@@ -124,7 +146,11 @@
           "panels": ["workspace", "editor"],
           "artifactTools": ["sheet_create", "sheet_patch", "sheet_import_csv", "sheet_export"],
           "toolViews": [],
-          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" }
+          "panelAlias": { "prefix": "sheet:", "kind": "editor", "title": "Sheets" },
+          "fileHandlers": [
+            { "extensions": [".pisheet", ".xlsx"], "mode": "default", "panelKind": "editor" },
+            { "extensions": [".csv"], "mode": "option", "panelKind": "editor" }
+          ]
         },
         "browser": { "allow": ["clipboard-read", "clipboard-write"] },
         "workspace": {
@@ -148,9 +174,9 @@
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
-      "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Six agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff readonly; scene3d_create, scene3d_patch, scene3d_save write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
+      "recommendedVersion": "0.1.3",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"],
+      "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {
         "tools": {
           "scene3d_guide": "guide",
@@ -158,31 +184,94 @@
           "scene3d_create": "create",
           "scene3d_patch": "patch",
           "scene3d_save": "save",
-          "scene3d_video_handoff": "video_handoff"
+          "scene3d_video_handoff": "video_handoff",
+          "scene3d_inspect_world": "inspect_world",
+          "scene3d_look": "look",
+          "scene3d_bundle": "bundle"
         },
-        "readonlyActions": ["guide", "read", "video_handoff"],
-        "actions": ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "import_glb", "commit_export", "upload"],
+        "readonlyActions": ["guide", "read", "video_handoff", "inspect_world", "look"],
+        "actions": ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
         "checkpointActions": ["sync", "get", "list"],
         "contribution": {
           "entry": { "label": "3D Stage", "description": { "zh": "3D 交互舞台、动效编排与视频导出", "en": "Interactive 3D stage, motion & video export" }, "kind": "workspace", "category": "design" },
           "panels": ["workspace", "editor"],
           "artifactTools": ["scene3d_create", "scene3d_patch"],
           "toolViews": [],
-          "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" }
+          "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" },
+          "fileHandlers": [
+            { "extensions": [".pi3d"], "mode": "default", "panelKind": "editor" }
+          ]
         },
-        "browser": { "allow": ["clipboard-write", "fullscreen"] },
+        "browser": { "media": true, "allow": ["clipboard-write", "fullscreen"] },
         "workspace": {
           "files": [
             { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" },
             { "extension": ".glb", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
+            { "extension": ".hdr", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
-            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" }
+            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".mp3", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".ogg", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".m4a", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 120000 },
+        "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
+        "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
+      }
+    },
+    {
+      "id": "@chengzhiyi/pi-docs",
+      "name": "Docs",
+      "description": {
+        "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。按需安装。",
+        "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions. Optional download."
+      },
+      "registry": "https://registry.npmjs.org",
+      "recommendedVersion": "0.1.0",
+      "requiredCapabilities": ["state", "workspace", "workspace.assets", "panels", "messages"],
+      "reviewed": "Reviewed hosted v2 collaborative Markdown docs plugin built on BlockNote/Tiptap (bundled offline, zero external network requests). Six agent tools (doc_guide, doc_read readonly; doc_create, doc_patch, doc_comment_reply, doc_save write) queue red/green suggestions instead of silently overwriting human edits; suggestion resolution, comments, delete, reload_disk, undo (revert), workspace browsing, saving, poster reporting, and chunked upload stay human-only actions. Checkpoint barriers flush pending document edits via sync/get/list.",
+      "policy": {
+        "tools": {
+          "doc_guide": "guide",
+          "doc_read": "read",
+          "doc_create": "create_tool",
+          "doc_patch": "patch",
+          "doc_comment_reply": "comment_reply",
+          "doc_save": "save_tool"
+        },
+        "readonlyActions": ["guide", "read"],
+        "actions": ["list", "list_workspace_files", "get", "create", "open", "sync", "rename", "save", "delete", "reload_disk", "add_comment", "reply_comment", "resolve_comment", "delete_comment", "resolve_suggestion", "revert", "upload", "production_links"],
+        "checkpointActions": ["sync", "get", "list"],
+        "contribution": {
+          "entry": { "label": "Docs", "description": { "zh": "纯净协作文档、划词 AI 改写与红绿修订", "en": "Focused collaborative docs, AI rewrites & red/green suggestions" }, "kind": "workspace", "category": "workspace" },
+          "panels": ["workspace", "editor"],
+          "artifactTools": ["doc_create", "doc_patch", "doc_save"],
+          "toolViews": [],
+          "panelAlias": { "prefix": "doc:", "kind": "editor", "title": "Docs" },
+          "fileHandlers": [
+            { "extensions": [".pidoc"], "mode": "default", "panelKind": "editor" },
+            { "extensions": [".md", ".markdown"], "mode": "option", "panelKind": "editor" }
+          ]
+        },
+        "browser": { "allow": ["clipboard-read", "clipboard-write"] },
+        "workspace": {
+          "files": [
+            { "extension": ".md", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".markdown", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".pidoc", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
+            { "extension": ".json", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" }
           ]
         },
         "runtime": { "invokeTimeoutMs": 60000 },
-        "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
-        "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
+        "downloads": { "extensions": ["md", "html", "pidoc", "json"] },
+        "recovery": { "draftPrefix": "pi-doc:", "draftExtension": ".pidoc" }
       }
     }
   ]

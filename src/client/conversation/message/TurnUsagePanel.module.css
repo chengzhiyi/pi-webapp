@@ -73,3 +73,22 @@
     margin-left: 0;
   }
 }
+
+.liveRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: calc(28px + var(--piw-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--piw-content-font-size-secondary, 13px);
+  font-variant-numeric: tabular-nums;
+  line-height: calc(24px + var(--piw-content-font-delta, 0px));
+  white-space: nowrap;
+}
+
+.liveRow svg {
+  width: calc(14px + var(--piw-content-font-delta, 0px));
+  height: calc(14px + var(--piw-content-font-delta, 0px));
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+}

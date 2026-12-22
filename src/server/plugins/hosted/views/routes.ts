@@ -1,5 +1,12 @@
+import type { FileHandle } from "node:fs/promises";
 import { HostedPluginError, failure } from "../runtime/errors.ts";
 import type { HostedActionInput, HostedManageInput } from "#contracts/hosted-plugins.ts";
+
+export interface HostedWorkspaceAssetStream {
+  handle: FileHandle;
+  size: number;
+  mime: string;
+}
 
 export interface HostedBridgeHandlers {
   inventory(): Promise<unknown>;
@@ -15,7 +22,21 @@ export interface HostedBridgeHandlers {
   secretAuth?(input: { phase: "start"; pluginId: string; name: string } | { phase: "poll" | "cancel"; deviceId: string }): unknown | Promise<unknown>;
   /** True when open hosted editors/workspaces or in-flight view actions should block idle auto-stop/restart. */
   hasActiveViews?(): boolean;
+  /** True when host-run plugin toolchain jobs are queued or running and should block idle auto-stop/restart. */
+  hasActiveJobs?(): boolean;
   asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
+  /** Capability-qualified read-only workspace binary/text asset stream; null when token, session, or file is absent. */
+  workspaceAsset?(rawPath: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Open a CAS blob by sha256 for loopback/peer transfer. */
+  openWorkspaceBlob?(sha256: string, sessionId?: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Store a verified CAS blob by sha256 from loopback/peer transfer. */
+  putWorkspaceBlob?(sha256: string, sessionId: string | undefined, bytes: Buffer): Promise<{ ok: true; sha256: string; bytes: number }>;
+  /** Dispatch/query/cancel deterministic workflow jobs over authenticated loopback API (for local or peer-adapter callers). */
+  workflowJobDispatch?(input: Record<string, unknown>): Promise<unknown>;
+  workflowJobStatus?(jobId: string, sessionId?: string): Promise<unknown>;
+  workflowJobCancel?(jobId: string, sessionId?: string): Promise<unknown>;
+  /** Resolve a remote-proxy loopback URL for opening a heavy remote asset in-place via Peer Adapter. */
+  resolveRemoteOpen?(input: { sessionId?: string; peerId: string; path: string; pluginHint?: string }): Promise<unknown>;
 }
 export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
@@ -57,7 +78,9 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
   if (typeof body.pluginId !== "string" || body.pluginId.length > 214) throw new HostedPluginError("invalid_input", "Invalid plugin identity", {status: 400});
   if (path === "/api/hosted-plugins/manage") {
     if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; plugin management is fenced", { status: 409 });
-    if (typeof body.operation !== "string" || !["install", "enable", "disable", "update", "uninstall", "check", "retry", "policy", "cancel-download", "register-external", "remove-external"].includes(body.operation) || body.version !== undefined && (typeof body.version !== "string" || !/^\d+\.\d+\.\d+$/.test(body.version))) throw new HostedPluginError("invalid_input", "Invalid plugin management request", {status: 400});
+    if (typeof body.operation !== "string" || !["install", "enable", "disable", "update", "uninstall", "check", "retry", "rollback", "refresh", "policy", "cancel-download", "register-external", "remove-external"].includes(body.operation)
+      || body.version !== undefined && (typeof body.version !== "string" || !/^\d+\.\d+\.\d+$/.test(body.version))
+      || body.targetVersion !== undefined && (typeof body.targetVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(body.targetVersion))) throw new HostedPluginError("invalid_input", "Invalid plugin management request", {status: 400});
     if (body.registry !== undefined) {
       if (typeof body.registry !== "string" || body.registry.length > 512) throw new HostedPluginError("invalid_input", "Invalid registry URL", { status: 400 });
       try { const u = new URL(body.registry); if (u.protocol !== "https:" || u.origin !== body.registry) throw new Error(); } catch { throw new HostedPluginError("invalid_input", "Registry must be a bare https origin", { status: 400 }); }
@@ -65,7 +88,7 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
     if (body.downloadId !== undefined && (typeof body.downloadId !== "string" || !/^[a-f0-9-]{36}$/.test(body.downloadId)) || body.operation === "cancel-download" && !body.downloadId) throw new HostedPluginError("invalid_input", "Exact download identity required", {status:400});
     if (body.reopenEditors !== undefined && typeof body.reopenEditors !== "boolean") throw new HostedPluginError("invalid_input", "Invalid editor reopen consent", {status:400});
     if (body.updatePolicy !== undefined && !["notify", "automatic", "pinned"].includes(body.updatePolicy as string) || body.operation === "policy" && (typeof body.updatePolicy !== "string" || body.updatePolicy === "pinned" && !body.version)) throw new HostedPluginError("invalid_input", "Invalid update policy or missing exact pin", {status:400});
-    return host.manage({pluginId: body.pluginId,operation:body.operation as Parameters<HostedBridgeHandlers["manage"]>[0]["operation"],...(typeof body.registry === "string" ? {registry: body.registry} : {}),...(typeof body.downloadId === "string" ? {downloadId:body.downloadId} : {}),...(typeof body.updatePolicy === "string" ? {updatePolicy:body.updatePolicy as HostedManageInput["updatePolicy"]} : {}),...(typeof body.version === "string" ? {version:body.version} : {}),...(typeof body.reopenEditors === "boolean" ? {reopenEditors:body.reopenEditors} : {})});
+    return host.manage({pluginId: body.pluginId,operation:body.operation as Parameters<HostedBridgeHandlers["manage"]>[0]["operation"],...(typeof body.registry === "string" ? {registry: body.registry} : {}),...(typeof body.downloadId === "string" ? {downloadId:body.downloadId} : {}),...(typeof body.updatePolicy === "string" ? {updatePolicy:body.updatePolicy as HostedManageInput["updatePolicy"]} : {}),...(typeof body.version === "string" ? {version:body.version} : {}),...(typeof body.targetVersion === "string" ? {targetVersion:body.targetVersion} : {}),...(typeof body.reopenEditors === "boolean" ? {reopenEditors:body.reopenEditors} : {})});
   }
   if (path === "/api/hosted-plugins/action") {
     if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 200 || !Number.isSafeInteger(body.generation) || Number(body.generation) < 1 || typeof body.action !== "string" || !/^[\w.-]{1,80}$/.test(body.action)) throw new HostedPluginError("invalid_input", "Invalid plugin action request", {status: 400});
@@ -76,6 +99,6 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
 }
 export function hostedHttpFailure(error: unknown): { status: number; body: unknown } {
   const detail = failure(error);
-  const status = detail.status ?? (["invalid_input", "unknown_plugin", "invalid_operation", "invalid_version"].includes(detail.code) ? 400 : ["not_installed"].includes(detail.code) ? 404 : ["stale_generation", "approval_required", "plugin_unavailable", "drain_pending", "editor_busy", "version_pinned", "runtime_owned", "storage_busy", "revision_conflict", "file_conflict", "legacy_busy"].includes(detail.code) ? 409 : 500);
+  const status = detail.status ?? (["invalid_input", "invalid_path", "unknown_plugin", "invalid_operation", "invalid_version"].includes(detail.code) ? 400 : ["not_installed"].includes(detail.code) ? 404 : ["stale_generation", "approval_required", "plugin_unavailable", "drain_pending", "editor_busy", "version_pinned", "runtime_owned", "storage_busy", "revision_conflict", "file_conflict", "legacy_busy"].includes(detail.code) ? 409 : 500);
   return {status,body:{error:detail.message,errorCode:detail.code,...(detail.reason ? {reason:detail.reason} : {})}};
 }

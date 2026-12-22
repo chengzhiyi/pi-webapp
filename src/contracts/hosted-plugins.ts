@@ -1,10 +1,20 @@
 import type { WorkbenchEntryCategory } from "./workbench.ts";
 
+export type HostedFileHandlerMode = "default" | "option";
+export interface HostedFileHandler {
+  /** Lowercase extensions including leading dot, e.g. `[".excalidraw"]`. */
+  extensions: readonly string[];
+  /** `"default"` opens automatically when clicked; `"option"` appears in Open With only. */
+  mode: HostedFileHandlerMode;
+  /** Target panel kind declared in `panels`; defaults to `panelAlias.kind`. */
+  panelKind?: string;
+}
 /** JSON-only browser API. The server resolves cwd/workspace from authenticated session access. */
 export interface HostedContribution {
   entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean };
   panels: string[]; artifactTools: string[]; toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
+  fileHandlers?: HostedFileHandler[];
 }
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
@@ -35,11 +45,21 @@ export interface HostedPluginCard {
     /** "browser": host can sign in through OAuth device flow in the user's browser. "token-page": only a pre-filled token page is available. */
     signIn?: "browser" | "token-page"; createUrl?: string }>;
   version?: string; availableVersion?: string; pendingVersion?: string; generation?: number;
+  /** Actual live worker version currently serving requests (null when stopped/disabled). */
+  runningVersion?: string | null;
+  /** Locally installed immutable versions (newest first), available for explicit rollback. */
+  installedVersions?: string[];
+  /** Effective code origin for this plugin. */
+  source?: "official" | "dev" | "external";
+  /** True when open or unconfirmed views are holding a plugin switch barrier. */
+  viewBarrierPending?: boolean;
   phase: string; error?: string; errorCode?: string;
   updatePolicy?: "notify" | "automatic" | "pinned"; pinnedVersion?: string;
   updateDiagnostic?: { hostVersion: string; checkedAt: string; status: "available" | "up-to-date" | "failed"; version?: string; message: string; code?: string };
   /** Manifest-only, integrity-qualified served documents, never arbitrary package paths. */
   documentUrl?: string; controllerUrl?: string; contribution?: HostedContribution;
+  /** Capability-qualified prefix for streaming workspace assets (`/hosted-plugins/<encodedId>/<assetToken>/workspace`). */
+  workspaceAssetPrefix?: string;
   /** Reviewed browser features the host delegates to this plugin's frames (iframe `allow`), e.g. a nested editor's microphone. */
   frameAllow?: string[];
 }
@@ -49,11 +69,11 @@ export interface HostedExecuteApproval { id: string; pluginId: string; sessionId
 export interface HostedDevInfo {
   /** Why a configured source is not usable: bad path, unknown id, invalid manifest, restart needed... */
   notices: Array<{ level: "error" | "warning" | "info"; pluginId?: string; message: string }>;
-  sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; message?: string }>;
+  sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; code?: string; message?: string }>;
 }
 export interface HostedPluginCatalog { plugins: HostedPluginCard[]; offline?: boolean; approvals?: HostedExecuteApproval[]; dev?: HostedDevInfo }
-export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "policy" | "cancel-download" | "register-external" | "remove-external";
-export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Optional npm registry URL for `register-external`. */ registry?: string; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
+export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "rollback" | "refresh" | "policy" | "cancel-download" | "register-external" | "remove-external";
+export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Optional npm registry URL for `register-external`. */ registry?: string; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; /** Optional explicit installed version to roll back to (defaults to previous installed/active version). */ targetVersion?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
 export interface HostedActionInput {
   sessionId: string; pluginId: string; generation: number; action: string; input?: unknown;
   /** Host adapter attaches these, never the iframe. Used ONLY for bounded flush-action admission. */
@@ -63,11 +83,24 @@ export interface HostedPalette {
   background: string; surface: string; text: string; muted: string; border: string;
   hover: string; accent: string; accentText: string; danger: string;
 }
+/** Overlay clearances (in CSS px) reserved by host chrome such as the floating composer. */
+export interface HostedSafeAreaInsets {
+  top: number; right: number; bottom: number; left: number;
+}
 export interface HostedMount {
   kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;
-  locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string; visible?: boolean; title?: string;
+  locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string;
+  /** Optional workspace-relative path when this view was opened directly for a workspace file. */
+  filePath?: string;
+  /** Optional node ID to focus when returning to an orchestration view. */
+  focusNodeId?: string;
+  visible?: boolean; title?: string;
   /** Resolved host colors for a frame's own chrome; new fields are optional for older hosts. */
   palette?: HostedPalette;
+  /** Current host overlay safe-area insets; new fields are optional for older hosts/frames. */
+  safeAreaInsets?: HostedSafeAreaInsets;
+  /** Capability-qualified read-only streaming base URL for workspace assets in this session (`<prefix>/<sessionId>`). */
+  workspaceAssetBase?: string;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
   hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
 }
@@ -96,7 +129,7 @@ export interface HostedViewRecovery {
   stale?: boolean;
 }
 /** An authoring view the host still holds for this owner; the token is a capability for its own owner only. */
-export interface HostedPendingView extends HostedViewIdentity { viewToken: string; kind: HostedMount["kind"]; dirty: boolean; busy: boolean }
+export interface HostedPendingView extends HostedViewIdentity { viewToken: string; kind: HostedMount["kind"]; dirty: boolean; busy: boolean; stale?: boolean; lastSeenAt?: number }
 export interface HostedViewReply { viewToken: string; commands: HostedViewCommand[]; recovery?: HostedViewRecovery }
 
 export const OFFICIAL_HOSTED_PLUGIN: HostedPluginCard = {
