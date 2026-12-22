@@ -24,7 +24,7 @@ Sheets 是基于 **Apache-2.0 Univer Sheets** 内核与 **ExcelJS** 构建的官
 
 后续让 Agent 增量修改或并入新流水时（`sheet_patch` / `sheet_import_csv`），一旦提案触及任何受保护的手改单元格，系统会拦截覆盖并在工作簿顶部弹出冲突审阅横幅：
 
-![全屏 Sheets 编辑器展示 12 条产品线的 Q4 SaaS 收入与毛利模型、实时公式计算以及对比「你的内容（已保护）」与「Agent 建议值」的冲突审阅横幅](/images/zh/sheets-conflict.webp)
+![全屏 Sheets 编辑器展示 Q4 SaaS 营收与单位经济经营看板：顶部 4 张实时公式 KPI 卡片、MRR 与毛利率数据条，以及对比「你的内容（已保护）」与「Agent 建议值」的冲突审阅横幅](/images/zh/sheets-conflict.webp)
 
 - 点击 **应用非冲突修改**：安全合入新增行与非冲突公式，你手改过的单元格原封不动。
 - 点击 **保留原表**：整批拒绝本次 Agent 修改提案。
