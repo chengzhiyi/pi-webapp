@@ -3,7 +3,7 @@ import type { WebCommandInput, WebLocalizedText } from '@chengzhiyi/pi-web-proto
 import type { WorkbenchPluginDefinition } from '../../../contracts/workbench.ts';
 import type { CommandOption } from '../../bridge/pi-bridge.ts';
 
-export type ComposerCommandSection = 'add' | 'commands' | 'tools';
+export type ComposerCommandSection = 'add' | 'commands' | 'tools' | 'skills';
 
 export interface ComposerCommand extends CommandOption {
   label?: string;
@@ -32,7 +32,7 @@ export function commandText(text: WebLocalizedText | undefined, locale: 'zh' | '
   return typeof text === 'string' ? text : text?.[locale];
 }
 
-const SECTION_ORDER: Record<ComposerCommandSection, number> = { add: 0, commands: 1, tools: 2 };
+const SECTION_ORDER: Record<ComposerCommandSection, number> = { add: 0, commands: 1, tools: 2, skills: 3 };
 
 function workbenchCommandFromPlugin(plugin: { id: string; definition: WorkbenchPluginDefinition }, locale: 'zh' | 'en'): ComposerCommand | null {
   const entry = plugin.definition.workbench?.entry;
@@ -88,10 +88,11 @@ export function buildComposerCommands(
     }
   }
 
-  // 3. Pi SDK commands & skills.
+  // 3. Pi SDK commands & skills (skills go in their own section below side tools so tools stay immediately visible).
   for (const command of catalog) {
     if (!unique.has(command.name)) {
-      unique.set(command.name, { ...command, section: 'commands', fromCatalog: true });
+      const section: ComposerCommandSection = command.name.startsWith('skill:') ? 'skills' : 'commands';
+      unique.set(command.name, { ...command, section, fromCatalog: true });
       claimedNames.add(command.name.toLowerCase());
     }
   }

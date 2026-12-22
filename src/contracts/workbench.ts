@@ -52,6 +52,10 @@ export interface WorkbenchCommandHost {
   cwd: string;
   locale: "zh" | "en";
   open(kind: string, contentId: string, title: string): string;
+  /** Locate an already-open tab of the given kind (preferring the active tab). */
+  findTab?(kind: string): { tabId: string; contentId: string } | null;
+  /** Dispatch a prompt to the main conversation (queues as followUp if busy). */
+  sendMessage?(text: string): Promise<void>;
   resourceFor(tabId: string): WorkbenchPanelProps["resource"];
 }
 export interface WorkbenchEntry {
