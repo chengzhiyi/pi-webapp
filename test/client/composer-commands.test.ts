@@ -56,7 +56,7 @@ test('workbench side-tool plugins expose slash commands with aliases, running su
             label: { zh: '侧边对话', en: 'Side chat' },
             description: { zh: '独立旁路对话', en: 'Side conversation' },
             requiresWorkspace: false,
-            command: { name: 'btw', aliases: ['side'], section: 'commands' as const, acceptsArgs: true },
+            command: { name: 'btw', aliases: ['side'], section: 'commands' as const, acceptsArgs: true, composeInInput: true },
             icon: DummyIcon,
           },
           panels: [],
@@ -138,6 +138,7 @@ test('workbench side-tool plugins expose slash commands with aliases, running su
   assert.equal(btw?.allowWhileRunning, true);
   assert.equal(btw?.requiresWorkspace, false);
   assert.equal(btw?.acceptsArgs, true);
+  assert.equal(btw?.composeInInput, true);
   assert.equal(terminal?.section, 'tools');
   assert.equal(terminal?.allowWhileRunning, true);
   assert.equal(terminal?.requiresWorkspace, true);

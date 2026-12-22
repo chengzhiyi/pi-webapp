@@ -544,7 +544,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     if (command.workbenchPluginId) {
       if (command.requiresWorkspace && !session?.cwd) return;
       setCommandMenu(null);
-      if (fromTab && command.acceptsArgs) {
+      if (command.composeInInput || (fromTab && command.acceptsArgs)) {
         setDraft(`/${command.name} `);
         textarea.current?.focus();
         return;
