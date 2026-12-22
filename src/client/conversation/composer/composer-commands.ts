@@ -20,6 +20,8 @@ export interface ComposerCommand extends CommandOption {
   workbenchPluginId?: string;
   /** Whether trailing arguments after the command are meaningful (e.g. "/btw <question>"). */
   acceptsArgs?: boolean;
+  /** When true, picking from the menu inserts the command badge into the main composer and waits for submit before opening the side panel. */
+  composeInInput?: boolean;
   /** Workbench commands stay usable while the main session is running. */
   allowWhileRunning?: boolean;
   /** Whether a workspace directory is required to invoke this workbench command. */
@@ -46,6 +48,7 @@ function workbenchCommandFromPlugin(plugin: { id: string; definition: WorkbenchP
     aliases: cmd.aliases,
     workbenchPluginId: plugin.id,
     acceptsArgs: cmd.acceptsArgs,
+    composeInInput: cmd.composeInInput,
     allowWhileRunning: true,
     requiresWorkspace: entry.requiresWorkspace !== false,
     ...(cmd.hint ? { input: { hint: cmd.hint } } : {}),

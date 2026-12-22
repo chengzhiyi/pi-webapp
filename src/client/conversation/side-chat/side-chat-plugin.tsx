@@ -42,7 +42,8 @@ export function createSideChatPlugin(
           aliases: ["side"],
           section: "commands",
           acceptsArgs: true,
-          hint: { zh: "顺便问一个不影响主线的问题…", en: "Ask a quick side question…" },
+          composeInInput: true,
+          hint: { zh: "　顺便问一个不影响主线的问题，发送后在侧边展开…", en: "  Ask a quick side question; opens side chat on send…" },
         },
         icon: IconSideChatOutline,
       },
@@ -63,7 +64,7 @@ export function createSideChatPlugin(
           kind: SIDE_CHAT_KIND,
           title: (_contentId, fallback) => (
             <>
-              <IconSideChatOutline size={15} />
+              <IconSideChatOutline size={14} />
               <span>{fallback}</span>
             </>
           ),

@@ -42,6 +42,8 @@ export interface WorkbenchCommandContribution {
   section?: "commands" | "tools";
   /** Whether trailing arguments after the command are meaningful (e.g. "/btw <question>", "/files <path>"). */
   acceptsArgs?: boolean;
+  /** Keep the command as an inline badge in the main composer when picked from the menu, and only open the side tool on submit (e.g. Antigravity /btw). */
+  composeInInput?: boolean;
   /** Optional inline placeholder hint shown after the command badge. */
   hint?: WebLocalizedText;
 }

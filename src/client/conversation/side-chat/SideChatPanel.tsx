@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ModelOption, SideChatMode, SideChatView, ViewMessage } from "../../bridge/pi-bridge.ts";
+import { IconStopFillRegular } from "#ui/shared/primitives/icons/index.tsx";
 import { ReasoningRow } from "../message/ReasoningRow.tsx";
 import { ToolRow } from "../message/ProcessRow.tsx";
 import { PiModelSelect } from "../composer/PiModelSelect.tsx";
+import inputCss from "../composer/InputBar.module.css";
+import messageCss from "../message/MessageItem.module.css";
 import { localize as t } from "#ui/locale/preference.ts";
 import css from "./SideChatPanel.module.css";
 
@@ -90,7 +93,7 @@ export function SideChatPanel({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
 
   const messages = chat?.messages ?? [];
@@ -251,26 +254,30 @@ export function SideChatPanel({
       >
         {displayMessages.length === 0 ? (
           <div className={css.empty}>
-            <span className={css.emptyBadge}>/btw</span>
-            <h3 className={css.emptyTitle}>{t("侧边对话", "Side conversation")}</h3>
+            <div className={css.emptyHeading}>
+              <h3 className={css.emptyTitle}>{t("侧边对话", "Side conversation")}</h3>
+              <span className={css.emptyBadge}>/btw</span>
+            </div>
             <p className={css.emptyDesc}>
               {t(
-                "随时顺便提问，不打断主会话执行，也不会污染主对话上下文。",
-                "Ask a quick side question anytime without interrupting or polluting the main conversation.",
+                "在主输入框输入 /btw 加问题，发送时会自动在这里展开回答，不打断也不污染主会话。",
+                "Type /btw with a question in the main composer; sending opens the answer here without interrupting or polluting the main chat.",
               )}
             </p>
             <div className={css.emptyMeta}>
               {includeParentContext && parentMessageCount > 0
-                ? t(`已读取当前主会话 ${parentMessageCount} 条历史作为背景`, `Loaded ${parentMessageCount} main-chat messages as read-only context`)
-                : t("支持连续追问，也可随时将结论填入主输入框", "Supports multi-turn follow-ups and sending conclusions back to the main composer")}
+                ? t(`已读取主会话 ${parentMessageCount} 条历史作为只读背景`, `Loaded ${parentMessageCount} main-chat messages as read-only context`)
+                : t("支持多轮追问，也可随时将结论填入主输入框", "Supports multi-turn follow-ups and sending conclusions back to the main composer")}
             </div>
           </div>
         ) : (
           displayMessages.map((msg) => {
             if (msg.role === "user") {
               return (
-                <div key={msg.id} className={css.userRow} data-side-message="user">
-                  <div className={css.userBubble}>{messagePlainText(msg)}</div>
+                <div key={msg.id} className={messageCss.userRow} data-side-message="user">
+                  <div className={messageCss.userStack}>
+                    <div className={messageCss.bubble}>{messagePlainText(msg)}</div>
+                  </div>
                 </div>
               );
             }
@@ -333,14 +340,17 @@ export function SideChatPanel({
       )}
 
       <div className={css.composerWrap}>
-        <div className={css.composerCard}>
+        <form
+          className={`${inputCss.card} ${css.composerCard}`}
+          onSubmit={(event) => { event.preventDefault(); void handleSend(); }}
+        >
           <textarea
             ref={textareaRef}
             className={css.textarea}
             rows={1}
             value={draft}
             disabled={busy}
-            placeholder={t("顺便问一句…（Enter 发送，Shift+Enter 换行）", "Ask a side question… (Enter to send, Shift+Enter for newline)")}
+            placeholder={t("顺便问一句…", "Ask a side question…")}
             aria-label={t("侧边对话输入框", "Side chat input")}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
@@ -351,10 +361,17 @@ export function SideChatPanel({
               }
             }}
           />
-          <div className={css.composerFooter}>
-            <div className={css.composerMeta}>
+          <div className={inputCss.row}>
+            <div className={inputCss.tools}>
+              {running && (
+                <span className={css.workingLine} role="status" aria-live="polite">
+                  <span className={css.pulse} aria-hidden="true" />
+                  <span>{t("正在回复…", "Replying…")}</span>
+                </span>
+              )}
+            </div>
+            <div className={inputCss.trailing}>
               <PiModelSelect
-                compact
                 current={chat?.model ?? null}
                 models={controller.models}
                 disabled={running || busy || controller.models.length === 0}
@@ -371,32 +388,31 @@ export function SideChatPanel({
                   catch (cause) { setLocalError(cause instanceof Error ? cause.message : t("切换推理强度失败", "Could not change reasoning effort")); }
                 }}
               />
-              {running && (
-                <span className={css.workingLine} role="status" aria-live="polite">
-                  <span className={css.pulse} aria-hidden="true" />
-                  <span>{t("思考中…", "Thinking…")}</span>
-                </span>
+              {running ? (
+                <button
+                  type="button"
+                  className={inputCss.primary}
+                  aria-label={t("停止生成", "Stop generating")}
+                  title={t("停止生成", "Stop generating")}
+                  onClick={() => { void handleAbort(); }}
+                >
+                  <IconStopFillRegular size={16} />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className={inputCss.primary}
+                  aria-label={t("发送侧边消息", "Send side message")}
+                  disabled={!draft.trim() || busy}
+                >
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />
+                  </svg>
+                </button>
               )}
             </div>
-            {running ? (
-              <button type="button" className={css.stopButton} onClick={() => { void handleAbort(); }}>
-                {t("停止", "Stop")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={css.sendButton}
-                aria-label={t("发送侧边消息", "Send side message")}
-                disabled={!draft.trim() || busy}
-                onClick={() => { void handleSend(); }}
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                  <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />
-                </svg>
-              </button>
-            )}
           </div>
-        </div>
+        </form>
       </div>
     </div>
   );
