@@ -183,16 +183,35 @@ function hostedPalette(): HostedPalette {
   return Object.fromEntries(Object.entries(paletteTokens).map(([key, token]) => [key, style.getPropertyValue(`--dsw-alias-${token}`).trim()])) as unknown as HostedPalette;
 }
 
+function hostedCommandFromCard(card: HostedPluginCard) {
+  const rawSegment = (card.pluginId.split("/").at(-1) ?? card.pluginId)
+    .replace(/^pi-(?:webapp-)?/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const nameSlug = card.name
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const name = rawSegment || nameSlug;
+  if (!name) return undefined;
+  const aliases = [nameSlug, card.name.toLowerCase().replace(/\s+/g, "")].filter(
+    (alias, index, all) => alias && alias !== name && /^[a-z0-9-_]+$/i.test(alias) && all.indexOf(alias) === index,
+  );
+  return { name, ...(aliases.length ? { aliases } : {}), section: "tools" as const };
+}
+
 function definition(card: HostedPluginCard, reconnect: () => void, callbacks: HostedCallbacks): LoadedPlugin {
   const contribution = card.contribution!;
   const panelKind = (kind: string) => `hosted:${card.pluginId}:${kind}`;
   const declarative = card.frontendMode === "declarative";
+  const command = hostedCommandFromCard(card);
   return { id: card.pluginId, instanceId: `${card.pluginId}/${card.generation}`, definition: {
     id: card.pluginId, apiVersion: 1, activate() {},
     artifactTools: contribution.artifactTools,
     workbench: {
       apiVersion: 1,
-      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), icon: props => <HostedPluginIcon card={card} {...props} />,
+      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon: props => <HostedPluginIcon card={card} {...props} />,
         artwork: hostedPluginArtwork(card) },
       panels: contribution.panels.map(kind => ({ kind: panelKind(kind), component: (props: WorkbenchPanelProps) => declarative
         ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: kind === contribution.entry.kind ? "workspace" : "editor", sessionId: props.session.sessionId, contentId: props.contentId, title: props.title, visible: props.visible, locale: props.locale, theme: theme() }} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />

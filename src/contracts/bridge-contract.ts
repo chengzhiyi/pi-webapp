@@ -191,6 +191,23 @@ export interface LoginView {
 export interface WebPluginView { id: string; client: string; style?: string }
 export interface WebPluginCatalogView { plugins: WebPluginView[]; errors: string[] }
 
+export type SideChatMode = "chat" | "readonly";
+export interface SideChatView {
+  sideChatId: string;
+  parentSessionId: string;
+  cwd: string;
+  mode: SideChatMode;
+  includeParentContext: boolean;
+  parentMessageCount: number;
+  model: string | null;
+  thinkingLevel: string | null;
+  thinkingLevels: string[];
+  idle: boolean;
+  messages: ViewMessage[];
+  streaming?: ViewMessage | null;
+  error?: string;
+}
+
 /** Bridge reload protocolVersion and plugin apiVersion are separate from session schema. */
 export type BridgeEvent =
   | { type: "shutdown"; reconnect?: boolean }
@@ -199,5 +216,8 @@ export type BridgeEvent =
   | { type: "plugin_state"; disabled: string[] }
   | { type: "snapshot"; session: SessionView }
   | { type: "stream"; message: ViewMessage | null }
+  | { type: "side_chat"; chat: SideChatView }
+  | { type: "side_chat_stream"; sideChatId: string; parentSessionId: string; message: ViewMessage | null }
+  | { type: "side_chat_closed"; sideChatId: string; parentSessionId: string }
   | { type: "workspaces"; value: WorkspaceListView }
   | ({ type: "error"; message: string; errorCode?: string; errorReported?: boolean; /** The failed assistant message already shows this error in the transcript. */ inTranscript?: boolean } & ErrorCorrelation);

@@ -28,6 +28,11 @@ import { drawingRecovery, OFFICIAL_DRAWINGS } from "../conversation/view/legacy-
 import type { TurnReference, WebSlotName } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "../../contracts/plugins.ts";
 import { desktopWebPreview, WEB_PREVIEW_ID, WEB_PREVIEW_KIND, WEB_PREVIEW_LABEL, webPreviewModel } from "../../plugins/builtin/web-preview/client/public.ts";
+import { loadDesktopWorkbenchPlugin } from "../../plugins/builtin/client.ts";
+import type { LoadedPlugin } from "../plugins/plugin-manager.ts";
+import { commandText } from "../conversation/composer/composer-commands.ts";
+import { createSideChatPlugin } from "../conversation/side-chat/side-chat-plugin.tsx";
+import type { SideChatController } from "../conversation/side-chat/SideChatPanel.tsx";
 import { useLocale, localize as t } from "#ui/locale/preference.ts";
 import type { LayoutInfo, PanelInfo } from "#ui/contract.ts";
 import type { SidebarPanelMetadata } from "#client/workspace/sidebar/contract/slots.ts";
@@ -91,8 +96,37 @@ export function PiApp() {
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const recovery = useMemo(() => drawingRecovery(() => setPluginsOpen(true)), []);
+  const [sideChatFocusSignal, setSideChatFocusSignal] = useState(0);
+  const sideChatControllerRef = useRef<SideChatController>(null!);
+  sideChatControllerRef.current = {
+    chats: bridge.sideChats,
+    streams: bridge.sideChatStreams,
+    models: bridge.models,
+    focusSignal: sideChatFocusSignal,
+    open: bridge.openSideChat,
+    send: bridge.sendSideChat,
+    abort: bridge.abortSideChat,
+    reset: bridge.resetSideChat,
+    configure: bridge.configureSideChat,
+    close: bridge.closeSideChat,
+  };
+  const sideChatPlugin = useMemo(() => createSideChatPlugin(sideChatControllerRef, () => setSideChatFocusSignal((n) => n + 1)), []);
+  const [desktopPlugin, setDesktopPlugin] = useState<LoadedPlugin>();
+  const previewAvailable = Boolean(desktopWebPreview());
+  useEffect(() => {
+    if (!previewAvailable) return;
+    let current = true;
+    void loadDesktopWorkbenchPlugin().then((plugin) => { if (current) setDesktopPlugin(plugin); })
+      .catch(() => { if (current) setDesktopPlugin(undefined); });
+    return () => { current = false; };
+  }, [previewAvailable]);
+  useEffect(() => {
+    if (bridge.connection === "connected" && bridge.session?.sessionId) {
+      void bridge.listSideChats(bridge.session.sessionId).catch(() => {});
+    }
+  }, [bridge.connection, bridge.session?.sessionId]);
   // Backend rejects duplicate tool ownership; the compatibility card contains no editor.
-  const activePlugins = [...v1Plugins, ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
+  const activePlugins = [sideChatPlugin, ...v1Plugins, ...(desktopPlugin ? [desktopPlugin] : []), ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
     existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool))))];
   const plugins = activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery];
   const pluginSettingsSections = plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section })));
@@ -206,6 +240,33 @@ export function PiApp() {
     void webPreviewModel(previewApi, panel.resourceFor(tabId)).open(url);
     closeSidebar();
   }, [previewApi, panel.openContent, panel.resourceFor, locale, closeSidebar]);
+  const invokeWorkbenchCommand = useCallback(async (pluginId: string, args: string) => {
+    const session = bridge.session;
+    if (!session) throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+    const target = plugins.find((plugin) => plugin.id === pluginId);
+    const workbench = target?.definition.workbench;
+    const entry = workbench?.entry;
+    if (!target || !workbench || !entry) throw new Error(t("该侧边工具当前不可用", "This side tool is currently unavailable"));
+    if (entry.requiresWorkspace !== false && !session.cwd) throw new Error(t("请先选择工作区", "Select a workspace first"));
+    const host = {
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      locale,
+      open: (kind: string, contentId: string, title: string) => {
+        const opened = panel.openContent(kind, contentId, title, undefined, target.id);
+        setPluginsOpen(false);
+        closeSidebar();
+        return opened;
+      },
+      resourceFor: panel.resourceFor,
+    };
+    if (workbench.onCommand) {
+      await workbench.onCommand(args, host);
+      return;
+    }
+    const title = commandText(entry.panelTitle ?? entry.label, locale) ?? entry.kind;
+    host.open(entry.kind, entry.multiple ? randomUUID() : "workspace", title);
+  }, [bridge.session, plugins, locale, panel.openContent, panel.resourceFor, closeSidebar]);
   useEffect(() => {
     const fullscreen = layout.viewportWidth < 767 || panel.snapshot.state.mode === "fullscreen";
     const shown = panel.shown && !pluginsOpen && !subagent;
@@ -333,7 +394,7 @@ export function PiApp() {
       t={(name: string) => labels[name] ?? name}
       renderSlot={renderSidebarSlot}
     />;
-    if (key === "main") return <><div hidden={pluginsOpen || !!subagent} style={{ height: "100%" }}><MarkdownDelegateProvider openFile={openWorkspaceFile} openExternalLink={previewApi ? openChatLink : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} onConfigureModels={() => setSettingsOpen(true)} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={bridge.session?.interactions?.some((request) => plugins.some((plugin) => plugin.id === request.pluginId && plugin.definition.interactions?.some((item) => item.kind === request.kind))) ? <PluginInteraction plugins={plugins} props={pluginProps} /> : undefined} renderToolView={(call, result, running) => <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={plugins} onPluginAction={bridge.invokePluginAction} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && <MarkdownDelegateProvider codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && <PluginManagementPage recovery={hosted.recovery} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}</>;
+    if (key === "main") return <><div hidden={pluginsOpen || !!subagent} style={{ height: "100%" }}><MarkdownDelegateProvider openFile={openWorkspaceFile} openExternalLink={previewApi ? openChatLink : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} onConfigureModels={() => setSettingsOpen(true)} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={bridge.session?.interactions?.some((request) => plugins.some((plugin) => plugin.id === request.pluginId && plugin.definition.interactions?.some((item) => item.kind === request.kind))) ? <PluginInteraction plugins={plugins} props={pluginProps} /> : undefined} renderToolView={(call, result, running) => <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={plugins} onPluginAction={bridge.invokePluginAction} onWorkbenchCommand={invokeWorkbenchCommand} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && <MarkdownDelegateProvider codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && <PluginManagementPage recovery={hosted.recovery} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}</>;
     // Management hides the dock, but must not destroy a live iframe before its flush barrier.
     // Keeping realms mounted also preserves native undo while an update is pending.
     if (key === "rightbar" && Object.keys(panel.snapshot.state.tabs).length > 0) return <div hidden={pluginsOpen || !!subagent} style={{ height: "100%" }}><PluginPanel key={bridge.session?.sessionId} panel={panel} cwd={bridge.session?.cwd} width={owner.width} narrow={layout.viewportWidth < 767} focus={layout.rightbarFocus} onExitFocus={() => setLayout(previous => ({ ...previous, rightbarFocus: false }))} plugins={plugins} props={pluginProps} fillComposer={fillComposer} hostedCards={hosted.cardsById} /></div>;
