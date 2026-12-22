@@ -22,9 +22,9 @@ When referencing a sheet name that contains spaces in a formula, wrap the sheet 
 
 Open **Sheets** from the tool panel (or switch to fullscreen with the bottom-right **Floating Chat** open). Whenever you edit a cell directly in the grid, Sheets automatically marks that cell as protected and shows **N protected** in the top-right toolbar.
 
-If a later Agent turn proposes changes (`sheet_patch` or `sheet_import_csv`) that touch any protected cell, Sheets blocks the conflicting write and opens a review banner at the top of the workbook:
+If a later Agent turn proposes changes (`sheet_patch` or `sheet_import_csv`) that touch any protected cell, Sheets blocks the conflicting write and opens a centered **Conflict Review Modal** (with a compact **N conflicts · Review** pill in the toolbar so you can dismiss and reopen it anytime without crowding the grid):
 
-![Fullscreen Sheets editor displaying an executive Q4 SaaS Revenue and Unit Economics dashboard with 4 live-formula KPI cards, MRR and Gross Margin data bars, and the conflict banner comparing protected cells with Agent proposals](/images/sheets-conflict.webp)
+![Fullscreen Sheets editor displaying an executive Q4 SaaS Revenue and Unit Economics dashboard with 4 live-formula KPI cards, MRR and Gross Margin data bars, and the centered floating Conflict Review Modal comparing protected cells with Agent proposals](/images/sheets-conflict.webp)
 
 - Click **Apply non-conflicting changes** to merge safe additions and formula updates while keeping your protected cells untouched.
 - Click **Keep original** to reject the entire proposal.
