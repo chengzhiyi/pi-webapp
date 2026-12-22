@@ -46,9 +46,9 @@ npx pi-webapp
 
 ### OpenPencil：和 Agent 在真正的设计画布上设计桌面与移动软件
 
-**描述产品界面 → 画布实时落稿 → 锁定图层、交互预览或一键撤销。** 让 Agent 设计一套完整的桌面端 SaaS 仪表盘、配套移动端应用或可交互组件库，改动会在 [OpenPencil](https://github.com/open-pencil/open-pencil) 画布上实时落地：支持自动布局、真实组件变体、即时 **撤销** 横幅，并在右侧 **Agent** 面板里精确掌控 Pi 的修改权限与修订记录。
+**描述产品界面 → 画布实时落稿 → 锁定图层、交互预览或一键撤销。** 让 Agent 设计一套完整的品牌官网、桌面端应用或响应式移动端界面，改动会在 [OpenPencil](https://github.com/open-pencil/open-pencil) 画布上实时落地：支持自动布局、真实组件变体、即时撤销，并在右侧 **Agent** 面板里精确掌控 Pi 的修改权限与修订记录。
 
-[![全屏 OpenPencil 画布展示 Aura Studio 深色桌面仪表盘与 Aura Mobile 配套移动界面、可交互开关组件变体、Agent 修订历史与撤销横幅](assets/readme/openpencil.png)](assets/readme/openpencil.png)
+[![全屏 OpenPencil 画布展示 LUMINA 04 黑金质感品牌官网桌面端与同步响应式移动端画板，以及右侧 Agent 修订历史与图层锁定护栏](assets/readme/openpencil.png)](assets/readme/openpencil.png)
 
 *真实 OpenPencil 插件界面展示桌面端应用（`1080 × 700`）与配套移动端（`360 × 700`），Agent 回合为脚本预设，并非现场模型运行记录。点击查看大图。*
 
@@ -89,14 +89,14 @@ npx pi-webapp
 
 ### Sheets：本地构建实时 Excel 公式模型，手改单元格绝不覆盖
 
-**导入 CSV/XLSX → 编写实时公式 → 增量合并不覆写手改。** 让 Agent 把本地 `.csv` 或 `.xlsx` 整理为多表业务与财务模型，在 [Univer Sheets](https://univer.ai/) 画布中写入真实 Excel 公式（`=SUM`、`=SUMIF`、`=IF` 及跨表汇总）。你在表格里手改的任意数值都会自动加锁保护；后续 Agent 批量更新一旦触及手改格，顶部立即弹出逐格对比横幅，让你一键只合入非冲突改动。
+**导入 CSV/XLSX → 编写实时公式 → 增量合并不覆写手改。** 让 Agent 把本地 `.csv` 或 `.xlsx` 整理为多表业务与财务模型，在 [Univer Sheets](https://univer.ai/) 画布中写入真实 Excel 公式（`=SUM`、`=SUMIF`、`=IF` 及跨表汇总）。你在表格里手改的任意数值都会自动加锁保护；后续 Agent 批量更新一旦触及手改格，立即弹出居中悬浮冲突审阅弹框（顶部同步保留紧凑待审阅胶囊按钮，不挤占表格画布），让你一键只合入非冲突改动。
 
-[![全屏 Sheets 编辑器展示 12 条产品线的 Q4 SaaS 收入与毛利模型、实时公式计算以及保护两处手改单价的冲突审阅横幅](assets/readme/sheets.png)](assets/readme/sheets.png)
+[![全屏 Sheets 编辑器展示 12 条产品线的 Q4 SaaS 收入与毛利模型、实时公式计算以及保护两处手改单价的居中悬浮冲突审阅弹框](assets/readme/sheets.png)](assets/readme/sheets.png)
 
-*真实 Sheets 插件界面与预设 Q4 SaaS 收入毛利模型示例，并非现场模型运行记录。点击查看大图。*
+*真实 Sheets 插件界面与预设 Q4 SaaS 收入毛利模型及居中冲突审阅弹框，并非现场模型运行记录。点击查看大图。*
 
 - **原始数据不离本机：** 直接读写工作区 `.csv` / `.xlsx` / `.pisheet`，无需上传敏感报表至第三方云端；所有资源完全离线加载。
-- **手改数字自动锁定：** 人工调整后自动上锁，冲突时提供 **应用非冲突修改 / 保留原表** 对比横幅与 **已保护 N 格** 管理入口。
+- **手改数字自动锁定：** 人工调整后自动上锁，冲突时以居中弹框提供 **应用非冲突修改 / 保留原表** 逐格对比，并配工具栏冲突徽章与 **已保护 N 格** 管理入口。
 - **带真实公式导出：** 支持导出 `.xlsx`（完整保留多表实时 Excel 公式与计算缓存值）、`.csv` 与 `.pisheet` 回工作区 `sheets/` 目录。
 
 **可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-sheets`（**Sheets**）。基于 Apache-2.0 Univer Sheets 内核与 MIT ExcelJS 构建；不随宿主内置或自动安装，单人本地工作区工具。[安装与使用指南](website/zh/sheets.md)。
