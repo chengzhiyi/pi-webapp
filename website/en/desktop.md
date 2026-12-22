@@ -21,7 +21,7 @@ The desktop app is called **pi**. It shows the same workbench in its own window 
 
 ### Preview a website {#web-preview}
 
-![Web Preview tab in fullscreen with a floating composer bar](/images/web-preview.png)
+![Web Preview tab in fullscreen with a floating composer bar](/images/web-preview.webp)
 
 Click an HTTP(S) link in the conversation to open it in a new **Web Preview** tab on the right, without replacing other pages. To use your system browser instead, hold `Command` (macOS) or `Ctrl` (Windows/Linux) while clicking.
 

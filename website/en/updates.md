@@ -19,7 +19,7 @@ Updating restarts the service, which ends running chats and terminals. Before yo
 2. Click **Check for updates** if you want to refresh the target.
 3. Click **Update and restart**. The status moves through installing and restarting, and the page reconnects at the **same address**, because the new service keeps the old port and access token.
 
-![Pi Settings → General, with the update controls](/images/settings-general.png)
+![Pi Settings → General, with the update controls](/images/settings-general.webp)
 
 What this does and doesn't do:
 

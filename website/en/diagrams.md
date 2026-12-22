@@ -9,7 +9,7 @@ Excalidraw is an official plugin that is **not bundled and not installed automat
 1. In the sidebar, click **Plugins**.
 2. Under **Official plugins**, find **Excalidraw (Official)** (its status reads **Not installed · Disabled**) and click **Download**.
 
-   ![The Plugins page with Excalidraw not yet installed](/images/plugins.png)
+   ![The Plugins page with Excalidraw not yet installed](/images/plugins.webp)
 
 3. Wait for the status to change to **Installed · Disabled** and a version number. This needs network access to npm; on a fresh machine it took about 20 seconds.
 4. Turn on the switch at the right of the row. The status becomes **Installed · Enabled**.
@@ -26,7 +26,7 @@ Draw a diagram showing how the browser, the local service, Pi and the model prov
 
 The drawing appears in the reply as a card labelled **create view**, with **View parameters** to inspect what Pi sent and an **Edit** button on the drawing.
 
-![An architecture diagram card generated into the chat, with an Edit button](/images/diagram-card.png)
+![An architecture diagram card generated into the chat, with an Edit button](/images/diagram-card.webp)
 
 You can keep asking for changes in the conversation ("add a cache between Pi and the provider", "use left-to-right layout"). New drawings need no approval step.
 
@@ -36,7 +36,7 @@ When you ask Pi to change a drawing that you have also edited by hand, the propo
 
 Click **Edit**. The native Excalidraw canvas opens in the right sidebar with its normal toolbar: select, rectangle, diamond, ellipse, arrow, line, freehand, text, eraser and more shapes. You can move shapes, rewrite labels, change colors and use native undo and redo—or expand to fullscreen and keep steering Pi from the bottom-right Floating Chat window.
 
-![Fullscreen native Excalidraw editor displaying a four-zone local-first AI workbench architecture diagram with CAS conflict loop and Floating Chat bar](/images/diagram-editor.png)
+![Fullscreen native Excalidraw editor displaying a four-zone local-first AI workbench architecture diagram with CAS conflict loop and Floating Chat bar](/images/diagram-editor.webp)
 
 The right sidebar's start page also has an **Excalidraw** entry (**Editable drawings**). It opens a blank canvas, and works without any model.
 
@@ -44,7 +44,7 @@ The right sidebar's start page also has an **Excalidraw** entry (**Editable draw
 
 The menu at the bottom left of the canvas has:
 
-![The Excalidraw menu](/images/diagram-menu.png)
+![The Excalidraw menu](/images/diagram-menu.webp)
 
 | Item | What it does |
 | --- | --- |

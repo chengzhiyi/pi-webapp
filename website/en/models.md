@@ -43,7 +43,7 @@ Use a custom provider for any service that speaks one of Pi's supported protocol
 
 3. Click **Save and continue**, then enter the **API key** the service expects and click **Connect**.
 
-   ![Adding a custom provider](/images/custom-provider.png)
+   ![Adding a custom provider](/images/custom-provider.webp)
 
 The provider entry is saved in `models.json` **without** the key. The key goes to `auth.json`. To add more models to the same provider, use **Edit** on it (below).
 
@@ -61,7 +61,7 @@ Connected providers are listed with a **Configured** mark. Click **Edit** to:
 
 If the **Remove credentials** button isn't there, the provider's authentication comes from an environment variable, from model configuration or from another source outside pi-webapp. Remove it where it is set.
 
-![A connected provider after setup](/images/models-connected.png)
+![A connected provider after setup](/images/models-connected.webp)
 
 Changes to the model list are written to Pi's `models.json`, and the model picker refreshes afterwards.
 

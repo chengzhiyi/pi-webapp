@@ -21,7 +21,7 @@ description: 下载 pi 桌面应用（macOS Apple 芯片 / Intel、Windows x64�
 
 ### 预览网页 {#web-preview}
 
-![全屏网页预览标签页与悬浮对话输入条](/images/zh/web-preview.png)
+![全屏网页预览标签页与悬浮对话输入条](/images/zh/web-preview.webp)
 
 点击对话中的 HTTP(S) 链接，默认在右侧新建 **网页预览** 标签页，不会替换已打开的页面。需要使用系统默认浏览器时，按住 `⌘`（macOS）或 `Ctrl`（Windows/Linux）点击链接。
 

@@ -118,38 +118,36 @@ test('the Chinese edit link points at the Chinese source file', async ({ page })
   await expect(page.locator('.edit-link a')).toHaveAttribute('href', 'https://github.com/chengzhiyi/pi-webapp/edit/main/website/zh/troubleshooting.md');
 });
 
-test('home page: install command, screenshot tabs and the Chinese home', async ({ page }) => {
+test('home page: install command, studio stage, workbench tabs and the Chinese home', async ({ page }) => {
   await page.goto('./');
   await expect(page.locator('.home-install code')).toHaveText('npx pi-webapp');
+  // Hero interactive studio stage defaults to 3D Stage and switches cleanly across all 5 official plugins.
+  await expect(page.locator('.studio-dock button')).toHaveCount(5);
+  const studioImg = page.locator('.studio-viewport img');
+  await expect(studioImg).toHaveAttribute('src', /\/images\/stage-3d\.webp$/);
+  await page.locator('.studio-dock').getByRole('tab', { name: 'OpenPencil' }).click();
+  await expect(studioImg).toHaveAttribute('src', /\/images\/openpencil\.webp$/);
+  await page.locator('.studio-dock').getByRole('tab', { name: 'Video' }).click();
+  await expect(studioImg).toHaveAttribute('src', /\/images\/video-studio\.webp$/);
+
+  // Built-in workbench tabs switch cleanly.
   const image = page.locator('.home-window img');
-  const before = await image.getAttribute('src');
-  await page.getByRole('tab', { name: 'Terminal' }).click();
-  await expect(image).not.toHaveAttribute('src', before!);
-  await expect(image).toHaveAttribute('src', /\/images\/terminal\.png$/);
+  await page.locator('.home-tabs').getByRole('tab', { name: 'Terminal' }).click();
+  await expect(image).toHaveAttribute('src', /\/images\/terminal\.webp$/);
+  await page.locator('.home-tabs').getByRole('tab', { name: /\/tree branches/ }).click();
+  await expect(image).toHaveAttribute('src', /\/images\/session-tree\.webp$/);
+  await expect(page.locator('.bento-card')).toHaveCount(5);
   await expect(page.locator('.home-way')).toHaveCount(3);
-  // The animated stage: one button per plugin, and picking one switches the scene.
-  await expect(page.locator('.film-dock button')).toHaveCount(5);
-  await page.locator('.film-dock').getByRole('button', { name: 'Video' }).click();
-  await expect(page.locator('.film')).toHaveClass(/sc-video/);
-  await page.locator('.film-dock').getByRole('button', { name: 'Terminal' }).click();
-  await expect(page.locator('.film')).toHaveClass(/sc-terminal/);
-  await expect(page.locator('.film-composer')).toBeVisible();
-  await page.getByRole('tab', { name: /Session tree/ }).click();
-  await expect(image).toHaveAttribute('src', /\/images\/session-tree\.png$/);
-  // The OpenPencil and Video tabs use real plugin captures.
-  await page.getByRole('tab', { name: 'Design' }).click();
-  await expect(image).toHaveAttribute('src', /\/images\/openpencil\.webp$/);
-  await page.getByRole('tab', { name: /Video/ }).click();
-  await expect(image).toHaveAttribute('src', /\/images\/video-studio\.png$/);
-  await expect(page.locator('.home-cta-cmd')).toContainText('npx pi-webapp');
+  await expect(page.locator('.home-cta-cmd-box')).toContainText('npx pi-webapp');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   await page.goto('./zh/');
-  await expect(page.locator('.home-install-box button')).toContainText('复制');
-  await page.getByRole('tab', { name: '终端' }).click();
-  await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/terminal\.png$/);
-  await page.getByRole('tab', { name: /视频/ }).click();
-  await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/video-studio\.png$/);
+  await expect(page.locator('.home-install-box button').first()).toContainText('复制');
+  await expect(page.locator('.studio-viewport img')).toHaveAttribute('src', /\/images\/zh\/stage-3d\.webp$/);
+  await page.locator('.studio-dock').getByRole('tab', { name: /Video/ }).click();
+  await expect(page.locator('.studio-viewport img')).toHaveAttribute('src', /\/images\/zh\/video-studio\.webp$/);
+  await page.locator('.home-tabs').getByRole('tab', { name: '真实终端' }).click();
+  await expect(page.locator('.home-window img')).toHaveAttribute('src', /\/images\/zh\/terminal\.webp$/);
 });
 
 test('desktop download panel renders R2 manifest, GitHub API fallback, and static build fallback', async ({ page }) => {
@@ -194,7 +192,7 @@ test('desktop download panel renders R2 manifest, GitHub API fallback, and stati
 
   // Home page exposes an OS-detected direct download button and top-nav Download entry.
   await page.goto('./zh/');
-  await expect(page.locator('.home-btn-download')).toHaveAttribute(
+  await expect(page.locator('.home-btn-download').first()).toHaveAttribute(
     'href',
     /^https:\/\/dl\.emath\.top\/releases\/desktop-v0\.1\.60-b20\/pi-0\.1\.60-desktop\.20-/,
   );
