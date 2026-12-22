@@ -255,60 +255,6 @@
         "downloads": { "extensions": ["md", "html", "pidoc", "json"] },
         "recovery": { "draftPrefix": "pi-doc:", "draftExtension": ".pidoc" }
       }
-    },
-    {
-      "id": "@chengzhiyi/pi-canvas",
-      "name": "Canvas",
-      "icon": "design",
-      "description": {
-        "zh": "本地无限画布与四闸门故事板审片台：兼容 Obsidian .canvas，支持 Markdown、文件、图片、视频与音频卡片，9:16 安全区检查、零渲染 Animatic 预演、上游连线驱动 Agent 重跑与人类锁定防覆盖。按需安装。",
-        "en": "Local infinite canvas & Four-Gate storyboard review studio: Obsidian .canvas compatible with Markdown, file, image, video and audio cards, 9:16 safe-zone overlays, offline Animatic preview, upstream-driven Agent reruns, and human-priority locks. Optional download."
-      },
-      "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "browser.media"],
-      "reviewed": "Reviewed hosted v2 infinite canvas & Four-Gate storyboard plugin compatible with JSON Canvas (.canvas, built on React Flow, bundled offline). Six agent tools (canvas_guide, canvas_read readonly; canvas_create, canvas_patch, canvas_layout, canvas_save write) respect human-locked nodes and convert conflicts into reviewable proposals; locking, proposal resolution, undo (revert), asset import/reading, file open/save, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
-      "policy": {
-        "tools": {
-          "canvas_guide": "guide",
-          "canvas_read": "read",
-          "canvas_create": "create",
-          "canvas_patch": "patch",
-          "canvas_layout": "layout",
-          "canvas_save": "save"
-        },
-        "readonlyActions": ["guide", "read"],
-        "actions": ["list", "list_workspace_files", "get", "new", "rename", "sync", "selection", "lock_nodes", "resolve_proposal", "revert", "layout", "open_file", "save_file", "read_asset", "import_asset", "upload", "production_impact"],
-        "checkpointActions": ["sync", "get", "list"],
-        "contribution": {
-          "entry": { "label": "Canvas", "description": { "zh": "无限画布、知识整理与四闸门故事板审片", "en": "Infinite canvas for spatial thinking and Four-Gate storyboards" }, "kind": "workspace", "category": "design" },
-          "panels": ["workspace", "editor"],
-          "artifactTools": ["canvas_create", "canvas_patch", "canvas_layout"],
-          "toolViews": [],
-          "panelAlias": { "prefix": "canvas:", "kind": "editor", "title": "Canvas" }
-        },
-        "browser": { "media": true, "allow": ["clipboard-read", "clipboard-write", "fullscreen"] },
-        "workspace": {
-          "files": [
-            { "extension": ".canvas", "binary": false, "maxBytes": 8388608, "createDirectory": "canvases" },
-            { "extension": ".md", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".png", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".svg", "binary": false, "maxBytes": 4194304, "createDirectory": "canvases" },
-            { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
-            { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" },
-            { "extension": ".mp3", "binary": true, "maxBytes": 33554432, "createDirectory": "canvases" },
-            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "canvases" }
-          ]
-        },
-        "runtime": { "invokeTimeoutMs": 60000 },
-        "downloads": { "extensions": ["canvas", "json", "svg", "png", "md"] },
-        "recovery": { "draftPrefix": "pi-canvas:", "draftExtension": ".canvas" }
-      }
     }
   ]
 }

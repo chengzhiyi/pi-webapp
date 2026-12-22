@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseCatalog, parseCatalogEntry } from "../../src/server/plugins/hosted/catalog/catalog-schema.ts";
 import { DEFAULT_POLICIES, OFFICIAL_ENTRIES, OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
-const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets", STAGE3D = "@chengzhiyi/pi-3d", DOCS = "@chengzhiyi/pi-docs", CANVAS = "@chengzhiyi/pi-canvas";
+const EXCALIDRAW = "@chengzhiyi/pi-excalidraw", PENCIL = "@chengzhiyi/pi-pencil", VIDEO = "@chengzhiyi/pi-video", SHEETS = "@chengzhiyi/pi-sheets", STAGE3D = "@chengzhiyi/pi-3d", DOCS = "@chengzhiyi/pi-docs";
 const invalid = (pattern: RegExp) => (error: unknown) => (error as { code?: string }).code === "invalid_catalog" && pattern.test((error as Error).message);
 // biome-ignore lint/suspicious/noExplicitAny: these tests deliberately corrupt arbitrary nested fields.
 type Loose = Record<string, any>;
@@ -19,9 +19,8 @@ test("official-plugins.json lists the reviewed plugins, in order", () => {
     [SHEETS, "Sheets", undefined, "0.1.0"],
     [STAGE3D, "3D Stage", "design", "0.1.3"],
     [DOCS, "Docs", undefined, "0.1.0"],
-    [CANVAS, "Canvas", "design", "0.1.0"],
   ]);
-  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS, CANVAS]);
+  assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
 });
 
@@ -169,47 +168,6 @@ test("official policies keep their reviewed capabilities and design launcher met
     runtime: { invokeTimeoutMs: 60_000 },
     downloads: { extensions: ["md", "html", "pidoc", "json"] },
     recovery: { draftPrefix: "pi-doc:", draftExtension: ".pidoc" },
-  });
-  assert.deepEqual(DEFAULT_POLICIES.get(CANVAS), {
-    tools: {
-      canvas_guide: "guide",
-      canvas_read: "read",
-      canvas_create: "create",
-      canvas_patch: "patch",
-      canvas_layout: "layout",
-      canvas_save: "save",
-    },
-    readonlyActions: ["guide", "read"],
-    actions: ["list", "list_workspace_files", "get", "new", "rename", "sync", "selection", "lock_nodes", "resolve_proposal", "revert", "layout", "open_file", "save_file", "read_asset", "import_asset", "upload", "production_impact"],
-    checkpointActions: ["sync", "get", "list"],
-    contribution: {
-      entry: { label: "Canvas", description: { zh: "无限画布、知识整理与四闸门故事板审片", en: "Infinite canvas for spatial thinking and Four-Gate storyboards" }, kind: "workspace", category: "design" },
-      panels: ["workspace", "editor"],
-      artifactTools: ["canvas_create", "canvas_patch", "canvas_layout"],
-      toolViews: [],
-      panelAlias: { prefix: "canvas:", kind: "editor", title: "Canvas" },
-    },
-    browser: { media: true, allow: ["clipboard-read", "clipboard-write", "fullscreen"] },
-    workspace: {
-      files: [
-        { extension: ".canvas", binary: false, maxBytes: 8 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".md", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".png", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".jpg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".jpeg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".webp", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".svg", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".webm", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".mp3", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "canvases" },
-        { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "canvases" },
-      ],
-    },
-    runtime: { invokeTimeoutMs: 60_000 },
-    downloads: { extensions: ["canvas", "json", "svg", "png", "md"] },
-    recovery: { draftPrefix: "pi-canvas:", draftExtension: ".canvas" },
   });
 });
 
