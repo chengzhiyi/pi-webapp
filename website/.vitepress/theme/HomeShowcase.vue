@@ -24,9 +24,9 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
   ? [
       {
         id: 'stage-3d-interact',
-        tag: '3D Stage · 交互模式',
-        title: '不只是渲染画面，车门、机盖与灯光直接点开交互',
-        text: '内置《掌心的光》与新能源概念展厅双预设。锁定手工相机与物体变换后，Agent 只调你放行的参数，永不打乱构图。',
+        tag: '3D Stage · PBR 超跑展厅',
+        title: '影棚级 PBR 材质与子部件交互，车轮、车灯与车漆一键切换',
+        text: '内置《掌心的光》与 Ferrari 458 PBR 展厅双示例。锁定手调 3/4 机位后，Agent 只调你放行的灯光与参数，绝不打乱构图。',
         image: 'stage-3d-interact.thumb',
         link: '/3d',
         linkText: '查看 3D 舞台指南',
@@ -77,9 +77,9 @@ const spotlights = computed<SpotlightCard[]>(() => (zh.value
   : [
       {
         id: 'stage-3d-interact',
-        tag: '3D Stage · Interact Mode',
-        title: 'Click doors, hoods & headlights in a live Three.js stage',
-        text: 'Ships with Light in the Palm and EV Concept Showroom presets. Lock your camera and transforms so Agent edits never disturb your framing.',
+        tag: '3D Stage · PBR Supercar Studio',
+        title: 'Studio-grade clearcoat PBR with live sub-part interactions',
+        text: 'Ships with Light in the Palm and a Ferrari 458 PBR showroom. Steer wheels, ignite headlights, swap paint, and lock your 3/4 camera against overwrites.',
         image: 'stage-3d-interact.thumb',
         link: '/3d',
         linkText: 'Read 3D Stage guide',
