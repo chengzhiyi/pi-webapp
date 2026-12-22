@@ -10,6 +10,7 @@ import { MessageTimingTracker } from "../sessions/message-timing.ts";
 import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
 import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
+import { SideChatManager } from "../sessions/side-chat.ts";
 import { applyGitCoAuthorGuideline } from "../sessions/git-coauthor.ts";
 import { listAllSessions } from "../sessions/session-index.ts";
 import { sessionsForWorkspace } from "../sessions/sessions-for-workspace.ts";
@@ -65,6 +66,7 @@ interface SharedState {
   tuiAgentError: boolean;
   workspaces: WorkspaceRegistry | null;
   workspaceSessions: WorkspaceSessions | null;
+  sideChats: SideChatManager | null;
   selected: "tui" | "sdk";
   activeWorkspaceId: string | null;
   operation?: ErrorCorrelation;
@@ -104,6 +106,7 @@ if (!sharedSlot[stateKey]) {
     tuiAgentError: false,
     workspaces: null,
     workspaceSessions: null,
+    sideChats: null,
     selected: "tui",
     activeWorkspaceId: null,
     autoOpened: false,
@@ -133,6 +136,7 @@ shared.tuiPrompts ??= new EditablePromptQueue(() => { if (shared.selected === "t
 shared.tuiPromptSessionId ??= null;
 shared.tuiAgentError ??= false;
 shared.envWarned ??= false;
+shared.sideChats ??= null;
 let releasePruneScheduled = false;
 
 function warnUnrecognizedEnvVars(ctx: ExtensionContext) {
@@ -643,7 +647,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.pi = null;
     const workspaceSessions = shared.workspaceSessions;
     shared.workspaceSessions = null;
-    await workspaceSessions?.dispose();
+    const sideChats = shared.sideChats;
+    shared.sideChats = null;
+    await Promise.all([workspaceSessions?.dispose(), sideChats?.dispose()]);
     shared.selected = "tui";
     shared.activeWorkspaceId = null;
     shared.autoOpened = false;
@@ -703,6 +709,38 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
           }, () => { scheduleWorkspacesPublish(120); }, builtinTools, { adapter: shared.hosted!.adapter, scope: trustedScope });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
+          shared.sideChats ??= new SideChatManager({
+            publish: (event) => shared.bridge?.publish(event),
+            resolveParent: async (parentSessionId) => {
+              if (shared.selected === "sdk") {
+                const sdk = shared.workspaceSessions?.session;
+                if (!sdk || sdk.sessionManager.getSessionId() !== parentSessionId) throw new Error("会话已切换");
+                return {
+                  parentSessionId,
+                  cwd: shared.workspaceSessions?.path ?? sdk.sessionManager.getCwd(),
+                  branch: sdk.sessionManager.getBranch(),
+                  model: sdk.model,
+                  thinkingLevel: sdk.thinkingLevel,
+                  modelRuntime: sdk.modelRuntime,
+                };
+              }
+              const active = sameSession(parentSessionId);
+              return {
+                parentSessionId,
+                cwd: active.cwd,
+                branch: active.sessionManager.getBranch(),
+                model: active.model,
+                thinkingLevel: shared.pi?.getThinkingLevel() ?? active.thinkingLevel,
+                modelRuntime: await currentProviderRuntime(),
+              };
+            },
+            isProjectTrusted: (cwd) => {
+              try { return !!shared.current && realpathSync(shared.current.cwd) === cwd && (shared.current.isProjectTrusted?.() ?? false); }
+              catch { return false; }
+            },
+            assertAdmission: () => shared.hosted?.adapter.assertAdmission(),
+            reportError: (cause, context) => shared.bridge?.reportError?.(cause, context),
+          });
           // Warm global extension factories shortly after bridge startup so even the first cross-project switch avoids cold jiti transpilation.
           setTimeout(() => { void shared.workspaceSessions?.warmupExtensions(ctx.cwd); }, 1_000).unref();
           const host: BridgeHost = {
@@ -1104,6 +1142,31 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               shared.operation = correlation;
               try { shared.pi.sendMessage(resumeMessage(snapshot().messages), { triggerTurn: true }); }
               catch (cause) { shared.operation = undefined; throw cause; }
+            },
+            sideChatList: (parentSessionId) => shared.sideChats?.listForParent(parentSessionId) ?? [],
+            sideChatEnsure: (parentSessionId, sideChatId, options) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.ensure(parentSessionId, sideChatId, options);
+            },
+            sideChatSend: (parentSessionId, sideChatId, text, options, correlation) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.send(parentSessionId, sideChatId, text, options, correlation);
+            },
+            sideChatAbort: (sideChatId) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.abort(sideChatId);
+            },
+            sideChatReset: (parentSessionId, sideChatId, options) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.reset(parentSessionId, sideChatId, options);
+            },
+            sideChatConfigure: (parentSessionId, sideChatId, update) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.configure(parentSessionId, sideChatId, update);
+            },
+            sideChatClose: (sideChatId) => {
+              if (!shared.sideChats) throw new Error("侧边对话不可用");
+              return shared.sideChats.close(sideChatId);
             },
             async newSession(sessionId) {
               activeSession(sessionId);

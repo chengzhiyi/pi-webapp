@@ -28,10 +28,17 @@ export function builtInCommands(): ComposerCommand[] {
   ];
 }
 
-export function PiCommandMenu({ commands, active, onHover, onPick, grouped = true }: {
+function sectionHeading(section: ComposerCommand["section"]): string {
+  if (section === "add") return t("添加", "Add");
+  if (section === "tools") return t("侧边工具", "Side tools");
+  return t("指令", "Commands");
+}
+
+export function PiCommandMenu({ commands, active, onHover, onPick, grouped = true, hasWorkspace = true }: {
   commands: ComposerCommand[];
   grouped?: boolean;
   active: number;
+  hasWorkspace?: boolean;
   onHover: (index: number) => void;
   onPick: (command: ComposerCommand) => void;
 }) {
@@ -44,23 +51,26 @@ export function PiCommandMenu({ commands, active, onHover, onPick, grouped = tru
     <div className={css.viewport} role="listbox" aria-label={t("指令", "Commands")} aria-activedescendant={commands[active] ? `pi-command-${active}` : undefined}>
       {commands.map((command, index) => {
         const Icon = commandBadgeView(`/${command.name}`, command.label, command.icon).icon;
-        return <Fragment key={`${command.pluginId ?? "pi"}:${command.name}`}>
-          {grouped && (index === 0 || command.section !== commands[index - 1]?.section) && <div className={css.sectionTitle} role="presentation">{command.section === "add" ? t("添加", "Add") : t("指令", "Commands")}</div>}
+        const disabled = Boolean(command.requiresWorkspace && !hasWorkspace);
+        const description = disabled ? t("请先选择工作区", "Select a workspace first") : command.description;
+        return <Fragment key={`${command.workbenchPluginId ?? command.pluginId ?? "pi"}:${command.name}`}>
+          {grouped && (index === 0 || command.section !== commands[index - 1]?.section) && <div className={css.sectionTitle} role="presentation">{sectionHeading(command.section)}</div>}
           <button
             id={`pi-command-${index}`}
             type="button"
             role="option"
             aria-selected={index === active}
-            className={`${css.item} ${index === active ? css.active : ""}`}
-            onMouseDown={(event) => { event.preventDefault(); onPick(command); }}
+            aria-disabled={disabled || undefined}
+            className={`${css.item} ${index === active ? css.active : ""} ${disabled ? css.disabled : ""}`}
+            onMouseDown={(event) => { event.preventDefault(); if (!disabled) onPick(command); }}
             onMouseMove={index === active ? undefined : () => onHover(index)}
           >
             <span className={css.itemIcon} aria-hidden><Icon size={14} /></span>
             <span className={css.commandTitle}>
               <span className={css.itemName}>{command.label ?? command.name}</span>
-              {command.label && command.label.toLowerCase() !== command.name.toLowerCase() && <span className={css.itemAlias}>{command.name}</span>}
+              {command.label && command.label.toLowerCase() !== command.name.toLowerCase() && <span className={css.itemAlias}>/{command.name}</span>}
             </span>
-            {command.description && <span className={css.itemDescription} title={command.description}>{command.description}</span>}
+            {description && <span className={css.itemDescription} title={description}>{description}</span>}
           </button>
         </Fragment>;
       })}

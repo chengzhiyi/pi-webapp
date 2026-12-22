@@ -6,7 +6,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/registry/preferences.ts";
-import type { SessionView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { SideChatConfigUpdate, SideChatOpenOptions } from "../sessions/side-chat.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
@@ -87,6 +88,13 @@ export interface BridgeHost {
   subagentHistory?(workspaceId: string, id: string): Promise<SessionView["messages"] | null>;
   renameSession?(workspaceId: string, id: string, path: string, name: string): Promise<void>;
   deleteSession?(workspaceId: string, id: string, path: string): Promise<void>;
+  sideChatList?(parentSessionId: string): SideChatView[];
+  sideChatEnsure?(parentSessionId: string, sideChatId?: string, options?: SideChatOpenOptions): Promise<SideChatView>;
+  sideChatSend?(parentSessionId: string, sideChatId: string | undefined, text: string, options?: SideChatOpenOptions, correlation?: ErrorCorrelation): Promise<SideChatView>;
+  sideChatAbort?(sideChatId: string): Promise<SideChatView | null>;
+  sideChatReset?(parentSessionId: string, sideChatId: string | undefined, options?: SideChatOpenOptions): Promise<SideChatView>;
+  sideChatConfigure?(parentSessionId: string, sideChatId: string, update: SideChatConfigUpdate): Promise<SideChatView>;
+  sideChatClose?(sideChatId: string): Promise<void>;
 }
 
 export interface Bridge {
@@ -566,6 +574,17 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
         return;
       }
+      if (req.method === "GET" && path === "/api/side-chat") {
+        const parentSessionId = new URL(req.url ?? path, origin).searchParams.get("parentSessionId") ?? "";
+        try {
+          const current = meta();
+          const target = parentSessionId || current.sessionId;
+          json(res, 200, { chats: host.sideChatList?.(target) ?? [] });
+        } catch (error) {
+          fail(error, 400, error instanceof Error ? error.message : "无法读取侧边对话");
+        }
+        return;
+      }
       if (req.method === "GET" && path === "/api/plugin-management") {
         try { json(res, 200, pluginRegistry.inventory(await externalCatalog())); }
         catch (cause) { fail(cause, 503, "插件目录不可用"); }
@@ -625,7 +644,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         streams.add(res, { type: "snapshot", session: initial });
         return;
       }
-      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
+      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
         if (!originMatches) {
           json(res, 403, { error: "来源不匹配" });
           return;
@@ -913,6 +932,47 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               await host.deleteSession(body.workspaceId, body.id, body.path);
             }
             json(res, 202, { accepted: true }); return;
+          }
+          if (path.startsWith("/api/side-chat/")) {
+            const input = body as Record<string, unknown>;
+            const sideChatId = typeof input.sideChatId === "string" && input.sideChatId.trim() && input.sideChatId.length <= 200 ? input.sideChatId.trim() : undefined;
+            const mode = input.mode === "chat" || input.mode === "readonly" ? input.mode as SideChatMode : undefined;
+            if (input.mode !== undefined && !mode) { json(res, 400, { error: "侧边对话模式无效" }); return; }
+            if (input.includeParentContext !== undefined && typeof input.includeParentContext !== "boolean") { json(res, 400, { error: "上下文选项无效" }); return; }
+            const includeParentContext = typeof input.includeParentContext === "boolean" ? input.includeParentContext : undefined;
+            const provider = typeof input.provider === "string" && input.provider.trim() ? input.provider.trim() : undefined;
+            const modelId = typeof input.modelId === "string" && input.modelId.trim() ? input.modelId.trim() : undefined;
+            const thinkingLevel = typeof input.thinkingLevel === "string" && input.thinkingLevel.trim() ? input.thinkingLevel.trim() : undefined;
+            if (path === "/api/side-chat/abort") {
+              if (!sideChatId || !host.sideChatAbort) { json(res, !host.sideChatAbort ? 501 : 400, { error: !host.sideChatAbort ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              json(res, 200, { chat: await host.sideChatAbort(sideChatId) }); return;
+            }
+            if (path === "/api/side-chat/close") {
+              if (!sideChatId || !host.sideChatClose) { json(res, !host.sideChatClose ? 501 : 400, { error: !host.sideChatClose ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              await host.sideChatClose(sideChatId);
+              json(res, 200, { closed: true }); return;
+            }
+            if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            if (path === "/api/side-chat/open") {
+              if (!host.sideChatEnsure) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              json(res, 200, await host.sideChatEnsure(body.sessionId, sideChatId, { mode, includeParentContext, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/reset") {
+              if (!host.sideChatReset) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              json(res, 200, await host.sideChatReset(body.sessionId, sideChatId, { mode, includeParentContext, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/config") {
+              if (!sideChatId || !host.sideChatConfigure) { json(res, !host.sideChatConfigure ? 501 : 400, { error: !host.sideChatConfigure ? "当前服务不支持侧边对话" : "缺少侧边对话标识" }); return; }
+              json(res, 200, await host.sideChatConfigure(body.sessionId, sideChatId, { mode, provider, modelId, thinkingLevel })); return;
+            }
+            if (path === "/api/side-chat/send") {
+              if (!host.sideChatSend) { json(res, 501, { error: "当前服务不支持侧边对话" }); return; }
+              if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 32_000) { json(res, 400, { error: "消息无效或过长" }); return; }
+              correlation.operationId ??= randomUUID();
+              res.setHeader("X-Operation-ID", correlation.operationId);
+              const chat = await host.sideChatSend(body.sessionId, sideChatId, input.text, { mode, includeParentContext, provider, modelId, thinkingLevel }, correlation);
+              json(res, 202, chat); return;
+            }
           }
           if (path === "/api/thinking-level") {
             if (!("level" in body) || typeof body.level !== "string") { json(res, 400, { error: "推理强度无效" }); return; }

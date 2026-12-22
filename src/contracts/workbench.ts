@@ -33,6 +33,25 @@ export type WorkbenchEntryCategory = "workspace" | "design";
 export function isWorkbenchEntryCategory(value: unknown): value is WorkbenchEntryCategory {
   return value === "workspace" || value === "design";
 }
+export interface WorkbenchCommandContribution {
+  /** Primary slash command name without leading slash (e.g. "btw", "files", "terminal", "git", "preview"). */
+  name: string;
+  /** Optional aliases without leading slash (e.g. ["side"], ["term"]). */
+  aliases?: readonly string[];
+  /** Menu section; defaults to "tools". */
+  section?: "commands" | "tools";
+  /** Whether trailing arguments after the command are meaningful (e.g. "/btw <question>", "/files <path>"). */
+  acceptsArgs?: boolean;
+  /** Optional inline placeholder hint shown after the command badge. */
+  hint?: WebLocalizedText;
+}
+export interface WorkbenchCommandHost {
+  sessionId: string;
+  cwd: string;
+  locale: "zh" | "en";
+  open(kind: string, contentId: string, title: string): string;
+  resourceFor(tabId: string): WorkbenchPanelProps["resource"];
+}
 export interface WorkbenchEntry {
   label: WebLocalizedText;
   panelTitle?: WebLocalizedText;
@@ -43,6 +62,8 @@ export interface WorkbenchEntry {
   requiresWorkspace?: boolean;
   /** The host localizes, orders and lays out the groups. Omitted categories go under Other tools. */
   category?: WorkbenchEntryCategory;
+  /** Optional slash command that launches or focuses this workbench tool from the main composer. */
+  command?: WorkbenchCommandContribution;
   icon: ComponentType<{ size?: number }>;
   /** Optional decorative card artwork, separate from the plugin icon. */
   artwork?: ComponentType;
@@ -84,5 +105,7 @@ export interface WorkbenchPluginDefinition extends WebPluginDefinition {
     beforeSend?(sessionId: string): Promise<void>;
     /** Resolve a plugin-owned artifact link into a typed, owned workbench tab. */
     resolvePanel?(panelId: string): { kind: string; contentId: string; title: string } | null;
+    /** Handle slash command invocation (with optional args); defaults to opening workbench.entry. */
+    onCommand?(args: string, host: WorkbenchCommandHost): void | Promise<void>;
   };
 }
