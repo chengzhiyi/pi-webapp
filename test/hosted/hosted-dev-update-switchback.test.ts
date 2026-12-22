@@ -429,3 +429,50 @@ test("npm update retries activation instead of returning unchanged when latest v
     "update must retry activation when runningVersion is missing instead of returning unchanged",
   );
 });
+
+test("dev plugin inventory suppresses stale registry failure diagnostics", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-dev-stale-diag-")));
+  const workerEntry = await buildWorker(root);
+  const hostedRoot = join(root, "hosted");
+  const devDir = join(root, "dev-pkg");
+  await writeDevDir(devDir, { version: "0.1.0", tools: [{ name: "fixture_read", action: "read" }] });
+
+  const notFoundFetch = (async () => new Response("Not Found", { status: 404 })) as typeof fetch;
+
+  // 1. Before dev mode is enabled, an npm install attempt records a metadata_not_found diagnostic.
+  const prodHost = new HostedPluginIntegration({
+    root: hostedRoot,
+    hostVersion: "0.1.68",
+    workerEntry,
+    ownerId: "owner-1",
+    catalog: [makePlugin(["state"])],
+    policies: new Map([[ID, makePolicy({ fixture_read: "read" })]]),
+    resolveSession: () => null,
+    fetch: notFoundFetch,
+  });
+  await prodHost.start();
+  await assert.rejects(prodHost.manage({ pluginId: ID, operation: "install" }), { code: "metadata_not_found" });
+  assert.equal((await prodHost.inventory()).plugins.find(p => p.pluginId === ID)!.updateDiagnostic?.code, "metadata_not_found");
+  await prodHost.shutdown();
+
+  // 2. Switching the same plugin onto a local dev directory hides the stale npm metadata_not_found failure.
+  const devHost = new HostedPluginIntegration({
+    root: hostedRoot,
+    hostVersion: "0.1.68",
+    workerEntry,
+    ownerId: "owner-1",
+    catalog: [makePlugin(["state"])],
+    policies: new Map([[ID, makePolicy({ fixture_read: "read" })]]),
+    resolveSession: () => null,
+    devRoots: new Map([[ID, devDir]]),
+  });
+  t.after(async () => {
+    devHost.adapter.thaw();
+    await devHost.shutdown();
+    await rm(root, { recursive: true, force: true });
+  });
+  await devHost.start();
+  const card = (await devHost.inventory()).plugins.find(p => p.pluginId === ID)!;
+  assert.equal(card.source, "dev");
+  assert.equal(card.updateDiagnostic, undefined);
+});

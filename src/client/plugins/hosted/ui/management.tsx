@@ -242,7 +242,8 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
   const switchFor = (card: HostedPluginCard) => <button type="button" role="switch" className={rows.switch} aria-label={t(`启用 ${card.name}`, `Enable ${card.name}`)} aria-checked={known && card.enabled} disabled={unavailableControls || !card.installed} title={!known ? t("请先读取插件状态", "Read plugin status first") : !card.installed ? t("请先下载插件", "Download the plugin first") : undefined} onClick={() => request(card, card.enabled ? "disable" : "enable")}><span className={rows.thumb} /></button>;
   const downloadFor = (card: HostedPluginCard) => {
     const failure = failureFor(card);
-    const unavailable = !card.installed && !!failure && ["metadata_not_found", "tarball_not_found", "no_compatible_version"].includes(failure.code ?? "");
+    const hasHealthyDevSource = !!devSources.get(card.pluginId) && devSources.get(card.pluginId)?.state !== "error";
+    const unavailable = !card.installed && !hasHealthyDevSource && !!failure && ["metadata_not_found", "tarball_not_found", "no_compatible_version"].includes(failure.code ?? "");
     return <Button variant="outline" size="sm" disabled={unavailableControls || unavailable} onClick={() => request(card, card.pendingVersion ? "retry" : card.installed ? "update" : "install")}>{card.pendingVersion ? t("应用待更新版本", "Apply pending update") : card.installed ? t("更新", "Update") : unavailable ? t("暂不可下载", "Unavailable") : card.hasRetainedData || seenInstalled.current.has(card.pluginId) ? t("重新安装", "Reinstall") : t("下载", "Download")}</Button>;
   };
   // On the list, operation failures go to the app-wide toast stack; rows keep a one-word marker
