@@ -8,7 +8,7 @@ OpenPencil 是官方插件，基于开源设计编辑器 [OpenPencil](https://gi
 OpenPencil 需要 pi-webapp 0.1.55 或更新版本。打开电脑里的文件还需要更新的版本，见更新日志里的[桌面构建 18](./changelog#build-18)部分。
 :::
 
-![全屏 OpenPencil 画布展示 Aura Studio 深色桌面仪表盘与 Aura Mobile 配套移动界面、可交互开关组件变体、Agent 修订历史与撤销横幅](/images/openpencil.webp)
+![全屏 OpenPencil 画布展示 LUMINA 04 黑金质感品牌官网桌面端与同步响应式移动端画板，以及右侧 Agent 修订历史与图层锁定护栏](/images/openpencil.webp)
 
 截图为英文界面。
 

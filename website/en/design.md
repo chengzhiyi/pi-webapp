@@ -8,7 +8,7 @@ OpenPencil is an official plugin built on the open-source [OpenPencil](https://g
 OpenPencil needs pi-webapp 0.1.55 or later. Opening files from your computer needs a newer version still: see [Desktop build 18](./changelog#build-18) in the changelog.
 :::
 
-![Fullscreen OpenPencil canvas displaying the Aura Studio dark desktop dashboard and Aura Mobile companion with interactive toggle variants, Agent revision history, and Undo banner](/images/openpencil.webp)
+![Fullscreen OpenPencil canvas displaying the LUMINA 04 luxury dark editorial product website desktop landing page and synchronized mobile web artboard alongside the Agent revision history and layer lock controls](/images/openpencil.webp)
 
 ## 1. Install and enable the plugin
 
