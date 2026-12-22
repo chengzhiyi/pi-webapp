@@ -503,6 +503,10 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const openTranscript = (open: boolean) => { followTranscript.current = true; setTranscriptOpen(open); if (open) setReply(null); };
   const needsInput = suspended || !!session?.interactions?.length;
   const floatingApi = useRef<FloatingComposerApi | null>(null);
+  const floatingLineRef = useRef<HTMLDivElement>(null);
+  const floatingEditorRef = useRef<HTMLDivElement>(null);
+  const floatingControlsRef = useRef<HTMLDivElement>(null);
+  const [floatingMultiline, setFloatingMultiline] = useState(false);
   // Focus follows the draft across the handoff: the editor remounts in its new place.
   const lastFloating = useRef(isFloating);
   const handoffFocus = useRef(false);
@@ -767,7 +771,53 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
   const railView = attachments.length > 0 && <div className="pi-attachment-rail" role="group" aria-label={t("待发送附件", "Pending attachments")}>
           {attachments.map((item) => <PiAttachmentItem key={item.key} file={item.file} status={item.status} error={item.error} onRemove={() => removeAttachment(item)} onRetry={() => { setAttachmentError(""); setAttachments((current) => current.map((entry) => entry.key === item.key ? { ...entry, status: "uploading", error: undefined } : entry)); uploadAttachment(item.key, item.file); }} />)}
         </div>;
-  const editorView = <PiComposerEditor ref={textarea} value={draft} commandBadge={commandBadge} hint={claimHint}
+  const hasFloatingChip = Boolean(isFloating && chipContext);
+  useLayoutEffect(() => {
+    if (!isFloating) { setFloatingMultiline(false); return; }
+    const line = floatingLineRef.current;
+    const editorBox = floatingEditorRef.current;
+    const controls = floatingControlsRef.current;
+    if (!line || !editorBox || !controls) return;
+    const evaluate = () => {
+      if (!draft) { setFloatingMultiline(false); return; }
+      if (draft.includes("\n")) { setFloatingMultiline(true); return; }
+      const input = editorBox.querySelector<HTMLElement>("[contenteditable]");
+      if (!input) return;
+      const style = getComputedStyle(input);
+      const lineHeight = parseFloat(style.lineHeight) || 24;
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const wrapped = input.getBoundingClientRect().height > Math.max(40, padY + lineHeight) + lineHeight * 0.4;
+      setFloatingMultiline(current => {
+        if (!current) return wrapped;
+        if (wrapped) return true;
+        const singleRowWidth = line.clientWidth - controls.getBoundingClientRect().width - 2;
+        const paragraph = input.querySelector("p");
+        if (!paragraph) return false;
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        const rects = [...range.getClientRects()];
+        if (rects.length === 0) return false;
+        const usedWidth = Math.max(...rects.map(r => r.right)) - input.getBoundingClientRect().left + 12;
+        return usedWidth > singleRowWidth - 20;
+      });
+    };
+    evaluate();
+    const observer = new ResizeObserver(evaluate);
+    observer.observe(line);
+    observer.observe(editorBox);
+    return () => observer.disconnect();
+  }, [isFloating, draft, chipLabel, hasFloatingChip]);
+
+  const floatingChipView = isFloating && chipContext ? <span className={floatingCss.chip} data-pinned={hasDraft || undefined} data-floating-context title={hasDraft ? t(`本条消息会附带「${chipContext.title} · ${chipLabel}」`, `This message is about ${chipContext.title} · ${chipLabel}`) : t(`当前标签页：${chipContext.title}`, `Tab in view: ${chipContext.title}`)}>
+    {chipContext.kind === "files" || chipContext.kind === "file-preview"
+      ? <FileTypeIcon {...(chipContext.detail ? { path: chipContext.detail.split(" · ")[0]! } : { kind: "folder" as const })} size={14} className={floatingCss.chipIcon} />
+      : <svg className={floatingCss.chipIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M2 6.2h12" stroke="currentColor" strokeWidth="1.3" /></svg>}
+    <span className={floatingCss.chipLabel}>{chipLabel}</span>
+    <button type="button" className={floatingCss.chipRemove} aria-label={t("不附带标签页上下文", "Remove tab context")} onClick={() => { setContextRemoved(true); textarea.current?.focus(); }}>
+      <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+    </button>
+  </span> : null;
+  const editorView = <PiComposerEditor ref={textarea} value={draft} leadingChip={floatingChipView} commandBadge={commandBadge} hint={claimHint}
           editable={canAttach} placeholder={ready && !noModels && modelsStatus === "ready" && modelSelected && isFloating ? (chipContext ? t(`询问 Pi 关于「${chipLabel}」…`, `Ask Pi about ${chipLabel}…`) : t("询问 Pi…", "Ask Pi…")) : noModels ? t("先连接模型，再开始对话", "Connect a model to start chatting") : ready && modelsStatus === "ready" && !modelSelected ? t("先选择模型，再开始对话", "Choose a model to start chatting") : ready ? (session && plugins.map((plugin) => plugin.definition.composerPlaceholder?.(session, locale)).find(Boolean) || t("给 Pi 发送消息", "Message Pi")) : t("打开 Pi 中 /web 给出的完整地址", "Open the full address provided by /web in Pi")}
           ariaLabel={t("给当前 Pi 会话发送消息", "Send a message to the current Pi session")}
           menuOpen={commandMenu !== null} activeOption={commandMenu !== null && visibleCommands[activeCommand] ? `pi-command-${activeCommand}` : undefined}
@@ -888,44 +938,37 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
           {menuView}
           {fileInputView}
           {railView}
-          <div className={floatingCss.line}>
-            {chipContext && <span className={floatingCss.chip} data-pinned={hasDraft || undefined} data-floating-context title={hasDraft ? t(`本条消息会附带「${chipContext.title} · ${chipLabel}」`, `This message is about ${chipContext.title} · ${chipLabel}`) : t(`当前标签页：${chipContext.title}`, `Tab in view: ${chipContext.title}`)}>
-              {chipContext.kind === "files" || chipContext.kind === "file-preview"
-                ? <FileTypeIcon {...(chipContext.detail ? { path: chipContext.detail.split(" · ")[0]! } : { kind: "folder" as const })} size={14} className={floatingCss.chipIcon} />
-                : <svg className={floatingCss.chipIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M2 6.2h12" stroke="currentColor" strokeWidth="1.3" /></svg>}
-              <span className={floatingCss.chipLabel}>{chipLabel}</span>
-              <button type="button" className={floatingCss.chipRemove} aria-label={t("不附带标签页上下文", "Remove tab context")} onClick={() => { setContextRemoved(true); textarea.current?.focus(); }}>
-                <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+          <div ref={floatingLineRef} className={floatingCss.line} data-multiline={floatingMultiline || undefined}>
+            <div ref={floatingEditorRef} className={floatingCss.editor}>{editorView}</div>
+            <div ref={floatingControlsRef} className={floatingCss.controls}>
+              <span className={floatingCss.model} data-floating-model>{modelControl}</span>
+              <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
+              <span className={floatingCss.divider} aria-hidden="true" />
+              <button className={floatingCss.action} type="button" data-active={transcriptOpen || undefined} aria-expanded={transcriptOpen}
+                aria-label={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")} title={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => openTranscript(!transcriptOpen)}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M2.8 4.4A1.6 1.6 0 0 1 4.4 2.8h7.2a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.2l-2.8 2.2V11h0a1.6 1.6 0 0 1-1.6-1.6z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                  <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
               </button>
-            </span>}
-            <div className={floatingCss.editor}>{editorView}</div>
-            <span className={floatingCss.model} data-floating-model>{modelControl}</span>
-            <button className={floatingCss.action} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
-            <span className={floatingCss.divider} aria-hidden="true" />
-            <button className={floatingCss.action} type="button" data-active={transcriptOpen || undefined} aria-expanded={transcriptOpen}
-              aria-label={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")} title={transcriptOpen ? t("收起对话", "Hide conversation") : t("展开对话", "Show conversation")}
-              onMouseDown={(event) => event.preventDefault()} onClick={() => openTranscript(!transcriptOpen)}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <path d="M2.8 4.4A1.6 1.6 0 0 1 4.4 2.8h7.2a1.6 1.6 0 0 1 1.6 1.6v5a1.6 1.6 0 0 1-1.6 1.6H7.2l-2.8 2.2V11h0a1.6 1.6 0 0 1-1.6-1.6z" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
-                <path d="M5.5 6h5M5.5 8.2h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-              </svg>
-            </button>
-            {api.canToggleDock && <button className={floatingCss.action} type="button" data-floating-dock-toggle data-active={api.docked || undefined} aria-pressed={api.docked}
-              aria-label={api.docked ? t("切换为悬浮", "Float composer") : t("固定到底部", "Dock at bottom")}
-              title={api.docked ? t("切换为悬浮输入框", "Switch back to floating composer") : t("固定到底部，为底部工具栏留出空间", "Dock at bottom to reserve space below plugin content")}
-              onMouseDown={(event) => event.preventDefault()} onClick={api.toggleDock}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                {api.docked
-                  ? <><rect x="2.5" y="3" width="11" height="7" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M3 13h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></>
-                  : <><rect x="2.5" y="2.5" width="11" height="11" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M2.5 10.2h11" stroke="currentColor" strokeWidth="1.35" /><rect x="4.5" y="11.4" width="7" height="1.1" rx="0.55" fill="currentColor" /></>}
-              </svg>
-            </button>}
-            <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <span className={floatingCss.send}>{sendControls}</span>
+              {api.canToggleDock && <button className={floatingCss.action} type="button" data-floating-dock-toggle data-active={api.docked || undefined} aria-pressed={api.docked}
+                aria-label={api.docked ? t("切换为悬浮", "Float composer") : t("固定到底部", "Dock at bottom")}
+                title={api.docked ? t("切换为悬浮输入框", "Switch back to floating composer") : t("固定到底部，为底部工具栏留出空间", "Dock at bottom to reserve space below plugin content")}
+                onMouseDown={(event) => event.preventDefault()} onClick={api.toggleDock}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  {api.docked
+                    ? <><rect x="2.5" y="3" width="11" height="7" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M3 13h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></>
+                    : <><rect x="2.5" y="2.5" width="11" height="11" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.35" /><path d="M2.5 10.2h11" stroke="currentColor" strokeWidth="1.35" /><rect x="4.5" y="11.4" width="7" height="1.1" rx="0.55" fill="currentColor" /></>}
+                </svg>
+              </button>}
+              <button className={floatingCss.action} type="button" aria-label={t("收起输入框", "Collapse composer")} title={t("收起输入框", "Collapse composer")} onMouseDown={(event) => event.preventDefault()} onClick={api.collapse}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M13 3 9.5 6.5M9.5 3.8v2.7h2.7M3 13l3.5-3.5M6.5 12.2V9.5H3.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <span className={floatingCss.send}>{sendControls}</span>
+            </div>
           </div>
           {slashHint}
         </form>;
