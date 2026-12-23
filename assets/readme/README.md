@@ -68,4 +68,14 @@ READMEs and VitePress developer docs embed PNGs for consistent cross-platform re
 
 Edit the generator rather than the generated SVGs. Keep both languages, dimensions, and palette in sync; check responsibilities against the current source and `docs/architecture.md`. The diagrams include accessible titles/descriptions and use only local text and vector shapes. Validate XML and browser rendering, including text bounds, after regeneration. Same-layer placement does not imply sequential calls; process boundaries do not imply security sandboxes.
 
-The package's `files` list includes this directory so the README images remain available in npm packages, not only on GitHub. Keep the existing `assets/cover-webapp.png` separate: it is also used as the Pi package catalog cover.
+The package's `files` list includes this directory so the README images remain available in npm packages, not only on GitHub.
+
+## Regenerate the Pi package catalog cover
+
+`assets/cover-webapp.png` (`1600 × 900`, English-only Bento showcase) is published as the `pi.image` cover on `pi.dev` and npm. It composes real screenshots from `website/public/images/stage-3d-interact.webp` and `assets/readme/{video,openpencil,sheets,excalidraw}.png` alongside `website/public/logo.svg` with zero external network requests.
+
+```bash
+node scripts/docs/generate-cover.mjs
+```
+
+Set `PI_WEB_TEST_CHROME=true` to force local Google Chrome if Playwright's bundled Chromium is not installed.

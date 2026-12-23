@@ -27,7 +27,7 @@
       "messages"
     ]
   },
-  "description": "One workspace for your Pi coding agent: live chat, files, real terminals, and Git review side by side, plus optional Excalidraw diagrams and OpenPencil UI design, in your browser or on desktop",
+  "description": "Local-first personal Agent workbench for Pi: live chat, files, terminals, Git diff, and /tree side by side, plus optional interactive plugins for 3D Stage, Video, OpenPencil UI, Sheets, Excalidraw, and Docs — Web or desktop.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-webapp.git"
@@ -36,15 +36,21 @@
   "keywords": [
     "pi-package",
     "pi",
-    "coding-agent",
     "ai-agent",
+    "coding-agent",
     "workbench",
     "web-ui",
     "terminal",
     "git",
-    "excalidraw",
+    "3d",
+    "threejs",
+    "video",
     "openpencil",
-    "ui-design"
+    "ui-design",
+    "sheets",
+    "excalidraw",
+    "docs",
+    "markdown"
   ],
   "bin": {
     "pi-webapp": "./bin/pi-webapp.mjs"
