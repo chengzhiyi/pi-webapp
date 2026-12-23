@@ -286,6 +286,13 @@ jobs:
         run: node scripts/smoke/prepare-hosted-ci-fixtures.mjs
       - run: npm ci
         timeout-minutes: 5
+      - name: Restore recent published-version floor
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci/release-state
+          key: pi-webapp-npm-published-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pi-webapp-npm-published-
       - name: Choose the next version and npm distribution tag
         run: node scripts/release/prepare-release.mjs
       - run: npm run check
@@ -310,3 +317,9 @@ jobs:
       # pushes or create version-only merge conflicts between alpha and main.
       - name: Publish the verified tarball without lifecycle rebuilds
         run: node scripts/release/publish-verified-release.mjs
+      - name: Save published-version floor
+        if: success()
+        uses: actions/cache/save@v6
+        with:
+          path: .ci/release-state
+          key: pi-webapp-npm-published-${{ github.run_id }}-${{ github.run_attempt }}

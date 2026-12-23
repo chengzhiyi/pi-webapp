@@ -4,6 +4,12 @@ import { execFileSync } from "node:child_process";
 import { sha256 } from "../verify/package-artifacts.mjs";
 import { verifyReleaseReceipt } from "./release-receipt.mjs";
 import { releaseChannel } from "./release-plan.mjs";
+import {
+  DEFAULT_RELEASE_STATE_PATH,
+  parseReleaseStateJson,
+  recordPublishedVersion,
+  waitForPublishedVisibility,
+} from "./npm-dist-tags.mjs";
 import { isAlphaVersion, isStableVersion } from "../../shared/release/release-version.mjs";
 
 const manifest = JSON.parse(await readFile(".ci/release/pack.json", "utf8"));
@@ -20,4 +26,36 @@ if (plan.channel !== channel || plan.sourceCommit !== process.env.GITHUB_SHA || 
 // publish old code with a higher version after a newer workflow has completed.
 const head = execFileSync("git", ["ls-remote", "origin", process.env.GITHUB_REF], { encoding: "utf8" }).trim().split(/\s+/)[0];
 if (head !== plan.sourceCommit) throw new Error("Release source is no longer the branch head; publish the newer verified workflow instead");
+
 execFileSync("npm", ["publish", tarball, "--tag", plan.tag, "--ignore-scripts"], { stdio: "inherit" });
+
+// Persist the submitted version immediately so subsequent publish jobs still skip it even if npm indexing lags.
+const statePath = process.env.PI_RELEASE_STATE_PATH || DEFAULT_RELEASE_STATE_PATH;
+recordPublishedVersion(statePath, plan.version);
+
+let packageName = typeof plan.name === "string" && plan.name ? plan.name : "";
+if (!packageName) {
+  try {
+    const pkg = JSON.parse(await readFile("package.json", "utf8"));
+    if (typeof pkg.name === "string" && pkg.name) packageName = pkg.name;
+  } catch { /* fall through */ }
+}
+packageName ||= "pi-webapp";
+
+const attempts = Number(process.env.PI_RELEASE_VISIBILITY_ATTEMPTS) || 60;
+const intervalMs = Number(process.env.PI_RELEASE_VISIBILITY_INTERVAL_MS) || 15_000;
+const visibility = await waitForPublishedVisibility({
+  name: packageName,
+  version: plan.version,
+  tag: plan.tag,
+  attempts,
+  intervalMs,
+  fetchState: name => parseReleaseStateJson(
+    execFileSync("npm", ["view", name, "dist-tags", "versions", "--json", "--prefer-online"], { encoding: "utf8" }),
+  ),
+});
+if (visibility.visible) {
+  console.log(`Confirmed ${packageName}@${plan.version} visible on npm tag ${plan.tag} after ${visibility.attempts} check(s).`);
+} else {
+  console.log(`::warning::${packageName}@${plan.version} was accepted by npm publish, but did not appear in dist-tags/${plan.tag} within ${visibility.attempts} checks; recorded in ${statePath} to prevent duplicate versions.`);
+}
