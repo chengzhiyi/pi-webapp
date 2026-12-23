@@ -89,7 +89,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       artifactTools: ["scene3d_create", "scene3d_patch"],
       toolViews: [],
       panelAlias: { prefix: "scene3d:", kind: "editor", title: "3D Stage" },
-      fileHandlers: [{ extensions: [".pi3d"], mode: "default", panelKind: "editor" }],
+      fileHandlers: [{ extensions: [".pi3d", ".glb"], mode: "default", panelKind: "editor" }],
     },
     browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
     workspace: {

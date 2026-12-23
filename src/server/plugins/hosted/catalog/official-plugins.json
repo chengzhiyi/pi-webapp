@@ -199,7 +199,7 @@
           "toolViews": [],
           "panelAlias": { "prefix": "scene3d:", "kind": "editor", "title": "3D Stage" },
           "fileHandlers": [
-            { "extensions": [".pi3d"], "mode": "default", "panelKind": "editor" }
+            { "extensions": [".pi3d", ".glb"], "mode": "default", "panelKind": "editor" }
           ]
         },
         "browser": { "media": true, "allow": ["clipboard-write", "fullscreen"] },
