@@ -22,7 +22,7 @@ import { IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip } from
 import { useDialogFocus } from '../primitives/useDialogFocus.ts'
 import { DialogFocusOwner } from '../primitives/dialog-focus-scope.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
-import { desktopClient } from './desktop-client.ts'
+import { desktopClient, subscribeDesktopFullscreen } from './desktop-client.ts'
 import css from './AppFrame.module.css'
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -267,6 +267,11 @@ export function AppFrame({
   }, [])
   const productTitle = t('brand.localBuild')
   const desktopTitlebar = typeof navigator === 'undefined' ? null : (desktopClient(navigator.userAgent)?.titlebar ?? null)
+  const [windowFullscreen, setWindowFullscreen] = useState(false)
+  useEffect(() => {
+    if (desktopTitlebar !== 'macos') { setWindowFullscreen(false); return }
+    return subscribeDesktopFullscreen(setWindowFullscreen)
+  }, [desktopTitlebar])
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
@@ -286,6 +291,7 @@ export function AppFrame({
           `${sidebarTrackWidth}px minmax(0, 1fr) ${trackWidth}px`,
       }}
       data-desktop-titlebar={desktopTitlebar ?? undefined}
+      data-window-fullscreen={windowFullscreen || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-sidebar-zero={sidebarTrackWidth === 0 || undefined}
       data-sidebar-drawer-mode={sidebarDrawerMode || undefined}
