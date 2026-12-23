@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { sha256 } from "../sentry/sentry-release.mjs";
+import { sha256 } from "../verify/package-artifacts.mjs";
 import { verifyReleaseReceipt } from "./release-receipt.mjs";
 import { releaseChannel } from "./release-plan.mjs";
 import { isAlphaVersion, isStableVersion } from "../../shared/release/release-version.mjs";

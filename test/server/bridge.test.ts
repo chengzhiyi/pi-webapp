@@ -9,7 +9,7 @@ import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { Event } from "@sentry/core";
+import type { DiagnosticEventPayload } from "../../src/contracts/telemetry.ts";
 
 const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 
@@ -127,19 +127,24 @@ test('resume is an authenticated control action that never calls the user-messag
   } finally { await bridge.close(); }
 });
 
-test("telemetry config is authenticated; unexpected request errors preserve status and carry correlated Sentry IDs", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("telemetry config is authenticated; CSP stays self-only; unexpected request errors carry correlated IDs and browser reports are forwarded", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() { throw new Error("send failed token=private"); }, abort() {}, async newSession() {} }, webRoot, telemetry);
   try {
     const url = new URL(bridge.url);
-    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin, "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
     assert.equal((await fetch(`${url.origin}/api/telemetry/config`)).status, 401);
     const config = await fetch(`${url.origin}/api/telemetry/config`, { headers });
-    assert.equal((await config.json()).dsn, "https://public@example.com/12");
-    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self' https:\/\/example.com;/);
+    const configJson = await config.json();
+    assert.equal(configJson.enabled, true);
+    assert.equal(configJson.dsn, undefined);
+    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self';/);
     const response = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "private prompt" }) });
     assert.equal(response.status, 400);
     const error = await response.json();
@@ -149,17 +154,36 @@ test("telemetry config is authenticated; unexpected request errors preserve stat
     assert.equal(error.errorCode, "unexpected_error");
     const invalid = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "" }) });
     assert.equal((await invalid.json()).errorCode, "validation_error");
+    const reportResp = await fetch(`${url.origin}/api/telemetry/report`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        error_name: "TypeError",
+        error_message: "boom at /Users/alice/secret.ts",
+        stage: "global",
+        diagnostic: { prompt: "must-strip", route: "/api/session" },
+      }),
+    });
+    assert.equal(reportResp.status, 202);
+    assert.equal((await reportResp.json()).accepted, true);
     assert.equal((await fetch(`${url.origin}/assets/app.js.map`)).status, 404);
+    await telemetry.flush();
   } finally { await bridge.close(); }
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.diagnostic.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events[1]?.side, "browser");
   assert.ok(!JSON.stringify(events).includes("private prompt"));
+  assert.ok(!JSON.stringify(events).includes("/Users/alice"));
+  assert.ok(!JSON.stringify(events).includes("must-strip"));
 });
 
-test("directory validation returns validation_error without Sentry events; filesystem failures remain reported", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("directory validation returns validation_error without diagnostic events; filesystem failures remain reported", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const directory = await mkdtemp(join(tmpdir(), "pi-directory-validation-"));
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot, telemetry);
@@ -186,15 +210,19 @@ test("directory validation returns validation_error without Sentry events; files
     const error = await failure.json();
     assert.equal(error.errorCode, "unexpected_error");
     assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
   assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.route, "/api/directory/list");
+  assert.equal(events[0]?.diagnostic.route, "/api/directory/list");
 });
 
 test("plugin execution errors never upload unquoted user input", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
     async invokePluginAction(_sessionId, _pluginId, _action, input) { throw new Error(`Cannot process ${(input as { text: string }).text}`); },
@@ -207,6 +235,7 @@ test("plugin execution errors never upload unquoted user input", async () => {
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); }
   assert.equal(events.length, 1);
   assert.ok(!JSON.stringify(events).includes("my private unquoted draft"));

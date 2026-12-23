@@ -380,7 +380,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       const originMatches = req.headers.origin === undefined || req.headers.origin === browserOrigin;
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'${telemetry.config.browser.dsn ? ` ${new URL(telemetry.config.browser.dsn).origin}` : ""}; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
       try {
         path = new URL(req.url ?? "/", origin).pathname;
       } catch {
@@ -594,7 +594,17 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         return;
       }
       if (req.method === "GET" && path === "/api/telemetry/config") {
-        json(res, 200, telemetry.config.browser); return;
+        json(res, 200, telemetry.browserConfig()); return;
+      }
+      if (req.method === "POST" && path === "/api/telemetry/report") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        let body: unknown;
+        try { body = await readJson(req, 64 * 1024); }
+        catch { json(res, 400, { error: "诊断请求无效" }); return; }
+        const eventId = telemetry.captureBrowserReport(body);
+        json(res, 202, { accepted: Boolean(eventId), ...(eventId ? { eventId } : {}) });
+        return;
       }
       if (req.method === "GET" && path === "/api/runtime/activity") {
         json(res, 200, runtimeActivity()); return;
