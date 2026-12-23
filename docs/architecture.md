@@ -74,7 +74,8 @@ plugin's full schema upfront: `HostedAgentAdapter` activates `tool_search`,
 publishes plugin catalog metadata as `ToolNamespace` for BM25 discovery, injects a
 compact `<hosted_plugins>` directory into `before_agent_start` for unloaded
 plugins, and eagerly activates a plugin's deferred tools for a session when the
-user registers one of its views (while keeping nested-call denial and detached
+user opens a visible view (`workspace`/`editor`/`tool`, excluding background
+`controller` mounts) while keeping nested-call denial and detached
 read-only session restrictions intact). Compatible
 plugins do not follow every host patch release. Only actual protocol/data
 conflicts participate in host pair selection. A host update owns a reversible

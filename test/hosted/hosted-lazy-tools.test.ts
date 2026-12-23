@@ -291,6 +291,26 @@ test("hosted plugins default to deferred lazy loading: tool_search discovery, co
   assert.ok(!sessionB.getActiveToolNames().includes("sheet_read"), "new session does not inherit sessionA's loaded sheets");
 
   const drawCard = (await integration.inventory()).plugins.find(p => p.pluginId === DRAW_ID)!;
+  // Background controller mounts happen automatically on page load and must NOT eagerly activate deferred tools.
+  const ctrl = await integration.handlers.views({
+    pluginId: DRAW_ID,
+    sessionId: sessionBId,
+    generation: drawCard.generation!,
+    mountId: "ctrl-b",
+    operation: "register",
+    kind: "controller",
+  }) as { viewToken: string };
+  assert.ok(ctrl.viewToken);
+  assert.ok(!sessionB.getActiveToolNames().includes("diagram_read"), "background controller mount must keep Excalidraw deferred");
+  await integration.handlers.views({
+    pluginId: DRAW_ID,
+    sessionId: sessionBId,
+    generation: drawCard.generation!,
+    mountId: "ctrl-b",
+    viewToken: ctrl.viewToken,
+    operation: "close",
+  });
+
   const reg = await integration.handlers.views({
     pluginId: DRAW_ID,
     sessionId: sessionBId,

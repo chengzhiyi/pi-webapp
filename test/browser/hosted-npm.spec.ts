@@ -94,6 +94,7 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
     const model = retained.modelRuntime.getModels("openai")[0]!;
     await retained.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await retained.setModel(model);
     let stage = 0;
+    integration.adapter.activatePluginTools(sessionId, id);
     retained.agent.streamFunction = async model => {
       const first = stage++ === 0;
       const message: AssistantMessage = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), content: first ? [{ type: "toolCall", id: "npm-draw", name: "excalidraw_create_view", arguments: { title: "npm 中文绘图", elements: JSON.stringify([{ type: "rectangle", id: "npm-box", x: 0, y: 0, width: 200, height: 100, label: { text: "npm 中文绘图" } }]) } }] : [{ type: "text", text: "Ready" }], stopReason: first ? "toolUse" : "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
