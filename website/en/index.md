@@ -14,8 +14,8 @@ hero:
 features:
   - icon:
       src: /icons/shapes.svg
-    title: Five official interactive plugins
-    details: Install isolated plugins that pair Agent actions with real editable canvases—Three.js 3D stages, OpenPencil UI design, OpenFilm multi-track video, Univer spreadsheets, and Excalidraw diagrams—without overwriting your manual edits.
+    title: Six official interactive plugins
+    details: Install isolated plugins that pair Agent actions with real editable canvases—Three.js 3D stages, OpenPencil UI design, OpenFilm multi-track video, Univer spreadsheets, BlockNote collaborative Docs, and Excalidraw diagrams—without overwriting your manual edits.
     link: /extensions#official-plugins
     linkText: Explore plugins
   - icon:

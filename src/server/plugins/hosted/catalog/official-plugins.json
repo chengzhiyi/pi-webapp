@@ -10,7 +10,7 @@
         "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.13",
+      "recommendedVersion": "0.1.15",
       "requiredCapabilities": ["state", "workspace", "legacy", "panels", "messages"],
       "reviewed": "Policy reviewed against package 6328c63.",
       "policy": {
@@ -49,7 +49,7 @@
         "en": "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.0.8",
+      "recommendedVersion": "0.0.10",
       "requiredCapabilities": ["state", "workspace", "panels", "browser.wasm"],
       "reviewed": "The tool set is deliberately small. Agent changes apply directly as new revisions; undoing one (revert), saving, syncing and locking stay human-only. accept/reject remain for proposals stored by older builds. import turns a file the person picked (.fig/.jam/.pen/.drawio) into a new design; upload carries an action input over the 2 MB request limit in chunks (bounded and owned by the uploading session in the plugin). A checkpoint freeze may flush a person's first edits in an empty workspace, which creates their design.",
       "policy": {
@@ -88,7 +88,7 @@
         "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.2",
+      "recommendedVersion": "0.1.4",
       "requiredCapabilities": ["panels", "jobs", "browser.frames", "browser.media", "tool.images"],
       "policy": {
         "tools": {
@@ -142,7 +142,7 @@
         "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.3",
+      "recommendedVersion": "0.1.4",
       "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
       "reviewed": "Reviewed hosted v2 spreadsheet plugin built on Apache-2.0 Univer Sheets core (bundled offline, zero external network requests). Five agent tools (sheet_read readonly; sheet_create, sheet_import_csv, sheet_patch, sheet_export write) never silently overwrite human-edited cells; conflict resolution (resolve_proposal), cell lock controls, undo (revert), saving, local file import/export, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
       "policy": {
@@ -189,7 +189,7 @@
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.7",
+      "recommendedVersion": "0.1.11",
       "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"],
       "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {

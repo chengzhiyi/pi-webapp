@@ -4,7 +4,7 @@ title: pi-webapp — 开源、本地优先的个人可定制 Agent 工作台
 
 release:
   label: 桌面构建 22
-  text: 3D 舞台与五大官方插件全实拍上线 · 后台卡死一键恢复与看门狗自愈
+  text: 3D 舞台与官方插件上线 · 后台卡死一键恢复与看门狗自愈
   link: /zh/changelog#build-22
 
 hero:
@@ -14,8 +14,8 @@ hero:
 features:
   - icon:
       src: /icons/shapes.svg
-    title: 五大官方交互式专业插件
-    details: 按需安装隔离插件，将 Agent 执行力与真实可编辑画布融为一体——Three.js 3D 舞台、OpenPencil 界面设计、OpenFilm 视频剪辑、Univer 电子表格与 Excalidraw 架构图，手工修改永不被静默覆盖。
+    title: 六大官方交互式专业插件
+    details: 按需安装隔离插件，将 Agent 执行力与真实可编辑画布融为一体——Three.js 3D 舞台、OpenPencil 界面设计、OpenFilm 视频剪辑、Univer 电子表格、BlockNote 协作文档与 Excalidraw 架构图，手工修改永不被静默覆盖。
     link: /zh/extensions#official-plugins
     linkText: 浏览官方插件
   - icon:

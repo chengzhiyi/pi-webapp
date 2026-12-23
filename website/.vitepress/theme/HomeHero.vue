@@ -18,6 +18,7 @@ const phrases = computed(() => (zh.value
       '设计 OpenPencil 桌面与移动界面',
       '剪辑多轨 OpenFilm 短片',
       '建模实时公式 Sheets 电子表格',
+      '共创无损 Markdown 协作文档 Docs',
       '绘制 Excalidraw 系统架构图',
       '编写代码、跑终端与审阅 Git',
     ]
@@ -26,6 +27,7 @@ const phrases = computed(() => (zh.value
       'design UI in OpenPencil',
       'cut multi-track OpenFilm videos',
       'model live formulas in Sheets',
+      'co-author Markdown in Docs',
       'sketch Excalidraw architectures',
       'write code, run tests & review Git',
     ]));

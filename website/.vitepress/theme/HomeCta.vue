@@ -54,8 +54,8 @@ async function copy() {
       <h2>{{ zh ? '现在就把你的个人 Agent 工作台装进本机' : 'Put your personal Agent workbench on your machine' }}</h2>
       <p class="home-lead">
         {{ zh
-          ? '免费开源、30 秒启动。先装桌面端，或在终端直接跑一条命令，随时按需加装 3D、设计、视频、图表与表格插件。'
-          : 'Free, open-source, and running in 30 seconds. Install the desktop app or run one command—then add 3D, Design, Video, Diagrams, and Sheets whenever you need them.' }}
+          ? '免费开源、30 秒启动。先装桌面端，或在终端直接跑一条命令，随时按需加装 3D、设计、视频、图表、表格与文档插件。'
+          : 'Free, open-source, and running in 30 seconds. Install the desktop app or run one command—then add 3D, Design, Video, Diagrams, Sheets, and Docs whenever you need them.' }}
       </p>
       <div class="home-cta-primary-row">
         <a
