@@ -98,6 +98,7 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
     const model = retained.modelRuntime.getModels("openai")[0]!;
     await retained.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await retained.setModel(model);
     let stage = 0;
+    integration.adapter.activatePluginTools(sessionId, id);
     const drawing = { title: "中文热插拔", elements: JSON.stringify([{ type: "rectangle", id: "box", x: 0, y: 0, width: 200, height: 100, label: { text: "中文热插拔" } }]) };
     retained.agent.streamFunction = async model => {
       const first = stage++ === 0;

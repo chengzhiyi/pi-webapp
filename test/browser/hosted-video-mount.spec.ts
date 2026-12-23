@@ -76,6 +76,9 @@ async function videoHost(page: Page, policies?: ReadonlyMap<string, HostedPlugin
   await retained.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await retained.setModel(model);
   let calls = 0;
   const agent = async (name: string, args: Record<string, unknown>) => {
+    if (retained.getAllTools().find(t => t.name === name)?.exposure === "deferred" && !retained.getActiveToolNames().includes(name)) {
+      integration.adapter.activatePluginTools(sessionId, VIDEO_ID);
+    }
     const callId = `video-${++calls}`; let stage = 0;
     retained.agent.streamFunction = async m => {
       const first = stage++ === 0;
