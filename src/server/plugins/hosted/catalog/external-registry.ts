@@ -3,12 +3,30 @@ import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, isHostedPlugin
 import { HostedPluginError } from "../runtime/errors.ts";
 import { parseCatalogEntry, type CatalogEntry } from "./catalog-schema.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
-import type { HostedPluginPolicy } from "./plugin-policies.ts";
+import { FRAME_FEATURES, type FrameFeature, type HostedPluginPolicy } from "./plugin-policies.ts";
 import { atomicJson, privateDirectory, readJson, withStorageLock } from "../state/storage.ts";
 import { stableVersion } from "./versions.ts";
 
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+const EXTERNAL_FRAME_FEATURES: ReadonlySet<string> = new Set(FRAME_FEATURES);
+
+/**
+ * Filters a self-described package's `browser.allow` list against the host's strict
+ * `FRAME_FEATURES` allowlist, rejecting non-allowlisted or injected values (`;` / whitespace / unknown features).
+ */
+export function sanitizeExternalBrowserAllow(raw: unknown): FrameFeature[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const filtered: FrameFeature[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string" || !EXTERNAL_FRAME_FEATURES.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    filtered.push(item as FrameFeature);
+    if (filtered.length >= FRAME_FEATURES.length) break;
+  }
+  return filtered.length ? filtered : undefined;
+}
 
 export interface ExternalPluginRecord {
   entry: CatalogEntry;
@@ -86,9 +104,14 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
   }
   const declarative = isDeclarativeFrontend(pkg.piWebapp.frontend);
   const actions = declarative ? [HOSTED_DECLARATIVE_RENDER_ACTION] : [];
-  const rawBrowser = pkg.piWebapp.browser as { wasm?: boolean; media?: boolean } | undefined;
-  const externalBrowser = rawBrowser && (rawBrowser.wasm !== undefined || rawBrowser.media !== undefined)
-    ? { ...(rawBrowser.wasm !== undefined ? { wasm: rawBrowser.wasm } : {}), ...(rawBrowser.media !== undefined ? { media: rawBrowser.media } : {}) }
+  const rawBrowser = pkg.piWebapp.browser;
+  const externalAllow = sanitizeExternalBrowserAllow(rawBrowser?.allow);
+  const externalBrowser = rawBrowser && (rawBrowser.wasm !== undefined || rawBrowser.media !== undefined || externalAllow !== undefined)
+    ? {
+      ...(rawBrowser.wasm !== undefined ? { wasm: rawBrowser.wasm } : {}),
+      ...(rawBrowser.media !== undefined ? { media: rawBrowser.media } : {}),
+      ...(externalAllow ? { allow: externalAllow } : {}),
+    }
     : undefined;
   const rawFileHandlers = (contribution as { fileHandlers?: ReadonlyArray<{ extensions: readonly string[]; mode: "default" | "option"; panelKind?: string }> }).fileHandlers;
   const parsedFileHandlers = Array.isArray(rawFileHandlers) && rawFileHandlers.length > 0 && rawFileHandlers.length <= 16

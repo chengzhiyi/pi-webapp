@@ -283,20 +283,20 @@ test("failed dev switches never exhaust the retained-version budget: unreference
 
 // Both: a branch without packages/github can leave an ignored dist/ behind with no package.json.
 const built = existsSync(join(PLUGIN, "dist/resources.json")) && existsSync(join(PLUGIN, "package.json"));
-test("integration: saving the plugin's dist switches the live plugin without any manual update", { skip: !built && "build packages/excalidraw first (pnpm --filter @chengzhiyi/pi-excalidraw build)", timeout: 60_000 }, async t => {
+test("integration: saving the plugin's dist switches the live plugin without any manual update", { skip: !built && "build packages/excalidraw first (pnpm --filter @chengzhiyi/pi-excalidraw build)", timeout: 180_000 }, async t => {
   const root = await tmp(t, false), workerEntry = join(root, "worker.mjs"), dir = join(root, "excalidraw");
   await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   await mkdir(dir); await cp(join(PLUGIN, "dist"), join(dir, "dist"), { recursive: true }); await cp(join(PLUGIN, "package.json"), join(dir, "package.json"));
   const sources = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: dir }, configPath: join(root, "none.json") });
   const statusPath = join(root, "hosted-dev-status.json"), scope = (sessionId: string) => ({ cwd: root, workspaceId: "w", sessionId });
   const integration = new HostedPluginIntegration({ root: join(root, "hosted"), hostVersion: "0.1.39", workerEntry, ownerId: "o", catalog: [...OFFICIAL_PLUGINS, ...sources.catalog], devRoots: sources.roots, devArchives: sources.archives,
-    dev: sources, devStatusPath: statusPath, devPollMs: 40, capabilities: { secrets: new MemorySecretStore(), resolve: async () => ["140.82.112.5"], fetch: (async () => new Response("{}")) as unknown as typeof fetch },
+    dev: sources, devStatusPath: statusPath, devPollMs: 80, capabilities: { secrets: new MemorySecretStore(), resolve: async () => ["140.82.112.5"], fetch: (async () => new Response("{}")) as unknown as typeof fetch },
     scheduledScope: () => scope("scheduler"), scheduleTimers: { setInterval: () => 1, clearInterval: () => {} }, resolveSession: id => id === "chat" ? scope("chat") : null });
   t.after(async () => { integration.adapter.thaw(); await integration.shutdown(); await rm(root, { recursive: true, force: true }); });
   await integration.start();
   const card = async () => (await integration.inventory()).plugins.find(p => p.pluginId === EXCALIDRAW)!;
-  // Excalidraw is a large package: under a parallel full-suite run a switch holds the storage lock for seconds, so a poll may see storage_busy.
-  const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; i < 500; i++) { if (await ok().catch(error => { if ((error as { code?: string }).code === "storage_busy") return false; throw error; })) return; await new Promise(r => setTimeout(r, 40)); } assert.fail(`timed out waiting for ${what}`); };
+  // Single-host read-only inventory polls must never fail with storage_busy even while large dev switches run.
+  const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; i < 800; i++) { if (await ok()) return; await new Promise(r => setTimeout(r, 50)); } assert.fail(`timed out waiting for ${what}`); };
   await until("the watcher to notice the plugin is not installed", async () => (await integration.inventory()).dev?.sources[0]?.state === "not-installed");
   assert.equal((await card()).updateDiagnostic, undefined, "polling an uninstalled plugin must not leave a failed-update diagnostic on its card");
   await integration.handlers.manage({ pluginId: EXCALIDRAW, operation: "install" } as never);
@@ -325,7 +325,11 @@ test("integration: saving the plugin's dist switches the live plugin without any
   assert.match((await integration.inventory()).dev!.sources[0]!.message!, /integrity/i);
   assert.equal((await card()).updateDiagnostic?.status, "failed");
   await edit("body{color:red}");
-  await until("recovery after the fix", async () => { const c = await card(); return c.version !== second.version && c.phase === "active"; });
+  await until("recovery after the fix", async () => {
+    const inv = await integration.inventory();
+    const c = inv.plugins.find(p => p.pluginId === EXCALIDRAW)!;
+    return c.version !== second.version && c.phase === "active" && inv.dev?.sources[0]?.state === "synced";
+  });
   assert.equal((await card()).updateDiagnostic?.status, "up-to-date", "a successful sync replaces the earlier failed diagnostic");
 });
 

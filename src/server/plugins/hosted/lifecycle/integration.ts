@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
+import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
@@ -113,12 +113,13 @@ export class HostedPluginIntegration {
           if (!descriptors) throw new Error("Committed runtime descriptors missing");
           this.verifyTools(id, descriptors);
           if (active.enabled) {
-            const pkg = await this.manager.installer.load(id, active.version);
-            const declarative = isDeclarativeFrontend(pkg.manifest.frontend);
+            const manifest = (this.manager.servedManifest(id) as HostedPluginManifest | null)
+              ?? (await this.manager.installer.load(id, active.version)).manifest;
+            const declarative = isDeclarativeFrontend(manifest.frontend);
             this.documents.set(id, {
               mode: declarative ? "declarative" : "iframe",
-              ...(!declarative && "document" in pkg.manifest.frontend ? { document: pkg.manifest.frontend.document.replace(/^\.\//, ""), controller: pkg.manifest.frontend.controller.replace(/^\.\//, "") } : {}),
-              secrets: declaredSecrets(pkg.manifest),
+              ...(!declarative && "document" in manifest.frontend ? { document: manifest.frontend.document.replace(/^\.\//, ""), controller: manifest.frontend.controller.replace(/^\.\//, "") } : {}),
+              secrets: declaredSecrets(manifest),
             });
           } else this.documents.delete(id);
           this.adapter.change(id, descriptors);

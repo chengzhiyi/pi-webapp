@@ -1,4 +1,5 @@
 import { isHostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
+import type { HostedCatalogIcon } from "#contracts/hosted-plugins.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { compareVersions, satisfiesHost, stableVersion } from "./versions.ts";
 import { deepFreeze, parseCatalog, type CatalogEntry } from "./catalog-schema.ts";
@@ -8,7 +9,7 @@ import officialData from "./official-plugins.json" with { type: "json" };
 export interface OfficialPlugin {
   id: string;
   name: string;
-  icon?: "drawing" | "design" | "video";
+  icon?: HostedCatalogIcon;
   description: { zh: string; en: string };
   registry: string;
   recommendedVersion: string;

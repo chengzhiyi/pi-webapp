@@ -488,30 +488,62 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         if (!/^[a-f0-9]{64}$/.test(hash)) { json(res, 400, { error: "无效的 sha256 哈希" }); return; }
         const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
         if (req.method === "GET") {
+          let opened: HostedWorkspaceAssetStream | null | undefined;
           try {
-            const opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
+            opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
             if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
-            res.writeHead(200, {
+            const responseHeaders = {
               "Content-Type": opened.mime,
               "Content-Length": String(opened.size),
               "Cache-Control": "private, max-age=31536000, immutable",
               "X-Content-Type-Options": "nosniff",
+            };
+            if (opened.size === 0) {
+              await opened.handle.close().catch(() => {});
+              res.writeHead(200, responseHeaders);
+              res.end();
+              return;
+            }
+            const stream = opened.handle.createReadStream({ autoClose: true });
+            const handle = opened.handle;
+            res.writeHead(200, responseHeaders);
+            let cleaned = false;
+            const cleanup = () => {
+              if (cleaned) return;
+              cleaned = true;
+              stream.destroy();
+              void handle.close().catch(() => {});
+            };
+            res.once("close", () => {
+              if (!res.writableEnded) cleanup();
             });
-            const stream = opened.handle.createReadStream();
-            stream.on("error", () => { void opened.handle.close().catch(() => {}); if (!res.writableEnded) res.end(); });
-            stream.on("end", () => { void opened.handle.close().catch(() => {}); });
+            stream.once("end", () => {
+              void handle.close().catch(() => {});
+            });
+            stream.once("error", () => {
+              cleanup();
+              if (!res.destroyed) res.destroy();
+            });
             stream.pipe(res);
           } catch (error) {
+            if (opened && !res.headersSent) void opened.handle.close().catch(() => {});
             const result = hostedHttpFailure(error);
-            json(res, result.status, result.body);
+            if (!res.headersSent) json(res, result.status, result.body);
+            else if (!res.destroyed) res.destroy();
           }
           return;
         }
         if (req.method === "POST") {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
           try {
             const chunks: Buffer[] = [];
             let total = 0;
             const MAX_BLOB_UPLOAD = 128 * 1024 * 1024;
+            if (Number(req.headers["content-length"] ?? 0) > MAX_BLOB_UPLOAD) {
+              json(res, 413, { error: "资产对象超过大小限制" });
+              return;
+            }
             for await (const chunk of req) {
               const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               total += buf.length;
@@ -529,11 +561,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
       }
       if (path === "/api/workflow-jobs/dispatch" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
         let body: unknown;
         try { body = await readJson(req, 2 * 1024 * 1024); }
-        catch { json(res, 400, { error: "工作流任务请求无效" }); return; }
+        catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, { error: "工作流任务请求无效" }); return; }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) {
+          json(res, 400, { error: "工作流任务请求无效" });
+          return;
+        }
         try {
-          const result = await host.hosted?.workflowJobDispatch?.((body ?? {}) as Record<string, unknown>);
+          const result = await host.hosted?.workflowJobDispatch?.(body as Record<string, unknown>);
           if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
           json(res, 200, result);
         } catch (error) {
@@ -546,7 +585,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const rest = path.slice("/api/workflow-jobs/".length);
         const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
         if (req.method === "POST" && rest.endsWith("/cancel")) {
-          const jobId = decodeURIComponent(rest.slice(0, -"/cancel".length));
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
+          const rawJobId = rest.slice(0, -"/cancel".length);
+          let jobId: string;
+          try { jobId = decodeURIComponent(rawJobId); }
+          catch { json(res, 400, { error: "工作流任务 ID 编码无效" }); return; }
+          if (!jobId || jobId.includes("/")) { json(res, 400, { error: "工作流任务 ID 无效" }); return; }
           try {
             const result = await host.hosted?.workflowJobCancel?.(jobId, sessionId);
             if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
@@ -558,7 +604,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           return;
         }
         if (req.method === "GET" && rest && !rest.includes("/")) {
-          const jobId = decodeURIComponent(rest);
+          let jobId: string;
+          try { jobId = decodeURIComponent(rest); }
+          catch { json(res, 400, { error: "工作流任务 ID 编码无效" }); return; }
+          if (!jobId) { json(res, 400, { error: "工作流任务 ID 无效" }); return; }
           try {
             const result = await host.hosted?.workflowJobStatus?.(jobId, sessionId);
             if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }

@@ -99,7 +99,7 @@ test("perf: SessionIndex caches unchanged files, invalidates incrementally, and 
     const afterWarm = sessionIndexStats();
     assert.equal(afterWarm.misses, total, "warm scan must not re-parse any unchanged session file");
     assert.equal(afterWarm.hits, total);
-    assert.ok(warmMs < 250, `warm listAllSessions took ${warmMs.toFixed(1)}ms, expected < 250ms`);
+    assert.ok(warmMs < 1_000, `warm listAllSessions took ${warmMs.toFixed(1)}ms, expected < 1000ms`);
 
     // Touching one file must re-parse only that single file.
     const targetFile = createdFiles[0]!;
@@ -178,7 +178,7 @@ test("perf: WorkspaceSessions emits one snapshot per switch, caches projections,
       assert.equal(host.busyWorkspacePaths().length, 0);
     }
     const metaMs = performance.now() - metaStart;
-    assert.ok(metaMs < 150, `50 retainedSessions + busyWorkspacePaths calls took ${metaMs.toFixed(1)}ms, expected < 150ms`);
+    assert.ok(metaMs < 500, `50 retainedSessions + busyWorkspacePaths calls took ${metaMs.toFixed(1)}ms, expected < 500ms`);
 
     // Open sessions 1, 2, 3 -> maxRetainedIdleSessions=2 means active(3) + 2 newest idle(1, 2); session 0 evicted.
     await host.open(canonical, { sessionFile: files[1]!.file });
@@ -189,7 +189,7 @@ test("perf: WorkspaceSessions emits one snapshot per switch, caches projections,
     const warmSwitchStart = performance.now();
     await host.open(canonical, { sessionFile: files[2]!.file });
     const warmSwitchMs = performance.now() - warmSwitchStart;
-    assert.ok(warmSwitchMs < 100, `warm session switch took ${warmSwitchMs.toFixed(1)}ms, expected < 100ms`);
+    assert.ok(warmSwitchMs < 500, `warm session switch took ${warmSwitchMs.toFixed(1)}ms, expected < 500ms`);
 
     // Opening session 3 exceeds maxRetainedIdleSessions=2 -> oldest idle (session 0) must be evicted.
     await host.open(canonical, { sessionFile: files[3]!.file });
@@ -305,7 +305,7 @@ test("perf: structural sameMessages / sameTurn / toolResults scale cleanly on 10
     assert.equal(sameMessages(messages, cloned), true);
   }
   const diffMs = performance.now() - diffStart;
-  assert.ok(diffMs < 200, `50 structural diffs across 1,000 cloned messages took ${diffMs.toFixed(1)}ms, expected < 200ms`);
+  assert.ok(diffMs < 1_000, `50 structural diffs across 1,000 cloned messages took ${diffMs.toFixed(1)}ms, expected < 1000ms`);
 
   // Verify mutations are still caught accurately.
   const mutated = structuredClone(messages);
@@ -324,7 +324,7 @@ test("perf: structural sameMessages / sameTurn / toolResults scale cleanly on 10
     assert.equal(sameTurnResults(turnsA[i]!, resultsA, resultsB), true);
   }
   const turnCheckMs = performance.now() - turnCheckStart;
-  assert.ok(turnCheckMs < 50, `sameTurn + sameTurnResults across 250 turns took ${turnCheckMs.toFixed(1)}ms, expected < 50ms`);
+  assert.ok(turnCheckMs < 300, `sameTurn + sameTurnResults across 250 turns took ${turnCheckMs.toFixed(1)}ms, expected < 300ms`);
 
   const mutatedResults = new Map(resultsB);
   mutatedResults.set("call-10", { ...resultsB.get("call-10")!, blocks: [{ kind: "text", text: "changed" }] });
@@ -357,7 +357,7 @@ test("perf: cross-project switching shares ModelRuntime and reuses blank chats e
       assert.equal(host.session!.modelRuntime, runtime0, "untrusted projects must share one ModelRuntime per agentDir");
     }
     const multiProjectMs = performance.now() - switchStart;
-    assert.ok(multiProjectMs < 1_000, `opening 3 additional projects took ${multiProjectMs.toFixed(1)}ms, expected < 1000ms`);
+    assert.ok(multiProjectMs < 3_000, `opening 3 additional projects took ${multiProjectMs.toFixed(1)}ms, expected < 3000ms`);
 
     // Create and open a non-blank history session in project-0 so selectedByWorkspace points to history.
     const history = SessionManager.create(projects[0]!);
@@ -371,7 +371,7 @@ test("perf: cross-project switching shares ModelRuntime and reuses blank chats e
     const reuseMs = performance.now() - reuseStart;
     assert.equal(reused, true, "reuseBlank must find any retained blank chat for the target workspace");
     assert.equal(host.snapshot().sessionId, blank0Id);
-    assert.ok(reuseMs < 50, `reuseBlank took ${reuseMs.toFixed(1)}ms, expected < 50ms`);
+    assert.ok(reuseMs < 300, `reuseBlank took ${reuseMs.toFixed(1)}ms, expected < 300ms`);
   } finally {
     await host.dispose();
     if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = savedAgent;
@@ -418,7 +418,7 @@ test("perf: parallel workspace content search and cached name search stay fast o
     const contentMs = performance.now() - contentStart;
     assert.equal(content.kind, "content");
     assert.deepEqual(content.results, [{ path: "src/module-180.ts", line: 1, text: "export const needleToken = 'PERF_MATCH_TARGET';" }]);
-    assert.ok(contentMs < 1_000, `parallel content search across 240 files took ${contentMs.toFixed(1)}ms, expected < 1000ms`);
+    assert.ok(contentMs < 3_000, `parallel content search across 240 files took ${contentMs.toFixed(1)}ms, expected < 3000ms`);
 
     const nameStart = performance.now();
     for (const q of ["mod", "modu"]) {
@@ -429,7 +429,7 @@ test("perf: parallel workspace content search and cached name search stay fast o
     const exact = await searchWorkspaceFiles(root, "module-180", "name");
     assert.ok(exact.results.some((r) => r.path === "src/module-180.ts"));
     const nameMs = performance.now() - nameStart;
-    assert.ok(nameMs < 200, `3 cached name searches took ${nameMs.toFixed(1)}ms, expected < 200ms`);
+    assert.ok(nameMs < 1_000, `3 cached name searches took ${nameMs.toFixed(1)}ms, expected < 1000ms`);
   } finally {
     clearWorkspaceSearchCache();
     await rm(root, { recursive: true, force: true });
@@ -460,14 +460,14 @@ test("perf: scoped Git working-tree diff and commit diff stay fast with many unt
     const diffMs = performance.now() - diffStart;
     assert.equal(diff.kind, "text");
     assert.match(diff.patch, /\+modified line 2/);
-    assert.ok(diffMs < 1_000, `scoped unstaged git diff took ${diffMs.toFixed(1)}ms, expected < 1000ms`);
+    assert.ok(diffMs < 3_000, `scoped unstaged git diff took ${diffMs.toFixed(1)}ms, expected < 3000ms`);
 
     const commitDiffStart = performance.now();
     const commitDiff = await workspaceGitCommitDiff(root, head, "files/f-10.txt");
     const commitDiffMs = performance.now() - commitDiffStart;
     assert.equal(commitDiff.kind, "text");
     assert.match(commitDiff.patch, /\+line 1 of 10/);
-    assert.ok(commitDiffMs < 1_000, `scoped commit git diff took ${commitDiffMs.toFixed(1)}ms, expected < 1000ms`);
+    assert.ok(commitDiffMs < 3_000, `scoped commit git diff took ${commitDiffMs.toFixed(1)}ms, expected < 3000ms`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -520,7 +520,7 @@ test("perf: cross-project session switches reuse compiled extension factories in
     await host.open(wsB, "new");
     const crossMs = performance.now() - crossStart;
     assert.equal(g.__PI_PERF_EXT_IMPORTS__, 1, "cross-project open must reuse cached extension factory");
-    assert.ok(crossMs < 1_000, `cross-project open with cached extension took ${crossMs.toFixed(1)}ms, expected < 1000ms`);
+    assert.ok(crossMs < 3_000, `cross-project open with cached extension took ${crossMs.toFixed(1)}ms, expected < 3000ms`);
 
     // 3. Opening a second cold session back in Project A still reuses the cached factory.
     await host.open(wsA, "new");

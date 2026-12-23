@@ -10,8 +10,8 @@
         "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "legacy", "panels", "messages"],
+      "recommendedVersion": "0.1.13",
+      "requiredCapabilities": ["state", "workspace", "workspace.assets", "legacy", "panels", "messages"],
       "reviewed": "Policy reviewed against package 6328c63.",
       "policy": {
         "tools": {
@@ -35,7 +35,9 @@
             { "extensions": [".excalidraw"], "mode": "default", "panelKind": "editor" }
           ]
         },
-        "workspace": { "files": [{ "extension": ".excalidraw", "binary": false, "maxBytes": 4194304, "createDirectory": "diagrams" }] }
+        "workspace": { "files": [{ "extension": ".excalidraw", "binary": false, "maxBytes": 4194304, "createDirectory": "diagrams" }] },
+        "downloads": { "extensions": ["png", "svg", "excalidraw", "json"] },
+        "recovery": { "draftPrefix": "pi-diagram:", "draftExtension": ".excalidraw" }
       }
     },
     {
@@ -47,8 +49,8 @@
         "en": "UI design on OpenPencil: edit .fig designs in your workspace; the agent's changes appear on the canvas directly and you can undo them. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.0.2",
-      "requiredCapabilities": ["state", "workspace", "panels", "browser.wasm"],
+      "recommendedVersion": "0.0.8",
+      "requiredCapabilities": ["state", "workspace", "workspace.assets", "panels", "messages", "browser.wasm", "workspace.binary", "tool.images"],
       "reviewed": "The tool set is deliberately small. Agent changes apply directly as new revisions; undoing one (revert), saving, syncing and locking stay human-only. accept/reject remain for proposals stored by older builds. import turns a file the person picked (.fig/.jam/.pen/.drawio) into a new design; upload carries an action input over the 2 MB request limit in chunks (bounded and owned by the uploading session in the plugin). A checkpoint freeze may flush a person's first edits in an empty workspace, which creates their design.",
       "policy": {
         "tools": {
@@ -72,6 +74,7 @@
           ]
         },
         "browser": { "wasm": true },
+        "downloads": { "extensions": ["png", "jpg", "webp", "svg"] },
         "workspace": { "files": [{ "extension": ".fig", "binary": true, "maxBytes": 67108864, "createDirectory": "designs" }] },
         "runtime": { "invokeTimeoutMs": 120000 }
       }
@@ -86,7 +89,7 @@
       },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.2",
-      "requiredCapabilities": ["panels", "jobs", "browser.frames", "browser.media", "tool.images"],
+      "requiredCapabilities": ["panels", "jobs", "workspace.assets", "browser.frames", "browser.media", "tool.images"],
       "policy": {
         "tools": {
           "video_open": "open",
@@ -115,20 +118,32 @@
         },
         "browser": { "media": true, "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
         "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
-        "runtime": { "invokeTimeoutMs": 180000 },
+        "workspace": {
+          "files": [
+            { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "videos" },
+            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "videos" },
+            { "extension": ".vtt", "binary": false, "maxBytes": 2097152, "createDirectory": "videos" },
+            { "extension": ".srt", "binary": false, "maxBytes": 2097152, "createDirectory": "videos" },
+            { "extension": ".ass", "binary": false, "maxBytes": 2097152, "createDirectory": "videos" },
+            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "videos" },
+            { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "videos" }
+          ]
+        },
+        "runtime": { "invokeTimeoutMs": 60000 },
         "downloads": { "extensions": ["mp4", "webm", "wav", "mp3", "vtt", "srt", "ass", "png", "json"], "maxBytes": 67108864 }
       }
     },
     {
       "id": "@chengzhiyi/pi-sheets",
       "name": "Sheets",
+      "icon": "spreadsheet",
       "description": {
         "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。按需安装。",
         "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.0",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
+      "recommendedVersion": "0.1.3",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "workspace.assets", "panels", "messages"],
       "reviewed": "Reviewed hosted v2 spreadsheet plugin built on Apache-2.0 Univer Sheets core (bundled offline, zero external network requests). Five agent tools (sheet_read readonly; sheet_create, sheet_import_csv, sheet_patch, sheet_export write) never silently overwrite human-edited cells; conflict resolution (resolve_proposal), cell lock controls, undo (revert), saving, local file import/export, and chunked upload stay human-only actions. Checkpoint barriers flush pending canvas edits via sync/get/list.",
       "policy": {
         "tools": {
@@ -168,14 +183,14 @@
     {
       "id": "@chengzhiyi/pi-3d",
       "name": "3D Stage",
-      "icon": "design",
+      "icon": "stage3d",
       "description": {
         "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放内置动画、子部件独立操控与点击交互，人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。按需安装。",
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.3",
-      "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"],
+      "recommendedVersion": "0.1.7",
+      "requiredCapabilities": ["state", "workspace", "workspace.binary", "workspace.assets", "panels", "messages", "tool.images", "browser.media"],
       "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {
         "tools": {
@@ -211,17 +226,17 @@
             { "extension": ".jpg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
             { "extension": ".jpeg", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
             { "extension": ".webp", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
-            { "extension": ".hdr", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".hdr", "binary": true, "maxBytes": 33554432, "createDirectory": "scenes" },
             { "extension": ".mp4", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".webm", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
-            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".mp3", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
+            { "extension": ".wav", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".ogg", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".m4a", "binary": true, "maxBytes": 67108864, "createDirectory": "scenes" },
             { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" }
           ]
         },
-        "runtime": { "invokeTimeoutMs": 120000 },
+        "runtime": { "invokeTimeoutMs": 60000 },
         "downloads": { "extensions": ["png", "mp4", "webm", "glb", "pi3d", "json"], "maxBytes": 67108864 },
         "recovery": { "draftPrefix": "pi-3d:", "draftExtension": ".pi3d" }
       }
@@ -229,6 +244,7 @@
     {
       "id": "@chengzhiyi/pi-docs",
       "name": "Docs",
+      "icon": "document",
       "description": {
         "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。按需安装。",
         "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions. Optional download."
@@ -266,7 +282,7 @@
             { "extension": ".md", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
             { "extension": ".markdown", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
             { "extension": ".pidoc", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" },
-            { "extension": ".json", "binary": false, "maxBytes": 16777216, "createDirectory": "docs" }
+            { "extension": ".json", "binary": false, "maxBytes": 4194304, "createDirectory": "docs" }
           ]
         },
         "runtime": { "invokeTimeoutMs": 60000 },

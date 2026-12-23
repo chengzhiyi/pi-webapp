@@ -14,6 +14,7 @@ export async function snapshotDevPackage(directory: string, staging: string): Pr
   try { packageJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as Record<string, unknown>; } catch { throw new HostedPluginError("invalid_package", "package.json is not valid JSON"); }
   if (!packageJson || typeof packageJson !== "object" || Array.isArray(packageJson)) throw new HostedPluginError("invalid_package", "package.json must be an object");
   const files: Array<[string, string]> = [];
+  const pending: string[] = [];
   let count = 0, total = 0;
   async function walk(relative: string, depth: number): Promise<void> {
     if (depth > 16) throw new HostedPluginError("invalid_package", "Package directory nesting limit exceeded");
@@ -22,13 +23,7 @@ export async function snapshotDevPackage(directory: string, staging: string): Pr
       if (++count > RESOURCE_LIMITS.files) throw new HostedPluginError("invalid_package", "Too many package entries");
       if (entry.isDirectory()) { await walk(child, depth + 1); continue; }
       if (!entry.isFile()) throw new HostedPluginError("invalid_package", `Links and non-regular files are forbidden: ${child}`);
-      const bytes = await regularFile(root, child, RESOURCE_LIMITS.js);
-      total += bytes.length;
-      if (total > RESOURCE_LIMITS.total) throw new HostedPluginError("invalid_package", "Resource budget exceeded");
-      const target = join(staging, child);
-      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
-      files.push([child, sha256(bytes)]);
+      pending.push(child);
     }
   }
   let info: Awaited<ReturnType<typeof lstat>>;
@@ -38,6 +33,28 @@ export async function snapshotDevPackage(directory: string, staging: string): Pr
   }
   if (!info.isDirectory()) throw new HostedPluginError("invalid_package", "dist must be a real directory");
   await walk("dist", 0);
+  const createdDirs = new Set<string>();
+  const ensureDir = async (dir: string) => {
+    if (createdDirs.has(dir)) return;
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    createdDirs.add(dir);
+  };
+  let cursor = 0;
+  const concurrency = Math.min(8, Math.max(1, pending.length));
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= pending.length) return;
+      const child = pending[index]!;
+      const bytes = await regularFile(root, child, RESOURCE_LIMITS.js);
+      total += bytes.length;
+      if (total > RESOURCE_LIMITS.total) throw new HostedPluginError("invalid_package", "Resource budget exceeded");
+      const target = join(staging, child);
+      await ensureDir(dirname(target));
+      await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
+      files.push([child, sha256(bytes)]);
+    }
+  }));
   const { version: _version, ...identity } = packageJson;
   files.sort((a, b) => a[0].localeCompare(b[0]));
   return { contentHash: sha256(JSON.stringify({ package: identity, files })), packageJson };

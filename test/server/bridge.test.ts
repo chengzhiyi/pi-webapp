@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -958,4 +960,223 @@ test("proxied/remote directory requests fall back to web browse and reject host-
     assert.deepEqual(await quickChat.json(), { accepted: true, sessionId: "scratch-session-1" });
     assert.equal(quickChats, 1);
   } finally { await bridge.close(); }
+});
+
+test("workspace-assets blobs and workflow-jobs routes enforce Origin, Content-Type, restart barrier, and safe URI decoding", async () => {
+  const payload = Buffer.from("verified-blob-bytes", "utf8");
+  const hash = createHash("sha256").update(payload).digest("hex");
+  let releaseRestart: (() => void) | undefined;
+  let restartEnteredResolve: (() => void) | undefined;
+  const restartEntered = new Promise<void>(resolve => { restartEnteredResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async putWorkspaceBlob(sha, _sessionId, bytes) {
+        return { ok: true, sha256: sha, bytes: bytes.length };
+      },
+      async workflowJobDispatch(input) {
+        return { jobId: "wfjob_ok", input };
+      },
+      async workflowJobStatus(jobId) {
+        return { jobId, state: "running" };
+      },
+      async workflowJobCancel(jobId) {
+        return { jobId, state: "cancelled" };
+      },
+    },
+    selfUpdate: {
+      async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true }; },
+      async runningVersion() { return "0.1.0"; },
+      async prepare() { return { version: "0.2.0", launcher: "/validated/launcher.mjs" }; },
+      async requestRestart() {
+        restartEnteredResolve?.();
+        await new Promise<void>(resolve => { releaseRestart = resolve; });
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const auth = { Authorization: `Bearer ${url.hash.slice(1)}` };
+    const sameOriginJson = { ...auth, "Content-Type": "application/json", Origin: url.origin };
+
+    // 1. Foreign Origin is rejected with 403 on all 3 POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: "https://evil.example", "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({}),
+    })).status, 403);
+
+    // 2. Non-JSON Content-Type is rejected with 415 on JSON workflow-jobs POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 415);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: "{}",
+    })).status, 415);
+
+    // 3. Valid requests succeed (binary blob upload + JSON workflow-jobs)
+    const blobOk = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    });
+    assert.equal(blobOk.status, 200);
+    assert.deepEqual(await blobOk.json(), { ok: true, sha256: hash, bytes: payload.length });
+
+    const dispatchOk = await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    });
+    assert.equal(dispatchOk.status, 200);
+
+    const cancelOk = await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(cancelOk.status, 200);
+
+    // 4. Malformed percent-encoding returns 400 (never 500)
+    const badStatus = await fetch(`${url.origin}/api/workflow-jobs/%E0%A4%A`, { headers: auth });
+    assert.equal(badStatus.status, 400);
+    const badCancel = await fetch(`${url.origin}/api/workflow-jobs/%ZZ/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(badCancel.status, 400);
+
+    // 5. Restart draining barrier returns 409 on all 3 POST endpoints
+    const updatePromise = fetch(`${url.origin}/api/update`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    await restartEntered;
+
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    })).status, 409);
+
+    releaseRestart?.();
+    assert.equal((await updatePromise).status, 202);
+  } finally {
+    releaseRestart?.();
+    await bridge.close();
+  }
+});
+
+test("GET /api/workspace-assets/blobs/:hash destroys stream and closes FileHandle when client aborts mid-download", async () => {
+  const hash = "a".repeat(64);
+  let streamDestroyed = false;
+  let handleClosed = false;
+  let handleClosedResolve: (() => void) | undefined;
+  const handleClosedPromise = new Promise<void>(resolve => { handleClosedResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async openWorkspaceBlob() {
+        let pushedFirst = false;
+        const stream = new Readable({
+          read() {
+            if (!pushedFirst) {
+              pushedFirst = true;
+              this.push(Buffer.alloc(1024, 0x41));
+            }
+            // Hold open to simulate an in-flight large blob download
+          },
+          destroy(_err, cb) {
+            streamDestroyed = true;
+            cb(null);
+          },
+        });
+        const fakeHandle = {
+          createReadStream: () => stream,
+          close: async () => {
+            handleClosed = true;
+            handleClosedResolve?.();
+          },
+        };
+        return {
+          handle: fakeHandle as never,
+          size: 1024 * 1024,
+          mime: "application/octet-stream",
+        };
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const controller = new AbortController();
+    const res = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    const firstChunk = await reader.read();
+    assert.equal(firstChunk.done, false);
+
+    // Abort mid-download
+    controller.abort();
+    await reader.cancel().catch(() => {});
+
+    await Promise.race([
+      handleClosedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for FileHandle.close()")), 2000)),
+    ]);
+    assert.equal(streamDestroyed, true, "read stream must be destroyed on client abort");
+    assert.equal(handleClosed, true, "FileHandle must be closed on client abort");
+  } finally {
+    await bridge.close();
+  }
 });

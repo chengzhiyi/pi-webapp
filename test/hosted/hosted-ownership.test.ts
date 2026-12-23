@@ -7,6 +7,8 @@ import { mkdtemp, readFile, rm, writeFile, symlink, link, open } from "node:fs/p
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireStorageOwnership, OWNERSHIP_MARKER, withStorageLock } from "../../src/server/plugins/hosted/state/storage.ts";
+import { HostedPluginManager } from "../../src/server/plugins/hosted/lifecycle/manager.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 
 async function holder(root: string, name: string) {
   const child = fork(new URL("../helpers/hosted-ownership-holder.ts", import.meta.url), [root, name], {
@@ -135,4 +137,128 @@ test("ownership databases reject symlinks and multiple hard links without follow
     await assert.rejects(acquireStorageOwnership(root, "runtime"), { code: "invalid_storage" });
     assert.equal(await readFile(target, "utf8"), "retained");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("same-process withStorageLock queues fairly past 2s without false storage_busy while preserving cross-process protection", { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "hosted-local-fifo-"));
+  try {
+    const order: number[] = [];
+    let enteredFirst!: () => void;
+    const firstEntered = new Promise<void>(resolve => { enteredFirst = resolve; });
+
+    // Hold the lock for 2200ms (> default 2000ms cross-process timeout) inside the SAME process.
+    const first = withStorageLock(root, async () => {
+      order.push(0);
+      enteredFirst();
+      await new Promise(resolve => setTimeout(resolve, 2200));
+    });
+    await firstEntered;
+
+    // Concurrent same-process callers using default timeout must wait in FIFO order and succeed.
+    const waiters = [1, 2, 3, 4].map(id => withStorageLock(root, async () => {
+      order.push(id);
+      return id;
+    }));
+    const values = await Promise.all([first, ...waiters]);
+    assert.deepEqual(values.slice(1), [1, 2, 3, 4]);
+    assert.deepEqual(order, [0, 1, 2, 3, 4], "same-process waiters must execute in strict FIFO order");
+
+    // Cross-process contention must STILL fail promptly with storage_busy for all concurrent local callers.
+    const external = await holder(root, "transaction");
+    try {
+      assert.equal(external.message.owned, true);
+      const started = Date.now();
+      const results = await Promise.allSettled([
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+      ]);
+      const elapsed = Date.now() - started;
+      for (const r of results) {
+        assert.equal(r.status, "rejected");
+        assert.equal((r.reason as { code?: string }).code, "storage_busy");
+      }
+      assert.ok(elapsed < 4500, `concurrent local waiters under external contention should share timeout window, took ${elapsed}ms`);
+    } finally {
+      external.child.kill("SIGKILL");
+      await external.closed;
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("single-host high-concurrency manager.inventory() never returns storage_busy during long package lock or lifecycle writes", { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "hosted-inventory-concurrency-"));
+  const { build } = await import("esbuild");
+  const { integrationFixture, hostedId } = await import("../helpers/hosted-integration-fixture.ts");
+  const workerEntry = join(root, "worker.mjs");
+  await build({
+    entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname],
+    outfile: workerEntry,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+  const pkgFixture = integrationFixture("0.1.0");
+  const manager = new HostedPluginManager({
+    root,
+    hostVersion: "0.1.29",
+    workerEntry,
+    catalog: OFFICIAL_PLUGINS,
+    fetch: (async (url: string | URL | Request) =>
+      String(url).endsWith(".tgz")
+        ? new Response(new Uint8Array(pkgFixture.bytes))
+        : new Response(JSON.stringify({ versions: { "0.1.0": pkgFixture.release } }))
+    ) as typeof fetch,
+    hooks: () => ({ canSwitch: () => true, freeze: async () => {}, resume: async () => {}, committed: async () => {} }),
+  });
+
+  try {
+    await manager.start();
+    let stopPolling = false;
+    let pollCount = 0;
+    const pollErrors: unknown[] = [];
+    const pollers = Array.from({ length: 4 }, () => (async () => {
+      while (!stopPolling) {
+        try {
+          const snap = await manager.inventory();
+          assert.ok(Array.isArray(snap.plugins) && snap.plugins.length > 0);
+          pollCount++;
+        } catch (error) {
+          pollErrors.push(error);
+        }
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+    })());
+
+    try {
+      // 1. Hold packages storage lock > 2s (simulating heavy archive extraction/hashing).
+      let lockHeld!: () => void;
+      const held = new Promise<void>(resolve => { lockHeld = resolve; });
+      const longWrite = withStorageLock(manager.installer.root, async () => {
+        lockHeld();
+        await new Promise(resolve => setTimeout(resolve, 2200));
+      });
+      await held;
+      const readsDuringLockBefore = pollCount;
+      await longWrite;
+      assert.ok(pollCount > readsDuringLockBefore + 5, "read-only inventory() must keep serving without blocking on packages write lock");
+
+      // 2. Run real install -> enable -> disable lifecycle while concurrent inventory() pollers hammer the manager.
+      await manager.manage(hostedId, "install");
+      await manager.manage(hostedId, "enable");
+      await manager.manage(hostedId, "disable");
+    } finally {
+      stopPolling = true;
+      await Promise.all(pollers);
+    }
+
+    assert.deepEqual(pollErrors, [], `single-host inventory() must never fail with storage_busy: ${pollErrors.map(String).join("; ")}`);
+    assert.ok(pollCount >= 20, `expected high-concurrency read polls to complete, got ${pollCount}`);
+  } finally {
+    await manager.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
 });

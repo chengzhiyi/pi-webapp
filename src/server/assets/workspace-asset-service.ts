@@ -63,8 +63,19 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".csv": "text/csv; charset=utf-8",
   ".fig": "application/octet-stream",
   ".json": "application/json",
+  ".txt": "text/plain; charset=utf-8",
+  ".mov": "video/quicktime",
   ".pdf": "application/pdf",
 };
+
+export function inferAssetMime(relativePath: string): string {
+  const ext = extname(relativePath).toLowerCase();
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+export function inferAssetCategory(relativePath: string): string {
+  return inferCategory(relativePath, extname(relativePath).toLowerCase());
+}
 
 export interface WorkspaceAssetServiceOptions {
   maxCasBytes?: number;
@@ -93,10 +104,10 @@ function inferCategory(relativePath: string, ext: string): string {
   if (lower.includes("/scenes/") || ext === ".pi3d") return "scene";
   if (lower.includes("/props/") || ext === ".glb" || ext === ".gltf" || ext === ".obj" || ext === ".stl") return "model";
   if (ext === ".excalidraw" || ext === ".fig") return "storyboard";
-  if (ext === ".mp4" || ext === ".webm") return "video";
+  if (ext === ".mp4" || ext === ".webm" || ext === ".mov") return "video";
   if (ext === ".mp3" || ext === ".wav" || ext === ".ogg" || ext === ".m4a") return "audio";
-  if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif") return "image";
-  if (ext === ".md" || ext === ".markdown" || ext === ".pidoc") return "document";
+  if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".gif" || ext === ".svg") return "image";
+  if (ext === ".md" || ext === ".markdown" || ext === ".pidoc" || ext === ".txt") return "document";
   if (ext === ".pisheet" || ext === ".xlsx" || ext === ".csv") return "sheet";
   if (ext === ".canvas") return "workflow";
   return "asset";
@@ -194,6 +205,45 @@ export class WorkspaceAssetService {
       }
     }
     return target;
+  }
+
+  /**
+   * Validates that every existing segment along `relativePath` (both parent directories and the
+   * target file itself if present) stays within `root` and contains no symlinks or wrong file types.
+   * Missing trailing parent directories or a missing target file are permitted so rollback can recreate them.
+   */
+  private async resolveSafeWriteTarget(root: string, relativePath: string): Promise<string> {
+    const safe = this.assertSafeRelativePath(relativePath);
+    const dest = resolve(root, safe);
+    const rel = relative(root, dest);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new HostedPluginError("invalid_path", "Snapshot path escapes workspace", { status: 403 });
+    }
+    let current = root;
+    const parts = rel.split(sep);
+    for (let i = 0; i < parts.length; i++) {
+      current = join(current, parts[i]!);
+      let info: Awaited<ReturnType<typeof lstat>>;
+      try {
+        info = await lstat(current);
+      } catch (error) {
+        if (isMissing(error)) break;
+        throw error;
+      }
+      if (info.isSymbolicLink()) {
+        throw new HostedPluginError("invalid_path", "Symlinks are forbidden in workspace asset paths", { status: 403 });
+      }
+      if (i < parts.length - 1 ? !info.isDirectory() : !info.isFile()) {
+        throw new HostedPluginError(
+          "invalid_path",
+          i < parts.length - 1
+            ? "Workspace asset parent path must be a directory"
+            : "Workspace asset path must resolve to a regular file",
+          { status: 403 },
+        );
+      }
+    }
+    return dest;
   }
 
   private async readManifestUnlocked(root: string, workspaceId: string): Promise<WorkspaceAssetManifest> {
@@ -294,6 +344,34 @@ export class WorkspaceAssetService {
     }
   }
 
+  private async hashFileContentUnlocked(target: string, knownSize?: number): Promise<{ sha256: string; bytes: number }> {
+    if (knownSize !== undefined && knownSize <= 4 * 1024 * 1024) {
+      const bytes = await readFile(target);
+      if (bytes.length > this.maxIndexFileBytes) {
+        throw new HostedPluginError("file_too_large", "Workspace file exceeds asset index limit", { status: 413 });
+      }
+      return { sha256: sha256Buffer(bytes), bytes: bytes.length };
+    }
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const hash = createHash("sha256");
+      let bytes = 0;
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      while (true) {
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) break;
+        bytes += bytesRead;
+        if (bytes > this.maxIndexFileBytes) {
+          throw new HostedPluginError("file_too_large", "Workspace file exceeds asset index limit", { status: 413 });
+        }
+        hash.update(chunk.subarray(0, bytesRead));
+      }
+      return { sha256: hash.digest("hex"), bytes };
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
   private async hashFileUnlocked(target: string): Promise<{ sha256: string; bytes: number; mtimeMs: number }> {
     const info = await lstat(target);
     if (info.isSymbolicLink() || !info.isFile()) {
@@ -302,24 +380,33 @@ export class WorkspaceAssetService {
     if (info.size > this.maxIndexFileBytes) {
       throw new HostedPluginError("file_too_large", "Workspace file exceeds asset index limit", { status: 413 });
     }
-    const bytes = await readFile(target);
-    return { sha256: sha256Buffer(bytes), bytes: bytes.length, mtimeMs: Math.round(info.mtimeMs) };
+    const { sha256, bytes } = await this.hashFileContentUnlocked(target, info.size);
+    return { sha256, bytes, mtimeMs: Math.round(info.mtimeMs) };
   }
 
   private async scanWorkspaceUnlocked(root: string, manifest: WorkspaceAssetManifest): Promise<boolean> {
     const existingByPath = new Map(manifest.assets.map(a => [a.path, a]));
     const discovered = new Set<string>();
     let changed = false;
+    let truncated = false;
     let scannedDirs = 0;
-    let queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
 
-    while (queue.length && discovered.size < MAX_SCAN_ENTRIES) {
+    while (queue.length) {
+      if (discovered.size >= MAX_SCAN_ENTRIES) {
+        truncated = true;
+        break;
+      }
       const { dir, depth } = queue.shift()!;
-      if (++scannedDirs > MAX_SCAN_DIRS) break;
+      if (++scannedDirs > MAX_SCAN_DIRS) {
+        truncated = true;
+        break;
+      }
       let names: string[];
       try {
         names = await readdir(dir);
       } catch {
+        truncated = true;
         continue;
       }
       names.sort();
@@ -330,20 +417,24 @@ export class WorkspaceAssetService {
         if (!info || info.isSymbolicLink()) continue;
         if (info.isDirectory()) {
           if (depth < MAX_SCAN_DEPTH) queue.push({ dir: full, depth: depth + 1 });
+          else truncated = true;
           continue;
         }
         if (!info.isFile() || info.size > this.maxIndexFileBytes) continue;
         const rel = relative(root, full).split(sep).join("/");
         if (rel === MANIFEST_REL_PATH) continue;
+        if (discovered.size >= MAX_SCAN_ENTRIES) {
+          truncated = true;
+          break;
+        }
         discovered.add(rel);
         const prev = existingByPath.get(rel);
-        const mtimeMs = Math.round(info.mtimeMs);
-        if (prev && prev.origin.kind === "local" && prev.bytes === info.size && prev.updatedAt >= mtimeMs) {
+        const hashed = await this.hashFileContentUnlocked(full, info.size).catch(() => null);
+        if (!hashed) continue;
+        if (prev && prev.origin.kind === "local" && prev.bytes === hashed.bytes && prev.sha256 === hashed.sha256) {
           continue;
         }
-        const raw = await readFile(full).catch(() => null);
-        if (!raw) continue;
-        const hash = sha256Buffer(raw);
+        const mtimeMs = Math.round(info.mtimeMs);
         const ext = extname(rel).toLowerCase();
         const entry: WorkspaceAssetEntry = {
           assetId: prev?.assetId ?? deriveAssetId(rel),
@@ -351,9 +442,9 @@ export class WorkspaceAssetService {
           title: prev?.title ?? basename(rel),
           category: prev?.category ?? inferCategory(rel, ext),
           mime: MIME_BY_EXT[ext] ?? "application/octet-stream",
-          bytes: raw.length,
-          sha256: hash,
-          ...(prev?.proxyPoster && prev.sha256 === hash ? { proxyPoster: prev.proxyPoster } : {}),
+          bytes: hashed.bytes,
+          sha256: hashed.sha256,
+          ...(prev?.proxyPoster && prev.sha256 === hashed.sha256 ? { proxyPoster: prev.proxyPoster } : {}),
           origin: { kind: "local", ownerNode: "local", sourceUri: null },
           updatedAt: Math.max(mtimeMs, Date.now()),
         };
@@ -363,9 +454,41 @@ export class WorkspaceAssetService {
     }
 
     // Drop stale local entries whose file disappeared on disk; keep remote entries intact.
+    // If BFS was truncated (hit entry/depth/dir cap), verify each unseen local entry individually
+    // so previously indexed assets outside the scanned prefix are preserved while still alive.
     for (const [path, entry] of [...existingByPath]) {
-      if (entry.origin.kind === "local" && !discovered.has(path)) {
+      if (entry.origin.kind !== "local" || discovered.has(path)) continue;
+      if (!truncated) {
         existingByPath.delete(path);
+        changed = true;
+        continue;
+      }
+      const target = await this.resolveRegularFile(root, path).catch(() => null);
+      if (!target) {
+        existingByPath.delete(path);
+        changed = true;
+        continue;
+      }
+      const hashed = await this.hashFileUnlocked(target).catch(() => null);
+      if (!hashed) {
+        existingByPath.delete(path);
+        changed = true;
+        continue;
+      }
+      if (hashed.sha256 !== entry.sha256 || hashed.bytes !== entry.bytes) {
+        const ext = extname(path).toLowerCase();
+        const updated: WorkspaceAssetEntry = {
+          assetId: entry.assetId,
+          path,
+          title: entry.title,
+          category: entry.category,
+          mime: MIME_BY_EXT[ext] ?? "application/octet-stream",
+          bytes: hashed.bytes,
+          sha256: hashed.sha256,
+          origin: entry.origin,
+          updatedAt: Math.max(hashed.mtimeMs, Date.now()),
+        };
+        existingByPath.set(path, updated);
         changed = true;
       }
     }
@@ -415,7 +538,7 @@ export class WorkspaceAssetService {
         try {
           const target = await this.resolveRegularFile(root, safe);
           const { sha256, bytes, mtimeMs } = await this.hashFileUnlocked(target);
-          if (!existing || existing.sha256 !== sha256 || existing.bytes !== bytes) {
+          if (!existing || existing.origin.kind !== "local" || existing.sha256 !== sha256 || existing.bytes !== bytes) {
             const ext = extname(safe).toLowerCase();
             const updated: WorkspaceAssetEntry = {
               assetId: existing?.assetId ?? deriveAssetId(safe),
@@ -436,7 +559,14 @@ export class WorkspaceAssetService {
           return toAssetView(existing);
         } catch (error) {
           if (error instanceof HostedPluginError && error.code === "not_found") {
-            return existing ? toAssetView(existing) : null;
+            if (existing?.origin.kind === "remote") {
+              return toAssetView(existing);
+            }
+            if (existing) {
+              manifest.assets = manifest.assets.filter(a => a.path !== safe);
+              await this.writeManifestUnlocked(root, manifest);
+            }
+            return null;
           }
           throw error;
         }
@@ -636,6 +766,7 @@ export class WorkspaceAssetService {
       const restored: string[] = [];
       const skipped: string[] = [];
 
+      const plan: Array<{ safe: string; blobPath: string; dest: string }> = [];
       for (const entry of Object.values(snap.entries)) {
         const safe = this.assertSafeRelativePath(entry.path);
         if (preserve.has(safe)) {
@@ -648,18 +779,32 @@ export class WorkspaceAssetService {
           skipped.push(safe);
           continue;
         }
-        const dest = resolve(root, safe);
-        const rel = relative(root, dest);
-        if (!rel || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        const dest = await this.resolveSafeWriteTarget(root, safe);
+        plan.push({ safe, blobPath, dest });
+      }
+
+      for (const { safe, blobPath, dest } of plan) {
+        const parentDir = dirname(dest);
+        await mkdir(parentDir, { recursive: true });
+        const realParent = await realpath(parentDir);
+        if (realParent !== root && !realParent.startsWith(`${root}${sep}`)) {
           throw new HostedPluginError("invalid_path", "Snapshot path escapes workspace", { status: 403 });
         }
-        await mkdir(dirname(dest), { recursive: true });
-        // Preserve current on-disk file in CAS before replacing it so rollback itself is reversible.
-        const current = await readFile(dest).catch(() => null);
-        if (current) {
-          await this.writeCasBlobUnlocked(root, sha256Buffer(current), current);
+        const currentInfo = await lstat(dest).catch(() => null);
+        if (currentInfo?.isSymbolicLink()) {
+          throw new HostedPluginError("invalid_path", "Symlinks are forbidden in workspace asset paths", { status: 403 });
         }
-        const tmp = join(dirname(dest), `.restore-${randomUUID()}.tmp`);
+        if (currentInfo && !currentInfo.isFile()) {
+          throw new HostedPluginError("invalid_path", "Workspace asset path must resolve to a regular file", { status: 403 });
+        }
+        // Preserve current on-disk file in CAS before replacing it so rollback itself is reversible.
+        if (currentInfo?.isFile()) {
+          const current = await readFile(dest).catch(() => null);
+          if (current) {
+            await this.writeCasBlobUnlocked(root, sha256Buffer(current), current);
+          }
+        }
+        const tmp = join(realParent, `.restore-${randomUUID()}.tmp`);
         await copyFile(blobPath, tmp);
         await rename(tmp, dest);
         restored.push(safe);

@@ -119,7 +119,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
-    "@chengzhiyi/pi-web-protocol": "0.3.0",
+    "@chengzhiyi/pi-web-protocol": "0.3.5",
     "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
