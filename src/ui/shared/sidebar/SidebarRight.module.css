@@ -99,9 +99,11 @@
 
 /* macOS fullscreen/focus: when the left sidebar is collapsed to the 56px rail
    (or 0px on narrow viewports), the first pane's tab strip must clear both the
-   traffic lights (x 14..66) and the fixed sidebar toggle (x 80..108). */
-:global([data-desktop-titlebar='macos'][data-sidebar-collapsed]) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0']),
-:global([data-desktop-titlebar='macos'][data-sidebar-collapsed]) .panel[data-sidebar-right-panel='focus'] :global([data-dockkit-host='dock'][data-dockkit-column='0']),
+   traffic lights (x 14..66) and the fixed sidebar toggle (x 80..108). In native
+   window fullscreen the toggle moves inside the 56px rail, so only the 0px
+   narrow state needs extra inset. */
+:global([data-desktop-titlebar='macos']:not([data-window-fullscreen])[data-sidebar-collapsed]) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0']),
+:global([data-desktop-titlebar='macos']:not([data-window-fullscreen])[data-sidebar-collapsed]) .panel[data-sidebar-right-panel='focus'] :global([data-dockkit-host='dock'][data-dockkit-column='0']),
 :global([data-desktop-titlebar='macos'][data-sidebar-zero]) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0']),
 :global([data-desktop-titlebar='macos'][data-sidebar-zero]) .panel[data-sidebar-right-panel='focus'] :global([data-dockkit-host='dock'][data-dockkit-column='0']) {
   --dsh-dockkit-strip-inline-start: calc(16px + var(--piw-header-leading-inset, 0px));

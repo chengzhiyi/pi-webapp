@@ -26,6 +26,7 @@ export interface HubState {
   capabilities: HubCapabilityView | null;
   irohNodeId: string | null;
   autoStartRemoteLink: boolean;
+  diagnosticsEnabled?: boolean;
   lastSyncedAt: string | null;
 }
 
@@ -88,6 +89,7 @@ function parseHubState(raw: unknown): HubState | null {
   if (user === undefined || capabilities === undefined) return null;
   if (raw.irohNodeId !== undefined && !isNullableString(raw.irohNodeId)) return null;
   if (raw.autoStartRemoteLink !== undefined && typeof raw.autoStartRemoteLink !== "boolean") return null;
+  if (raw.diagnosticsEnabled !== undefined && typeof raw.diagnosticsEnabled !== "boolean") return null;
   if (raw.lastSyncedAt !== undefined && !isNullableString(raw.lastSyncedAt)) return null;
   return {
     hubUrl: raw.hubUrl,
@@ -96,6 +98,7 @@ function parseHubState(raw: unknown): HubState | null {
     capabilities,
     irohNodeId: raw.irohNodeId ?? null,
     autoStartRemoteLink: raw.autoStartRemoteLink ?? true,
+    diagnosticsEnabled: raw.diagnosticsEnabled ?? true,
     lastSyncedAt: raw.lastSyncedAt ?? null,
   };
 }

@@ -1,7 +1,7 @@
 /**
  * Mirrored browser/server wire DTOs for `pi-assets/v1`, `workflow.jobs`, `openResource`,
  * and the open, vendor-neutral `PeerAdapterContract`.
- * Keep in sync with `@chengzhiyi/pi-web-protocol/src/workflow-assets.ts`.
+ * Keep in sync with `@chengzhiyi/pi-web-protocol/src/workflow-assets.ts` (published in 0.3.6+).
  */
 
 export const WORKSPACE_ASSETS_SCHEMA = "pi-assets/v1" as const;

@@ -373,19 +373,19 @@
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
 }
 
-/* The chip: a 28px tab whose title runs to the right inset. The close
-   control is not in the flow — it sits over the title's last 14px and shows
-   while the chip is active, hovered, or holds focus — so a chip is the same
-   width with and without it and nothing shifts on hover. */
+/* The chip: a 28px tab whose title stays fully readable whenever the strip has
+   room, reserving inline-end padding for the 20px close control so the close
+   glyph never overlaps or prematurely masks short titles. Quiet and floating
+   chips have no close control and keep symmetric padding. */
 .tab {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   align-items: center;
-  min-width: 80px;
-  max-width: 170px;
+  min-width: 68px;
+  max-width: min(220px, 100%);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 28px 0 10px;
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: 1;
@@ -396,15 +396,18 @@
   user-select: none;
 }
 
+.tab.tabQuiet,
+.tab.floatTitle {
+  padding: 0 10px;
+}
+
 /* A flex row with a 5px gap, so an embedder's leading glyph (`renderTabTitle`)
    centres on the text's line rather than sitting on its baseline and keeps
    one distance from it. The clip is horizontal in intent; the line box must
    hold the descenders it would otherwise cut, hence a line-height above the
-   chip's own 1. No ellipsis: a title wider than its box (`TabTitle` sets
-   `data-dockkit-tab-clipped`) fades out over its last 16px instead. A mask on
-   the title rather than a painted gradient: the chip's fill is bare,
-   translucent hover, or the active tag colour, and a mask matches every one
-   without naming it. */
+   chip's own 1. Only a title that actually overflows its box (`TabTitle` sets
+   `data-dockkit-tab-clipped`) fades out over its last 16px — short titles stay
+   crisp and unclipped alongside the close control. */
 .tabTitle {
   display: flex;
   flex: 1 1 auto;
@@ -417,18 +420,6 @@
 
 .tabTitle[data-dockkit-tab-clipped] {
   mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-}
-
-/* While the close shows, the title is gone under the close's circle and fades
-   out over the 16px before it: the circle spans the chip's last 24px and the
-   title ends 10px inside the chip, so the title's last 14px are under it.
-   Later than the clipped mask, so a clipped chip showing its close fades
-   under the close. A floating panel's header chip has no close, so it keeps
-   the clipped mask alone. */
-.tab:not(.floatTitle):hover .tabTitle,
-.tab:not(.floatTitle):focus-within .tabTitle,
-.tabActive .tabTitle {
-  mask-image: linear-gradient(to right, black calc(100% - 30px), transparent calc(100% - 14px));
 }
 
 /* A 20px icon button inset 4px from the chip's end, holding a 14px glyph in

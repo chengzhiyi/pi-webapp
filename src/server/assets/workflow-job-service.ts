@@ -11,9 +11,14 @@ import type {
   WorkflowJobView,
 } from "#contracts/workspace-assets.ts";
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
-import type { WorkspaceAssetService } from "./workspace-asset-service.ts";
+import { inferAssetCategory, inferAssetMime, type WorkspaceAssetService } from "./workspace-asset-service.ts";
 
 export const WORKFLOW_JOB_PREFIX = "wfjob_" as const;
+const DEFAULT_JOB_TTL_MS = 60 * 60_000;
+
+function isTerminalState(state: WorkflowJobState): boolean {
+  return state === "done" || state === "failed" || state === "cancelled";
+}
 
 export function isWorkflowJobId(value: unknown): value is string {
   return typeof value === "string" && value.startsWith(WORKFLOW_JOB_PREFIX);
@@ -33,6 +38,8 @@ export interface WorkflowJobServiceOptions {
   ): Promise<unknown>;
   /** Optional open Peer Adapter client for remote peer discovery & job delegation (undefined = pure local mode). */
   peerAdapter?: PeerAdapterContract;
+  /** Retention window for completed/failed/cancelled jobs before eviction from memory (default: 60 minutes). */
+  jobTtlMs?: number;
 }
 
 interface TrackedJob {
@@ -41,6 +48,8 @@ interface TrackedJob {
   workspaceId: string;
   abort?: AbortController;
   remotePeerId?: string;
+  remoteJobId?: string;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
 function extractOutputPaths(result: unknown): string[] {
@@ -94,11 +103,24 @@ function extractPosters(result: unknown): WorkflowJobPosterPush[] {
 export class WorkflowJobService {
   private readonly options: WorkflowJobServiceOptions;
   private readonly jobs = new Map<string, TrackedJob>();
+  private readonly jobTtlMs: number;
   private peerAdapter?: PeerAdapterContract;
 
   constructor(options: WorkflowJobServiceOptions) {
     this.options = options;
+    this.jobTtlMs = options.jobTtlMs ?? DEFAULT_JOB_TTL_MS;
     this.peerAdapter = options.peerAdapter;
+  }
+
+  private scheduleCleanupIfTerminal(tracked: TrackedJob): void {
+    if (!isTerminalState(tracked.view.state) || tracked.cleanupTimer) return;
+    const timer = setTimeout(() => {
+      if (this.jobs.get(tracked.view.jobId) === tracked) {
+        this.jobs.delete(tracked.view.jobId);
+      }
+    }, this.jobTtlMs);
+    timer.unref();
+    tracked.cleanupTimer = timer;
   }
 
   setPeerAdapter(adapter: PeerAdapterContract | undefined): void {
@@ -150,10 +172,19 @@ export class WorkflowJobService {
         params,
         inputManifest: inputs,
       });
-      const jobId = isWorkflowJobId(remoteView.jobId) ? remoteView.jobId : `${WORKFLOW_JOB_PREFIX}${remoteView.jobId}`;
+      const remoteJobId = remoteView.jobId;
+      const jobId = isWorkflowJobId(remoteJobId) ? remoteJobId : `${WORKFLOW_JOB_PREFIX}${remoteJobId}`;
       const view: WorkflowJobView = { ...remoteView, jobId, targetNode };
-      this.jobs.set(jobId, { view, cwd: scope.cwd, workspaceId: scope.workspaceId, remotePeerId: targetNode });
+      const tracked: TrackedJob = {
+        view,
+        cwd: scope.cwd,
+        workspaceId: scope.workspaceId,
+        remotePeerId: targetNode,
+        remoteJobId,
+      };
+      this.jobs.set(jobId, tracked);
       await this.ingestRemoteCompletion(scope.cwd, scope.workspaceId, targetNode, view);
+      this.scheduleCleanupIfTerminal(tracked);
       return structuredClone(view);
     }
 
@@ -220,7 +251,7 @@ export class WorkflowJobService {
       tracked.view.endedAt = Date.now();
       tracked.view.error = error instanceof Error ? error.message : String(error);
     } finally {
-      setTimeout(() => this.jobs.delete(tracked.view.jobId), 60 * 60_000).unref();
+      this.scheduleCleanupIfTerminal(tracked);
     }
   }
 
@@ -231,8 +262,8 @@ export class WorkflowJobService {
       await this.options.assets.upsertRemoteAsset(cwd, workspaceId, {
         path: out.path,
         title: out.path.split("/").at(-1) ?? out.path,
-        category: out.path.endsWith(".mp4") || out.path.endsWith(".webm") ? "video" : "asset",
-        mime: out.path.endsWith(".mp4") ? "video/mp4" : "application/octet-stream",
+        category: inferAssetCategory(out.path),
+        mime: inferAssetMime(out.path),
         bytes: out.bytes,
         sha256: out.sha256,
         origin: { kind: "remote", ownerNode: peerId, sourceUri: null },
@@ -249,9 +280,10 @@ export class WorkflowJobService {
       throw new HostedPluginError("not_found", `No such workflow job: ${jobId}`, { status: 404 });
     }
     if (tracked.remotePeerId && this.peerAdapter && (tracked.view.state === "queued" || tracked.view.state === "running")) {
-      const updated = await this.peerAdapter.jobStatus(tracked.remotePeerId, jobId);
+      const updated = await this.peerAdapter.jobStatus(tracked.remotePeerId, tracked.remoteJobId ?? jobId);
       tracked.view = { ...updated, jobId, targetNode: tracked.remotePeerId };
       await this.ingestRemoteCompletion(scope.cwd, scope.workspaceId, tracked.remotePeerId, tracked.view);
+      this.scheduleCleanupIfTerminal(tracked);
     }
     return structuredClone(tracked.view);
   }
@@ -262,8 +294,10 @@ export class WorkflowJobService {
       throw new HostedPluginError("not_found", `No such workflow job: ${jobId}`, { status: 404 });
     }
     if (tracked.remotePeerId && this.peerAdapter) {
-      const updated = await this.peerAdapter.cancelJob(tracked.remotePeerId, jobId);
+      const updated = await this.peerAdapter.cancelJob(tracked.remotePeerId, tracked.remoteJobId ?? jobId);
       tracked.view = { ...updated, jobId, targetNode: tracked.remotePeerId };
+      await this.ingestRemoteCompletion(scope.cwd, scope.workspaceId, tracked.remotePeerId, tracked.view);
+      this.scheduleCleanupIfTerminal(tracked);
       return structuredClone(tracked.view);
     }
     if (tracked.view.state === "queued" || tracked.view.state === "running") {
@@ -271,6 +305,7 @@ export class WorkflowJobService {
       tracked.view.progress = "Cancelled";
       tracked.view.endedAt = Date.now();
       tracked.abort?.abort();
+      this.scheduleCleanupIfTerminal(tracked);
     }
     return structuredClone(tracked.view);
   }

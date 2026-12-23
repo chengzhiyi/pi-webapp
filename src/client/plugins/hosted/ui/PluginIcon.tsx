@@ -4,12 +4,18 @@ import { OFFICIAL_HOSTED_PLUGIN } from "#contracts/hosted-plugins.ts";
 import { ExcalidrawIcon } from "#ui/primitives/ExcalidrawIcon.tsx";
 import { OpenPencilIcon } from "#ui/primitives/OpenPencilIcon.tsx";
 import { VideoIcon } from "#ui/primitives/VideoIcon.tsx";
+import { SpreadsheetIcon } from "#ui/primitives/SpreadsheetIcon.tsx";
+import { Stage3dIcon } from "#ui/primitives/Stage3dIcon.tsx";
+import { DocumentIcon } from "#ui/primitives/DocumentIcon.tsx";
 import { IconPluginPinwheelOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
 
 const HOSTED_ICONS = {
   drawing: ExcalidrawIcon,
   design: OpenPencilIcon,
   video: VideoIcon,
+  spreadsheet: SpreadsheetIcon,
+  stage3d: Stage3dIcon,
+  document: DocumentIcon,
 } satisfies Record<NonNullable<HostedPluginCard["icon"]>, ComponentType<{ size?: number }>>;
 
 /** Prefers plugin-owned verified SVG icon URLs; falls back to legacy host artwork keys for older packages. */

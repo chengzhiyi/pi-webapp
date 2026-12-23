@@ -11,6 +11,14 @@ if (process.isMainFrame) {
       openWith: (target, appId) => ipcRenderer.invoke("file-manager:open-with", target, appId).catch(() => ({ ok: false, reason: "failed" })),
     });
   }
+  contextBridge.exposeInMainWorld("piDesktopWindow", {
+    getState: () => ipcRenderer.invoke("window-state:get").catch(() => ({ fullscreen: false })),
+    onChange: callback => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on("window-state:change", listener);
+      return () => ipcRenderer.removeListener("window-state:change", listener);
+    },
+  });
   contextBridge.exposeInMainWorld("piWebPreview", {
     open: (id, url) => ipcRenderer.invoke("web-preview:open", id, url),
     command: (id, action) => ipcRenderer.invoke("web-preview:command", id, action),

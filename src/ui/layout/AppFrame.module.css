@@ -27,6 +27,17 @@
   --piw-header-leading-inset: 100px;
 }
 
+/* Native macOS fullscreen hides the traffic lights; the toggle slides into the
+   56px rail (left: 14px, right edge 42px), so the collapsed rail needs no extra
+   header inset and narrow zero-width viewports only clear the toggle itself. */
+.frame[data-desktop-titlebar='macos'][data-window-fullscreen][data-sidebar-collapsed] {
+  --piw-header-leading-inset: 0px;
+}
+
+.frame[data-desktop-titlebar='macos'][data-window-fullscreen][data-sidebar-zero] {
+  --piw-header-leading-inset: 38px;
+}
+
 /* Mobile (< 767px) hides the 56px icon rail to give full width to the
    conversation and exposes a compact top-left drawer button in the 44px bar. */
 .frame[data-sidebar-zero]:not([data-desktop-titlebar='macos']) {
@@ -273,6 +284,13 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   -webkit-app-region: no-drag;
+  transition: left var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+/* Native macOS fullscreen hides the traffic lights; slide the toggle left to
+   align with the expanded sidebar's 14px edge and center inside the 56px rail. */
+.frame[data-window-fullscreen] .macSidebarToggle {
+  left: 14px;
 }
 
 .macSidebarToggle:hover {
@@ -283,4 +301,10 @@
 .frame[data-rightbar-fullscreen] .macSidebarToggle,
 .frame[data-rightbar-focus] .macSidebarToggle {
   z-index: 73;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .macSidebarToggle {
+    transition: none;
+  }
 }

@@ -17,6 +17,7 @@ import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-lin
 import { localize as t, setDesktopLocale } from "./app/locale.mjs";
 import { installWebPreviewIpc, WebPreview } from "./preview/web-preview.mjs";
 import { installFileManagerIpc } from "./native/file-manager.mjs";
+import { bindWindowStateEvents, installWindowStateIpc } from "./app/window-state.mjs";
 import { localFileLaunchUrl } from "../../shared/security/local-file-grant.mjs";
 
 const iconPath = fileURLToPath(new URL("../icons/icon.png", import.meta.url));
@@ -59,6 +60,7 @@ function showWindow() {
       webSecurity: true, allowRunningInsecureContent: false, spellcheck: false,
       preload: fileURLToPath(new URL("../src/preview/web-preview-preload.cjs", import.meta.url)) } });
   webPreview = new WebPreview(window, () => backendUrl, openInBrowser);
+  bindWindowStateEvents(window, () => quitting || handingOff || resetting ? undefined : backendUrl);
   // The shared Web document may retain its own branding; keep the native app title pi.
   window.on("page-title-updated", event => event.preventDefault());
   window.once("ready-to-show", () => window?.show());
@@ -262,6 +264,8 @@ else {
   setDesktopLocale(app.getLocale());
   installWebPreviewIpc(() => webPreview, () => backendUrl);
   installFileManagerIpc({ ipcMain, shell, getContents: () => window?.webContents,
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
+  installWindowStateIpc({ ipcMain, getWindow: () => window,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
   // Packaged macOS uses the bundle's ICNS; development otherwise inherits Electron's Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);

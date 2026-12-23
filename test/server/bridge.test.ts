@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +11,7 @@ import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { Event } from "@sentry/core";
+import type { DiagnosticEventPayload } from "../../src/contracts/telemetry.ts";
 
 const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 
@@ -127,19 +129,24 @@ test('resume is an authenticated control action that never calls the user-messag
   } finally { await bridge.close(); }
 });
 
-test("telemetry config is authenticated; unexpected request errors preserve status and carry correlated Sentry IDs", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("telemetry config is authenticated; CSP stays self-only; unexpected request errors carry correlated IDs and browser reports are forwarded", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() { throw new Error("send failed token=private"); }, abort() {}, async newSession() {} }, webRoot, telemetry);
   try {
     const url = new URL(bridge.url);
-    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin, "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
     assert.equal((await fetch(`${url.origin}/api/telemetry/config`)).status, 401);
     const config = await fetch(`${url.origin}/api/telemetry/config`, { headers });
-    assert.equal((await config.json()).dsn, "https://public@example.com/12");
-    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self' https:\/\/example.com;/);
+    const configJson = await config.json();
+    assert.equal(configJson.enabled, true);
+    assert.equal(configJson.dsn, undefined);
+    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self';/);
     const response = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "private prompt" }) });
     assert.equal(response.status, 400);
     const error = await response.json();
@@ -149,17 +156,36 @@ test("telemetry config is authenticated; unexpected request errors preserve stat
     assert.equal(error.errorCode, "unexpected_error");
     const invalid = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "" }) });
     assert.equal((await invalid.json()).errorCode, "validation_error");
+    const reportResp = await fetch(`${url.origin}/api/telemetry/report`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        error_name: "TypeError",
+        error_message: "boom at /Users/alice/secret.ts",
+        stage: "global",
+        diagnostic: { prompt: "must-strip", route: "/api/session" },
+      }),
+    });
+    assert.equal(reportResp.status, 202);
+    assert.equal((await reportResp.json()).accepted, true);
     assert.equal((await fetch(`${url.origin}/assets/app.js.map`)).status, 404);
+    await telemetry.flush();
   } finally { await bridge.close(); }
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.diagnostic.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events[1]?.side, "browser");
   assert.ok(!JSON.stringify(events).includes("private prompt"));
+  assert.ok(!JSON.stringify(events).includes("/Users/alice"));
+  assert.ok(!JSON.stringify(events).includes("must-strip"));
 });
 
-test("directory validation returns validation_error without Sentry events; filesystem failures remain reported", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("directory validation returns validation_error without diagnostic events; filesystem failures remain reported", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const directory = await mkdtemp(join(tmpdir(), "pi-directory-validation-"));
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot, telemetry);
@@ -186,15 +212,19 @@ test("directory validation returns validation_error without Sentry events; files
     const error = await failure.json();
     assert.equal(error.errorCode, "unexpected_error");
     assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
   assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.route, "/api/directory/list");
+  assert.equal(events[0]?.diagnostic.route, "/api/directory/list");
 });
 
 test("plugin execution errors never upload unquoted user input", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
     async invokePluginAction(_sessionId, _pluginId, _action, input) { throw new Error(`Cannot process ${(input as { text: string }).text}`); },
@@ -207,6 +237,7 @@ test("plugin execution errors never upload unquoted user input", async () => {
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); }
   assert.equal(events.length, 1);
   assert.ok(!JSON.stringify(events).includes("my private unquoted draft"));
@@ -929,4 +960,223 @@ test("proxied/remote directory requests fall back to web browse and reject host-
     assert.deepEqual(await quickChat.json(), { accepted: true, sessionId: "scratch-session-1" });
     assert.equal(quickChats, 1);
   } finally { await bridge.close(); }
+});
+
+test("workspace-assets blobs and workflow-jobs routes enforce Origin, Content-Type, restart barrier, and safe URI decoding", async () => {
+  const payload = Buffer.from("verified-blob-bytes", "utf8");
+  const hash = createHash("sha256").update(payload).digest("hex");
+  let releaseRestart: (() => void) | undefined;
+  let restartEnteredResolve: (() => void) | undefined;
+  const restartEntered = new Promise<void>(resolve => { restartEnteredResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async putWorkspaceBlob(sha, _sessionId, bytes) {
+        return { ok: true, sha256: sha, bytes: bytes.length };
+      },
+      async workflowJobDispatch(input) {
+        return { jobId: "wfjob_ok", input };
+      },
+      async workflowJobStatus(jobId) {
+        return { jobId, state: "running" };
+      },
+      async workflowJobCancel(jobId) {
+        return { jobId, state: "cancelled" };
+      },
+    },
+    selfUpdate: {
+      async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true }; },
+      async runningVersion() { return "0.1.0"; },
+      async prepare() { return { version: "0.2.0", launcher: "/validated/launcher.mjs" }; },
+      async requestRestart() {
+        restartEnteredResolve?.();
+        await new Promise<void>(resolve => { releaseRestart = resolve; });
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const auth = { Authorization: `Bearer ${url.hash.slice(1)}` };
+    const sameOriginJson = { ...auth, "Content-Type": "application/json", Origin: url.origin };
+
+    // 1. Foreign Origin is rejected with 403 on all 3 POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: "https://evil.example", "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({}),
+    })).status, 403);
+
+    // 2. Non-JSON Content-Type is rejected with 415 on JSON workflow-jobs POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 415);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: "{}",
+    })).status, 415);
+
+    // 3. Valid requests succeed (binary blob upload + JSON workflow-jobs)
+    const blobOk = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    });
+    assert.equal(blobOk.status, 200);
+    assert.deepEqual(await blobOk.json(), { ok: true, sha256: hash, bytes: payload.length });
+
+    const dispatchOk = await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    });
+    assert.equal(dispatchOk.status, 200);
+
+    const cancelOk = await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(cancelOk.status, 200);
+
+    // 4. Malformed percent-encoding returns 400 (never 500)
+    const badStatus = await fetch(`${url.origin}/api/workflow-jobs/%E0%A4%A`, { headers: auth });
+    assert.equal(badStatus.status, 400);
+    const badCancel = await fetch(`${url.origin}/api/workflow-jobs/%ZZ/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(badCancel.status, 400);
+
+    // 5. Restart draining barrier returns 409 on all 3 POST endpoints
+    const updatePromise = fetch(`${url.origin}/api/update`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    await restartEntered;
+
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    })).status, 409);
+
+    releaseRestart?.();
+    assert.equal((await updatePromise).status, 202);
+  } finally {
+    releaseRestart?.();
+    await bridge.close();
+  }
+});
+
+test("GET /api/workspace-assets/blobs/:hash destroys stream and closes FileHandle when client aborts mid-download", async () => {
+  const hash = "a".repeat(64);
+  let streamDestroyed = false;
+  let handleClosed = false;
+  let handleClosedResolve: (() => void) | undefined;
+  const handleClosedPromise = new Promise<void>(resolve => { handleClosedResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async openWorkspaceBlob() {
+        let pushedFirst = false;
+        const stream = new Readable({
+          read() {
+            if (!pushedFirst) {
+              pushedFirst = true;
+              this.push(Buffer.alloc(1024, 0x41));
+            }
+            // Hold open to simulate an in-flight large blob download
+          },
+          destroy(_err, cb) {
+            streamDestroyed = true;
+            cb(null);
+          },
+        });
+        const fakeHandle = {
+          createReadStream: () => stream,
+          close: async () => {
+            handleClosed = true;
+            handleClosedResolve?.();
+          },
+        };
+        return {
+          handle: fakeHandle as never,
+          size: 1024 * 1024,
+          mime: "application/octet-stream",
+        };
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const controller = new AbortController();
+    const res = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    const firstChunk = await reader.read();
+    assert.equal(firstChunk.done, false);
+
+    // Abort mid-download
+    controller.abort();
+    await reader.cancel().catch(() => {});
+
+    await Promise.race([
+      handleClosedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for FileHandle.close()")), 2000)),
+    ]);
+    assert.equal(streamDestroyed, true, "read stream must be destroyed on client abort");
+    assert.equal(handleClosed, true, "FileHandle must be closed on client abort");
+  } finally {
+    await bridge.close();
+  }
 });

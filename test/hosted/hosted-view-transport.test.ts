@@ -8,6 +8,13 @@ import type { HostedViewInput, HostedViewReply } from "../../src/contracts/hoste
 const identity = { pluginId: "plugin", sessionId: "session", generation: 1, mountId: "one" };
 const scope = { ownerId: "owner", workspaceId: "workspace", sessionId: "session" };
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function waitUntil(pred: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return;
+    await sleep(10);
+  }
+}
 
 test("aggregate route authenticates each capability, isolates failures, never holds idle sockets or admits writes", async () => {
   const c = new HostedViewCoordinator("plugin", 1, 20_000, 50);
@@ -35,9 +42,10 @@ test("poller batches 130 views fairly in 64-member chunks, one request at a time
     return { replies: views.map(v => ({ reply: { viewToken: v.viewToken, commands: [] } })) };
   });
   const removes = Array.from({ length: 130 }, (_, i) => poller.add({ input: () => ({ ...identity, viewToken: String(i), operation: "poll", after: 0 }), accept: async () => {}, fail: assert.fail }));
-  await sleep(90); removes.forEach(remove => { remove(); }); await sleep(10);
+  await waitUntil(() => times.length >= 4);
+  removes.forEach(remove => { remove(); }); await sleep(10);
   assert.equal(peak, 1); assert.deepEqual(batches.slice(0, 3), [64, 64, 2]);
-  assert.ok(times[3]! - times[2]! >= 25, "idle gap is bounded, not a busy loop");
+  assert.ok(times.length >= 4 && times[3]! - times[2]! >= 25, "idle gap is bounded, not a busy loop");
   const stopped = calls; await sleep(50); assert.equal(calls, stopped);
 });
 
@@ -48,7 +56,8 @@ test("one stale capability stops only its reader; persistent network failure sto
     return { replies: views.map(v => v.viewToken === "bad" ? { failure: { status: 409, body: { error: "stale" } } } : { reply: { viewToken: v.viewToken, commands: [] } }) };
   });
   for (const token of ["good", "bad"]) poller.add({ input: () => ({ ...identity, viewToken: token, operation: "poll", after: 0 }), accept: async () => { received.push(token); }, fail: () => { failed.push(token); } });
-  await sleep(120); assert.deepEqual(received, ["good"]); assert.deepEqual(failed, ["bad", "good"]); assert.equal(calls, 5);
+  await waitUntil(() => failed.length >= 2);
+  assert.deepEqual(received, ["good"]); assert.deepEqual(failed, ["bad", "good"]); assert.equal(calls, 5);
   await sleep(30); assert.equal(calls, 5, "stopped readers must not keep polling");
 });
 
@@ -65,7 +74,7 @@ test("transient transport errors recover automatically and reset the retry budge
     accept: async () => { received++; },
     fail: error => { failed.push(error); },
   });
-  await sleep(140);
+  await waitUntil(() => received >= 2);
   remove();
   assert.deepEqual(failed, []);
   assert.ok(received >= 2, `expected at least 2 successful polls after transient errors, got ${received}`);
@@ -82,7 +91,8 @@ test("non-transient HTTP 4xx transport errors stop readers immediately without r
     accept: async () => {},
     fail: error => { failed.push(error); },
   });
-  await sleep(50);
+  await waitUntil(() => failed.length >= 1);
+  await sleep(30);
   assert.equal(calls, 1);
   assert.equal(failed.length, 1);
 });
@@ -131,10 +141,10 @@ test("poller holds a Web Lock only while views are polled, and wake() polls with
   const poller = new HostedViewPoller(60_000, async views => { requests++; return { replies: views.map(view => ({ reply: { viewToken: view.viewToken, commands: [] } })) }; });
   const entry = { input: () => ({ ...identity, viewToken: "token", operation: "poll" as const, after: 0 }), accept: async () => {}, fail: () => {} };
   const remove = poller.add(entry);
-  await sleep(20);
+  await waitUntil(() => requests >= 1);
   assert.equal(requests, 1); assert.equal(locks.length, 1); assert.equal(locks[0]!.released, false);
-  poller.wake(); await sleep(20);
+  poller.wake(); await waitUntil(() => requests >= 2);
   assert.equal(requests, 2, "wake must not wait for the 60 s idle timer");
-  remove(); await sleep(10);
+  remove(); await waitUntil(() => locks[0]!.released);
   assert.equal(locks[0]!.released, true);
 });

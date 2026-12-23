@@ -182,12 +182,12 @@ jobs:
         env:
           HOSTED_NPM_UPGRADE_FROM: '0.1.0'
         run: npx playwright test hosted-npm --reporter=line
-      - name: Verify disabled telemetry in the exact package (no Sentry access)
+      - name: Verify disabled telemetry in the exact package (logged-out default)
         if: matrix.group == 'general'
         run: |
           mkdir -p .ci/release
           npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
-          node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+          node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -292,21 +292,20 @@ jobs:
       # The integration tests serve web/dist; this local build does not upload.
       - run: npm run build
       - run: npm test
-      # Sentry reporting is disabled by default. Keep local private maps and
-      # exact-package validation, but do not upload or require external ingestion.
+      # Diagnostics are disabled by default when signed out of Pi Hub. Keep local
+      # private source maps and exact-package validation without external uploads.
       - name: Pack verified local artifacts without rebuilding
         run: |
           mkdir -p .ci/release
           npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
           npm run verify:package -- --pack-manifest .ci/release/pack.json
-      # Use the preinstalled release browser without restoring Sentry access.
       - name: Verify the runner Chrome used by release probes
         timeout-minutes: 1
         run: node scripts/verify/verify-ci-chrome.mjs
-      - name: Verify packaged Node and browser telemetry stay disabled
+      - name: Verify packaged Node and browser telemetry stay disabled when signed out
         env:
           PI_WEB_TEST_CHROME: 'true'
-        run: node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+        run: node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
       # Version changes belong only to this verified artifact. Do not race branch
       # pushes or create version-only merge conflicts between alpha and main.
       - name: Publish the verified tarball without lifecycle rebuilds

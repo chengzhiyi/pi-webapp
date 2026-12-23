@@ -103,8 +103,8 @@ test("publish avoids apt installs but keeps Chrome and exact tarball verificatio
   assert.match(publish, /PI_WEB_TEST_CHROME: 'true'/);
   assert.match(publish, /ref: \$\{\{ github.sha \}\}/);
   assert.doesNotMatch(publish, /npm run build:sentry|npm run verify:sentry|SENTRY_VERIFY_AUTH_TOKEN/);
-  assert.match(browser, /scripts\/verify\/verify-sentry-release\.mjs --telemetry-disabled/);
-  const stages = ["npm run build", "npm pack --ignore-scripts", "npm run verify:package", "node scripts/verify/verify-ci-chrome.mjs", "node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json", "node scripts/release/publish-verified-release.mjs"];
+  assert.match(browser, /scripts\/verify\/verify-package-release\.mjs --telemetry-disabled/);
+  const stages = ["npm run build", "npm pack --ignore-scripts", "npm run verify:package", "node scripts/verify/verify-ci-chrome.mjs", "node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json", "node scripts/release/publish-verified-release.mjs"];
   let previous = -1;
   for (const stage of stages) {
     const index = publish.indexOf(stage);

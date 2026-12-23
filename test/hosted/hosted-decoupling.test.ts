@@ -11,6 +11,7 @@ import type { HostedPluginCatalog } from "../../src/contracts/hosted-plugins.ts"
 import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
 import { HOSTED_SVG_ASSET_CSP } from "../../src/server/plugins/hosted/views/frame-csp.ts";
 import { devCatalogEntry } from "../../src/server/plugins/hosted/lifecycle/dev-plugins.ts";
+import { catalogEntryFromPackage, sanitizeExternalBrowserAllow } from "../../src/server/plugins/hosted/catalog/external-registry.ts";
 import { DeviceFlows, secretAuthFor } from "../../src/server/plugins/hosted/capabilities/oauth.ts";
 import { fileDownload } from "../../src/client/plugins/hosted/runtime/download.ts";
 import { recoveryDrafts } from "../../src/client/plugins/hosted/views/view-journal.ts";
@@ -292,4 +293,52 @@ test("host UI shells no longer hardcode specific plugin IDs or panel prefixes", 
   assert.doesNotMatch(managementPage, /BUILTIN_IDS/);
   assert.doesNotMatch(panel, /WEB_PREVIEW_ID|WEB_PREVIEW_KIND/);
   assert.doesNotMatch(runtime, /`diagram:\$/);
+});
+
+test("catalogEntryFromPackage forwards allowlisted browser.allow permissions and blocks unsafe/injected features", () => {
+  const { manifest } = makeDeclarativeTarball();
+  const withValidAllow = catalogEntryFromPackage({
+    name: EXTERNAL_ID,
+    version: "1.0.0",
+    piWebapp: {
+      ...manifest,
+      browser: {
+        media: true,
+        allow: ["clipboard-read", "clipboard-write", "fullscreen", "microphone"],
+        // `frames` is reserved for host-reviewed job services and must never be forwarded for external packages
+        frames: ["studio"],
+      },
+    },
+  }, "package.json");
+  assert.deepEqual(withValidAllow.policy.browser, {
+    media: true,
+    allow: ["clipboard-read", "clipboard-write", "fullscreen", "microphone"],
+  });
+  assert.equal(withValidAllow.policy.browser?.frames, undefined);
+
+  // Unknown or injected features are rejected at manifest validation time
+  assert.throws(() => catalogEntryFromPackage({
+    name: EXTERNAL_ID,
+    version: "1.0.0",
+    piWebapp: {
+      ...manifest,
+      browser: { allow: ["geolocation" as never] },
+    },
+  }, "package.json"), { code: "invalid_catalog" });
+
+  assert.throws(() => catalogEntryFromPackage({
+    name: EXTERNAL_ID,
+    version: "1.0.0",
+    piWebapp: {
+      ...manifest,
+      browser: { allow: ["fullscreen; camera *" as never] },
+    },
+  }, "package.json"), { code: "invalid_catalog" });
+
+  // Defense-in-depth sanitizer strips non-allowlisted / injected / duplicate items directly
+  assert.deepEqual(
+    sanitizeExternalBrowserAllow(["clipboard-write", "geolocation", "fullscreen; camera *", "clipboard-write", "fullscreen", 123, "payment"]),
+    ["clipboard-write", "fullscreen"],
+  );
+  assert.equal(sanitizeExternalBrowserAllow(["geolocation", "camera", "fullscreen; autoplay *"]), undefined);
 });

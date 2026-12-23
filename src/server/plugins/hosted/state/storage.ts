@@ -64,45 +64,178 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
 export const OWNERSHIP_MARKER = '{"version":2,"mechanism":"sqlite-exclusive"}';
 export const isOwnershipMarker = (bytes: Buffer) => bytes.toString("utf8") === OWNERSHIP_MARKER;
 
-// Avoid hammering synchronous SQLite lock attempts against our own event loop.
-// On Windows even busy_timeout=0 can involve native lock retry sleeps. This is
-// only a contention optimization: every grant still requires kernel custody,
-// and aliases/independent processes remain protected by SQLite, not this set.
-const localCustody = new Set<string>();
+// Fair per-key in-process FIFO turn queue. Same-process callers serialize cleanly
+// without hammering synchronous SQLite lock attempts or starving on 10ms polling.
+// Every grant still acquires kernel custody (SQLite BEGIN EXCLUSIVE), so cross-process
+// contention and path aliases remain enforced by the OS lock.
+const DEFAULT_LOCK_TIMEOUT_MS = 2000;
 
-/** Kernel-managed custody on a LOCAL filesystem. SQLite BEGIN EXCLUSIVE is an OS
- * byte-range lock, not a PID/TTL lease. Closing/crashing releases it; no abandoned
- * pathname is deleted, renamed or replaced. The database stores no application data.
- * Legacy/unknown markers still require externally fenced, backed-up recovery.
- */
-export async function acquireStorageOwnership(root: string, name: "runtime" | "transaction", timeoutMs = 0): Promise<() => Promise<void>> {
-  await privateDirectory(root);
+interface LocalWaiter {
+  ownerKind: "lock" | "manual";
+  timeoutMs: number;
+  settled: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  wake: () => void;
+  reject: (error: HostedPluginError) => void;
+}
+
+interface LocalQueue {
+  ownerKind: "lock" | "manual";
+  externalContention: boolean;
+  waiters: LocalWaiter[];
+}
+
+const localQueues = new Map<string, LocalQueue>();
+
+function busyError(code: "runtime_owned" | "storage_busy"): HostedPluginError {
+  return new HostedPluginError(code, "Another host owns this plugin storage; wait for it to stop before retrying");
+}
+
+function armWaiterTimer(queue: LocalQueue, waiter: LocalWaiter, ms: number, code: "runtime_owned" | "storage_busy"): void {
+  if (waiter.settled || waiter.timer !== undefined) return;
+  if (ms <= 0) {
+    const idx = queue.waiters.indexOf(waiter);
+    if (idx >= 0) queue.waiters.splice(idx, 1);
+    waiter.reject(busyError(code));
+    return;
+  }
+  waiter.timer = setTimeout(() => {
+    waiter.timer = undefined;
+    if (waiter.settled) return;
+    const idx = queue.waiters.indexOf(waiter);
+    if (idx >= 0) queue.waiters.splice(idx, 1);
+    waiter.reject(busyError(code));
+  }, ms);
+}
+
+function armUnarmedWaitersForExternalContention(queue: LocalQueue, code: "runtime_owned" | "storage_busy"): void {
+  for (const waiter of [...queue.waiters]) {
+    if (!waiter.settled && waiter.timer === undefined) {
+      armWaiterTimer(queue, waiter, waiter.timeoutMs, code);
+    }
+  }
+}
+
+function disarmWaitersForLocalLock(queue: LocalQueue, explicitSet: WeakSet<LocalWaiter>): void {
+  for (const waiter of queue.waiters) {
+    if (!waiter.settled && !explicitSet.has(waiter) && waiter.timer !== undefined) {
+      clearTimeout(waiter.timer);
+      waiter.timer = undefined;
+    }
+  }
+}
+
+const explicitTimeoutWaiters = new WeakSet<LocalWaiter>();
+
+async function acquireLocalTurn(
+  key: string,
+  code: "runtime_owned" | "storage_busy",
+  options: { timeoutMs: number; explicitTimeout: boolean; ownerKind: "lock" | "manual" },
+): Promise<LocalQueue> {
+  const existing = localQueues.get(key);
+  if (!existing) {
+    const created: LocalQueue = { ownerKind: options.ownerKind, externalContention: false, waiters: [] };
+    localQueues.set(key, created);
+    return created;
+  }
+  const unboundedLocalWait =
+    options.ownerKind === "lock" &&
+    !options.explicitTimeout &&
+    existing.ownerKind === "lock" &&
+    !existing.externalContention;
+  if (!unboundedLocalWait && options.timeoutMs <= 0) {
+    throw busyError(code);
+  }
+  return new Promise<LocalQueue>((resolveTurn, rejectTurn) => {
+    const waiter: LocalWaiter = {
+      ownerKind: options.ownerKind,
+      timeoutMs: options.timeoutMs,
+      settled: false,
+      wake: () => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+          waiter.timer = undefined;
+        }
+        resolveTurn(existing);
+      },
+      reject: error => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+          waiter.timer = undefined;
+        }
+        rejectTurn(error);
+      },
+    };
+    if (options.explicitTimeout) explicitTimeoutWaiters.add(waiter);
+    existing.waiters.push(waiter);
+    if (!unboundedLocalWait) {
+      armWaiterTimer(existing, waiter, options.timeoutMs, code);
+    }
+  });
+}
+
+function releaseLocalTurn(key: string): void {
+  const queue = localQueues.get(key);
+  if (!queue) return;
+  while (queue.waiters.length > 0) {
+    const next = queue.waiters.shift()!;
+    if (!next.settled) {
+      queue.ownerKind = next.ownerKind;
+      queue.externalContention = false;
+      next.wake();
+      return;
+    }
+  }
+  localQueues.delete(key);
+}
+
+async function acquireStorageOwnershipInternal(
+  root: string,
+  name: "runtime" | "transaction",
+  timeoutMs: number,
+  explicitTimeout: boolean,
+  ownerKind: "lock" | "manual",
+): Promise<() => Promise<void>> {
   const marker = join(root, `${name}.lock`), path = join(root, `${name}.ownership.sqlite`);
+  const key = resolve(path);
   const code = name === "runtime" ? "runtime_owned" : "storage_busy";
   const legacyError = () => new HostedPluginError(code, "Another host owns this plugin storage or a legacy ownership lock remains; stop all owners and verify a backup before offline recovery");
-  // Secure initial creation. Do not replace an existing inode: its kernel lock
-  // may be held by another connection/process. Refuse links and special files.
-  let seed: Awaited<ReturnType<typeof open>> | undefined;
-  try { seed = await open(path, "wx", 0o600); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  finally { await seed?.close(); }
-  const info = await lstat(path);
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024 * 1024) throw new HostedPluginError("invalid_storage", "Ownership database must be a small, single-link regular file");
-  const db = new DatabaseSync(path, { allowExtension: false });
-  const key = resolve(path), deadline = Date.now() + timeoutMs;
-  let acquired = false;
+  const startWait = Date.now();
+  // Claim the local FIFO turn synchronously before any filesystem I/O so concurrent
+  // same-process callers enter strictly in call order without threadpool reordering.
+  const queue = await acquireLocalTurn(key, code, { timeoutMs, explicitTimeout, ownerKind });
+  queue.ownerKind = ownerKind;
+  queue.externalContention = false;
+  const deadline = explicitTimeout ? startWait + timeoutMs : Date.now() + timeoutMs;
+  let db: DatabaseSync | undefined;
   try {
+    await privateDirectory(root);
+    // Secure initial creation. Do not replace an existing inode: its kernel lock
+    // may be held by another connection/process. Refuse links and special files.
+    let seed: Awaited<ReturnType<typeof open>> | undefined;
+    try { seed = await open(path, "wx", 0o600); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    finally { await seed?.close(); }
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024 * 1024) throw new HostedPluginError("invalid_storage", "Ownership database must be a small, single-link regular file");
+    db = new DatabaseSync(path, { allowExtension: false });
     // busy_timeout remains zero: waiting must yield to the owner's JS event loop.
     for (;;) {
-      if (!localCustody.has(key)) {
-        try {
-          db.exec("BEGIN EXCLUSIVE");
-          localCustody.add(key); acquired = true; break;
-        } catch (error) {
-          if ((error as { errcode?: number }).errcode !== 5) throw error;
-        }
+      try {
+        db.exec("BEGIN EXCLUSIVE");
+        queue.externalContention = false;
+        if (ownerKind === "lock") disarmWaitersForLocalLock(queue, explicitTimeoutWaiters);
+        break;
+      } catch (error) {
+        if ((error as { errcode?: number }).errcode !== 5) throw error;
       }
-      if (Date.now() >= deadline) throw new HostedPluginError(code, "Another host owns this plugin storage; wait for it to stop before retrying");
+      queue.externalContention = true;
+      armUnarmedWaitersForExternalContention(queue, code);
+      if (Date.now() >= deadline) throw busyError(code);
       await delay(10);
     }
     let current = await boundedRead(marker, 4096);
@@ -119,8 +252,8 @@ export async function acquireStorageOwnership(root: string, name: "runtime" | "t
     // overwrite its record, even though it does not participate in SQLite locks.
     if (current === null || !isOwnershipMarker(current)) throw legacyError();
   } catch (error) {
-    db.close();
-    if (acquired) localCustody.delete(key);
+    db?.close();
+    releaseLocalTurn(key);
     throw error;
   }
   let released = false;
@@ -132,14 +265,28 @@ export async function acquireStorageOwnership(root: string, name: "runtime" | "t
     // holding the kernel lock. Legacy hosts may then win the next O_EXCL race;
     // a new host must acquire both kernel custody and the compatible marker.
     await unlink(marker);
-    db.close(); localCustody.delete(key); released = true;
+    db!.close();
+    released = true;
+    releaseLocalTurn(key);
   };
+}
+
+/** Kernel-managed custody on a LOCAL filesystem. SQLite BEGIN EXCLUSIVE is an OS
+ * byte-range lock, not a PID/TTL lease. Closing/crashing releases it; no abandoned
+ * pathname is deleted, renamed or replaced. The database stores no application data.
+ * Legacy/unknown markers still require externally fenced, backed-up recovery.
+ */
+export async function acquireStorageOwnership(root: string, name: "runtime" | "transaction", timeoutMs = 0): Promise<() => Promise<void>> {
+  return acquireStorageOwnershipInternal(root, name, timeoutMs, true, "manual");
 }
 
 /** All activation/write commits share kernel custody, including independent bridges.
  * Journals still decide crash reconciliation; acquiring a mutex never clears them.
+ * Same-process callers queue in FIFO order without spuriously timing out as "another host"
+ * unless an explicit timeoutMs is requested or another OS process holds the kernel lock.
  */
-export async function withStorageLock<T>(root: string, operation: () => Promise<T>, timeoutMs = 2000): Promise<T> {
-  const release = await acquireStorageOwnership(root, "transaction", timeoutMs);
+export async function withStorageLock<T>(root: string, operation: () => Promise<T>, timeoutMs?: number): Promise<T> {
+  const explicitTimeout = timeoutMs !== undefined;
+  const release = await acquireStorageOwnershipInternal(root, "transaction", timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS, explicitTimeout, "lock");
   try { return await operation(); } finally { await release(); }
 }

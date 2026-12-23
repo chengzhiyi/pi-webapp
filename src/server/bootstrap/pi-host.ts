@@ -44,7 +44,7 @@ import { ToolDiagnostics } from "#platform/telemetry/tool-diagnostics.ts";
 import { assertModelAdmission } from "../models/model-transport.ts";
 import { localFileKey, localFilePlatform } from "#shared/security/local-file-grant.mjs";
 import { findUnrecognizedPiWebappEnvVars, formatUnrecognizedPiWebappEnvWarning } from "#shared/runtime/env-vars.mjs";
-export { verifySentryNodeRelease } from "#platform/telemetry/sentry-verification.ts";
+export { verifyDisabledTelemetryRelease } from "#platform/telemetry/diagnostics-verification.ts";
 
 // The installed bundle and source checkout have different directory depths.
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), import.meta.url.endsWith("/pi-host.ts") ? "../../../web/dist" : "../web/dist");

@@ -13,12 +13,12 @@ const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
   assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [
-    [EXCALIDRAW, "Excalidraw", "drawing", "0.1.0"],
-    [PENCIL, "OpenPencil", "design", "0.0.2"],
+    [EXCALIDRAW, "Excalidraw", "drawing", "0.1.13"],
+    [PENCIL, "OpenPencil", "design", "0.0.8"],
     [VIDEO, "Video", "video", "0.1.2"],
-    [SHEETS, "Sheets", undefined, "0.1.0"],
-    [STAGE3D, "3D Stage", "design", "0.1.3"],
-    [DOCS, "Docs", undefined, "0.1.0"],
+    [SHEETS, "Sheets", "spreadsheet", "0.1.3"],
+    [STAGE3D, "3D Stage", "stage3d", "0.1.7"],
+    [DOCS, "Docs", "document", "0.1.0"],
   ]);
   assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS]);
   assert.ok(OFFICIAL_PLUGINS.every(p => !("policy" in p) && p.official === undefined), "catalog cards carry no policy and stay official");
@@ -32,13 +32,15 @@ test("official policies keep their reviewed capabilities and design launcher met
       toolViews: ["excalidraw_create_view", "diagram_create", "diagram_patch"], panelAlias: { prefix: "diagram:", kind: "editor", title: "Excalidraw" },
       fileHandlers: [{ extensions: [".excalidraw"], mode: "default", panelKind: "editor" }] },
     workspace: { files: [{ extension: ".excalidraw", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "diagrams" }] },
+    downloads: { extensions: ["png", "svg", "excalidraw", "json"] },
+    recovery: { draftPrefix: "pi-diagram:", draftExtension: ".excalidraw" },
   });
   assert.deepEqual(DEFAULT_POLICIES.get(PENCIL), {
     tools: { pencil_read_me: "reference", pencil_status: "status", pencil_inspect: "inspect", pencil_render: "render", pencil_apply_changes: "apply" },
     readonlyActions: ["reference", "status", "inspect", "render"], actions: ["list", "get", "accept", "reject", "revert", "save", "open", "import", "upload", "create", "rename", "selection", "sync", "lock"], checkpointActions: ["get", "list", "sync", "create"],
     contribution: { entry: { label: "OpenPencil", description: { zh: "设计界面与组件", en: "Design interfaces and components" }, kind: "workspace", category: "design" }, panels: ["workspace", "editor"], artifactTools: ["pencil_apply_changes"], toolViews: [], panelAlias: { prefix: "pencil:", kind: "editor", title: "OpenPencil" },
       fileHandlers: [{ extensions: [".fig"], mode: "default", panelKind: "editor" }] },
-    browser: { wasm: true }, workspace: { files: [{ extension: ".fig", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "designs" }] }, runtime: { invokeTimeoutMs: 120_000 },
+    browser: { wasm: true }, downloads: { extensions: ["png", "jpg", "webp", "svg"] }, workspace: { files: [{ extension: ".fig", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "designs" }] }, runtime: { invokeTimeoutMs: 120_000 },
   });
   assert.deepEqual(DEFAULT_POLICIES.get(SHEETS), {
     tools: { sheet_read: "read", sheet_create: "create_tool", sheet_import_csv: "import_csv", sheet_patch: "patch", sheet_export: "export_tool" },
@@ -100,17 +102,17 @@ test("official policies keep their reviewed capabilities and design launcher met
         { extension: ".jpg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".jpeg", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".webp", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
-        { extension: ".hdr", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".hdr", binary: true, maxBytes: 32 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".webm", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
-        { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".mp3", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
+        { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".ogg", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".m4a", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "scenes" },
         { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
       ],
     },
-    runtime: { invokeTimeoutMs: 120_000 },
+    runtime: { invokeTimeoutMs: 60_000 },
     downloads: { extensions: ["png", "mp4", "webm", "glb", "pi3d", "json"], maxBytes: 64 * 1024 * 1024 },
     recovery: { draftPrefix: "pi-3d:", draftExtension: ".pi3d" },
   });
@@ -142,7 +144,18 @@ test("official policies keep their reviewed capabilities and design launcher met
     },
     browser: { media: true, frames: ["studio"], allow: ["microphone", "clipboard-write", "fullscreen"] },
     jobs: { toolchain: "openfilm", commands: ["open", "look", "render", "manual"], services: ["studio"] },
-    runtime: { invokeTimeoutMs: 180_000 },
+    workspace: {
+      files: [
+        { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".vtt", binary: false, maxBytes: 2 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".srt", binary: false, maxBytes: 2 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".ass", binary: false, maxBytes: 2 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".wav", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "videos" },
+        { extension: ".mp4", binary: true, maxBytes: 64 * 1024 * 1024, createDirectory: "videos" },
+      ],
+    },
+    runtime: { invokeTimeoutMs: 60_000 },
     downloads: { extensions: ["mp4", "webm", "wav", "mp3", "vtt", "srt", "ass", "png", "json"], maxBytes: 64 * 1024 * 1024 },
   });
   assert.deepEqual(DEFAULT_POLICIES.get(DOCS), {
@@ -174,7 +187,7 @@ test("official policies keep their reviewed capabilities and design launcher met
         { extension: ".md", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
         { extension: ".markdown", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
         { extension: ".pidoc", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
-        { extension: ".json", binary: false, maxBytes: 16 * 1024 * 1024, createDirectory: "docs" },
+        { extension: ".json", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "docs" },
       ],
     },
     runtime: { invokeTimeoutMs: 60_000 },

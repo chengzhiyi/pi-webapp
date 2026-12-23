@@ -1,11 +1,13 @@
+import { HOSTED_CAPABILITIES } from "@chengzhiyi/pi-web-protocol";
+
 /** CSP for hosted plugin documents, workers and subresources. The parent page CSP is separate and unchanged. */
 export const HOSTED_FRAME_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
 /** Strict inert CSP for plugin-owned static SVG artwork/icons so direct navigation can never run script. */
 export const HOSTED_SVG_ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 /** Capability string a package must declare (with manifest `browser.wasm: true`) to ask for WebAssembly compilation. */
-export const BROWSER_WASM_CAPABILITY = "browser.wasm";
+export const BROWSER_WASM_CAPABILITY = HOSTED_CAPABILITIES.wasm;
 /** Optional capability string for same-origin/blob/data audio & video playback (`media-src 'self' data: blob:`). */
-export const BROWSER_MEDIA_CAPABILITY = "browser.media";
+export const BROWSER_MEDIA_CAPABILITY = HOSTED_CAPABILITIES.media;
 /**
  * Adds only `'wasm-unsafe-eval'` (never `'unsafe-eval'`): WebAssembly compilation, not JS eval.
  * Granted when the reviewed host policy AND the package manifest both ask for it.
@@ -20,7 +22,7 @@ export function hostedFrameCsp(options: { wasm?: boolean; media?: boolean; frame
   return csp;
 }
 /** Capability string a package must declare (with manifest `browser.frames: [service]`) to embed a host-run service. */
-export const BROWSER_FRAMES_CAPABILITY = "browser.frames";
+export const BROWSER_FRAMES_CAPABILITY = HOSTED_CAPABILITIES.frames;
 export function manifestRequestsFrames(manifest: unknown, service: string): boolean {
   const m = manifest as { browser?: { frames?: unknown }; capabilities?: unknown } | null;
   return !!m && Array.isArray(m.browser?.frames) && m.browser.frames.includes(service) && Array.isArray(m.capabilities) && m.capabilities.includes(BROWSER_FRAMES_CAPABILITY);

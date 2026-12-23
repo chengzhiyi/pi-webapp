@@ -304,11 +304,12 @@ class HubPluginController {
       json(400, { error: "能力切换参数无效" });
       return;
     }
-    if (body.capability !== "remote_link") {
+    if (body.capability !== "remote_link" && body.capability !== "diagnostics") {
       json(400, { error: body.capability === "model_gateway" ? "model_gateway 能力暂不支持切换" : "未知能力标识" });
       return;
     }
 
+    const capability = body.capability;
     const enabled = body.enabled;
     const lifeEpoch = this.lifecycleEpoch;
     const outcome = await this.runSerialized(async (): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
@@ -321,6 +322,11 @@ class HubPluginController {
       const stateRes = await this.store.readHubState();
       if (!stateRes.ok) return { ok: false, status: 409, error: this.redact(stateRes.error) };
       if (!stateRes.value) return { ok: false, status: 409, error: "请先登录 Pi Hub" };
+      if (capability === "diagnostics") {
+        const updated: HubState = { ...stateRes.value, diagnosticsEnabled: enabled };
+        await this.store.writeHubState(updated);
+        return { ok: true };
+      }
       const cfgRes = await this.store.readPiLinkConfig();
       if (!cfgRes.ok) return { ok: false, status: 409, error: this.redact(cfgRes.error) };
       if (!cfgRes.value) return { ok: false, status: 409, error: "缺少 pi-link.json 配置" };
@@ -546,6 +552,7 @@ class HubPluginController {
           capabilities: refresh.capabilities,
           irohNodeId: state.irohNodeId,
           autoStartRemoteLink: latestRes.value.autoStartRemoteLink,
+          diagnosticsEnabled: latestRes.value.diagnosticsEnabled ?? true,
           lastSyncedAt: refresh.syncedAt,
         };
         await this.store.writeHubState(merged);
@@ -587,6 +594,7 @@ class HubPluginController {
       provision: this.provisionStatus,
       daemon,
       relayUrls: this.cachedRelayUrls,
+      diagnosticsEnabled: effectiveState.diagnosticsEnabled ?? true,
       error,
       lastSyncedAt: effectiveState.lastSyncedAt,
     };
