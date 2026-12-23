@@ -13,11 +13,11 @@ const entry = () => structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PENCIL)!
 
 test("official-plugins.json lists the reviewed plugins, in order", () => {
   assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [
-    [EXCALIDRAW, "Excalidraw", "drawing", "0.1.13"],
-    [PENCIL, "OpenPencil", "design", "0.0.8"],
-    [VIDEO, "Video", "video", "0.1.2"],
-    [SHEETS, "Sheets", "spreadsheet", "0.1.3"],
-    [STAGE3D, "3D Stage", "stage3d", "0.1.7"],
+    [EXCALIDRAW, "Excalidraw", "drawing", "0.1.15"],
+    [PENCIL, "OpenPencil", "design", "0.0.10"],
+    [VIDEO, "Video", "video", "0.1.4"],
+    [SHEETS, "Sheets", "spreadsheet", "0.1.4"],
+    [STAGE3D, "3D Stage", "stage3d", "0.1.11"],
     [DOCS, "Docs", "document", "0.1.0"],
   ]);
   assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS]);
