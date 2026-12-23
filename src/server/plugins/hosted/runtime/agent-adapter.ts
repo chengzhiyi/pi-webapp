@@ -1,7 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { type AgentSession, type ExtensionAPI, type ExtensionFactory, type ToolDefinition, type ToolExposure } from "@earendil-works/pi-coding-agent";
+import { createToolSearchExtension, type AgentSession, type ExtensionAPI, type ExtensionFactory, type NormalizedBuildSystemPromptOptions, type ToolDefinition, type ToolExposure, type ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { HostedScope, HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import { assessHostedSdk, verifyHostedSdkContract, type HostedSdkAssessment } from "./sdk-contract.ts";
+
+const TOOL_SEARCH_NAME = "tool_search";
+const HOSTED_PLUGINS_SECTION = "hosted_plugins";
+const MAX_PLUGIN_DESCRIPTION_CHARS = 180;
+const MAX_PLUGINS_SECTION_CHARS = 4096;
+
+function truncateSummary(text: string, max = MAX_PLUGIN_DESCRIPTION_CHARS): string {
+  const firstLine = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine.length <= max) return firstLine;
+  return `${firstLine.slice(0, max - 1).trimEnd()}…`;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
 
 export interface HostedAgentPolicy {
   enabled: boolean;
@@ -14,6 +29,8 @@ export interface HostedAgentService {
   /** Scope is host-authenticated, never read from tool input. Convert domain results here. */
   invoke(pluginId: string, request: { requestId: string; scope: HostedScope; kind: "tool" | "action"; action: string; input: unknown }, signal?: AbortSignal): ReturnType<ToolDefinition["execute"]>;
   policy(pluginId: string, scope: HostedScope): HostedAgentPolicy;
+  /** Optional catalog metadata for tool_search BM25 indexing and compact deferred prompt listings. */
+  namespace?(pluginId: string): ToolNamespace | undefined;
 }
 interface Binding {
   pi: ExtensionAPI;
@@ -26,6 +43,8 @@ interface Binding {
   handlers: Array<() => void>;
   owned: Map<string, string>;
   definitions: Map<string, ToolDefinition>;
+  searchRequested: boolean;
+  activatedPlugins: Set<string>;
   session?: AgentSession;
   off?: () => void;
 }
@@ -34,6 +53,7 @@ interface Binding {
 export class HostedAgentAdapter {
   private readonly bindings = new Set<Binding>();
   private readonly descriptors = new Map<string, HostedToolDescriptor[]>();
+  private readonly pendingActivations = new Map<string, Set<string>>();
   private frozen = false;
   private readonly waiters = new Set<() => void>();
   private readonly admissionListeners = new Set<() => void>();
@@ -90,7 +110,9 @@ export class HostedAgentAdapter {
     return () => this.release(binding);
   }
   private install(pi: ExtensionAPI, scope: HostedScope): Binding {
-    const binding: Binding = { pi, scope: { ...scope }, busy: false, disposed: false, ready: false, handlers: [], owned: new Map(), definitions: new Map() };
+    const queued = this.pendingActivations.get(scope.sessionId);
+    const binding: Binding = { pi, scope: { ...scope }, busy: false, disposed: false, ready: false, handlers: [], owned: new Map(), definitions: new Map(), searchRequested: false, activatedPlugins: new Set(queued) };
+    if (queued) this.pendingActivations.delete(scope.sessionId);
     this.bindings.add(binding);
     if (typeof pi.on !== "function") { binding.compatible = false; binding.missing = ["on"]; return binding; }
     const listen = (unsubscribe: unknown) => {
@@ -98,10 +120,14 @@ export class HostedAgentAdapter {
       binding.handlers.push(unsubscribe as () => void);
     };
     try {
-      listen(pi.on("before_agent_start", async () => {
+      listen(pi.on("before_agent_start", async event => {
         // Automatic work belongs to an already-admitted run until final settlement.
         while (this.frozen && binding.compatible !== false && !binding.busy && !binding.disposed) await new Promise<void>(resolve => this.waiters.add(resolve));
         if (binding.disposed) throw new Error("Hosted session disposed");
+        if (binding.compatible === true && binding.ready) {
+          for (const pluginId of binding.activatedPlugins) this.activateDeferredForPlugin(binding, pluginId);
+          this.applyDeferredPluginsPrompt(binding, event?.systemPromptOptions);
+        }
         binding.busy = binding.compatible !== false;
       }));
       listen(pi.on("agent_settled", () => { binding.busy = false; this.notify(); }));
@@ -138,8 +164,72 @@ export class HostedAgentAdapter {
     if (binding.disposed) return;
     binding.disposed = true; binding.off?.();
     for (const off of binding.handlers) off();
-    binding.handlers.length = 0; binding.definitions.clear();
+    binding.handlers.length = 0; binding.definitions.clear(); binding.activatedPlugins.clear();
+    this.pendingActivations.delete(binding.scope.sessionId);
     this.bindings.delete(binding); this.notify();
+  }
+  /** Eagerly expose a plugin's deferred tools in a specific session (e.g., when the user opens its view). */
+  activatePluginTools(sessionId: string, pluginId: string): boolean {
+    const binding = [...this.bindings].find(item => item.scope.sessionId === sessionId && !item.disposed);
+    if (!binding) {
+      let queued = this.pendingActivations.get(sessionId);
+      if (!queued) { queued = new Set(); this.pendingActivations.set(sessionId, queued); }
+      queued.add(pluginId);
+      return false;
+    }
+    binding.activatedPlugins.add(pluginId);
+    if (!binding.ready || binding.compatible !== true || binding.busy || this.frozen) return false;
+    return this.activateDeferredForPlugin(binding, pluginId);
+  }
+  private activateDeferredForPlugin(binding: Binding, pluginId: string): boolean {
+    const active = binding.pi.getActiveTools();
+    // Respect restricted tool loadouts (such as detached read-only plan sessions that stripped tool_search).
+    if (binding.searchRequested && !active.includes(TOOL_SEARCH_NAME)) return false;
+    const activeSet = new Set(active);
+    const toAdd: string[] = [];
+    for (const tool of this.descriptors.get(pluginId) ?? []) {
+      if (activeSet.has(tool.name)) continue;
+      if (binding.definitions.get(tool.name)?.exposure !== "deferred") continue;
+      if (!this.allowed(binding, pluginId, tool)) continue;
+      toAdd.push(tool.name);
+    }
+    if (!toAdd.length) return false;
+    binding.pi.setActiveTools([...active, ...toAdd]);
+    return true;
+  }
+  private applyDeferredPluginsPrompt(binding: Binding, options: NormalizedBuildSystemPromptOptions | undefined): void {
+    if (!options) return;
+    const active = new Set(binding.pi.getActiveTools());
+    if (!active.has(TOOL_SEARCH_NAME)) return;
+    const entries: Array<{ id: string; name: string; description?: string; tools: string[] }> = [];
+    for (const [pluginId, descriptors] of this.descriptors) {
+      const unloaded = descriptors
+        .filter(tool => binding.definitions.get(tool.name)?.exposure === "deferred" && !active.has(tool.name) && this.allowed(binding, pluginId, tool))
+        .map(tool => tool.name);
+      if (!unloaded.length) continue;
+      const ns = this.service.namespace?.(pluginId);
+      entries.push({ id: pluginId, name: ns?.name || pluginId, description: ns?.description, tools: unloaded });
+    }
+    if (!entries.length) return;
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const intro = `Installed interactive plugins whose tools are deferred until needed. Call \`${TOOL_SEARCH_NAME}\` with English keywords (such as the plugin name or tool name) to load a plugin's tools before using them:`;
+    const lines = [intro];
+    let length = intro.length;
+    let remaining = entries.length;
+    for (const entry of entries) {
+      const summary = entry.description ? truncateSummary(entry.description) : "";
+      const head = `- ${entry.name} (\`${entry.id}\`, tools: ${entry.tools.join(", ")})`;
+      const line = summary ? `${head}: ${summary}` : head;
+      const nextLen = length + 1 + line.length;
+      if (lines.length > 1 && nextLen > MAX_PLUGINS_SECTION_CHARS - 96) {
+        lines.push(`- … ${remaining} more plugin${remaining === 1 ? "" : "s"}; use \`${TOOL_SEARCH_NAME}\` to discover their tools.`);
+        break;
+      }
+      lines.push(line);
+      length = nextLen;
+      remaining--;
+    }
+    options.sections[HOSTED_PLUGINS_SECTION] = lines.join("\n");
   }
   private allowed(binding: Binding, pluginId: string, tool: HostedToolDescriptor, nested = false): boolean {
     const policy = this.service.policy(pluginId, binding.scope);
@@ -152,6 +242,10 @@ export class HostedAgentAdapter {
     const copy = structuredClone(tools) as HostedToolDescriptor[];
     this.validateChange(pluginId, copy);
     this.descriptors.set(pluginId, copy);
+    if (!copy.length) {
+      for (const binding of this.bindings) binding.activatedPlugins.delete(pluginId);
+      for (const queued of this.pendingActivations.values()) queued.delete(pluginId);
+    }
     for (const binding of this.bindings) if (binding.ready) this.publish(binding);
   }
   /** Parent preflight before supervisor commit; repeat at change to catch intervening owners. */
@@ -182,39 +276,84 @@ export class HostedAgentAdapter {
     // Preflight every name (including removals) before modifying any registry entry.
     for (const [name, owner] of binding.owned) this.assertOwner(binding, owner, name);
     for (const [id, tools] of this.descriptors) for (const tool of tools) this.assertOwner(binding, id, tool.name);
+    const priorExposures = new Map<string, ToolExposure>();
+    for (const [name, def] of binding.definitions) priorExposures.set(name, def.exposure ?? "direct");
     const live = new Set<string>();
-    for (const [id, tools] of this.descriptors) for (const tool of tools) {
-      binding.owned.set(tool.name, id);
-      if (!this.allowed(binding, id, tool)) continue;
-      live.add(tool.name);
-      const policy = this.service.policy(id, binding.scope);
-      const requested = policy.exposure ?? "direct";
-      // model-only makes nested denial an SDK registry property as well as an
-      // event guard. Missing parent metadata cannot silently grant nested use.
-      const exposure: ToolExposure = !policy.allowNested && requested === "direct" ? "model-only" : requested;
-      const definition: ToolDefinition = {
-        name: tool.name, label: tool.label, description: tool.description,
-        parameters: structuredClone(tool.parameters) as ToolDefinition["parameters"], exposure,
-        execute: async (_toolCallId, input, signal) => {
-          if (!this.allowed(binding, id, tool)) throw new Error("Hosted tool denied by host policy");
-          // Provider call IDs are opaque (e.g. call_…|fc_…), not host lease IDs.
-          // A fresh invocation ID also isolates reused call IDs across sessions/turns.
-          return this.service.invoke(id, { requestId: randomUUID(), scope: { ...binding.scope }, kind: "tool", action: tool.action, input }, signal);
-        },
-      };
-      binding.pi.registerTool(definition); binding.definitions.set(tool.name, definition);
+    let hasDeferred = false;
+    for (const [id, tools] of this.descriptors) {
+      const namespace = this.service.namespace?.(id);
+      for (const tool of tools) {
+        binding.owned.set(tool.name, id);
+        if (!this.allowed(binding, id, tool)) continue;
+        live.add(tool.name);
+        const policy = this.service.policy(id, binding.scope);
+        const requested = policy.exposure ?? "direct";
+        // model-only makes nested denial an SDK registry property as well as an
+        // event guard. Missing parent metadata cannot silently grant nested use.
+        const exposure: ToolExposure = !policy.allowNested && requested === "direct" ? "model-only" : requested;
+        if (exposure === "deferred") hasDeferred = true;
+        const definition: ToolDefinition = {
+          name: tool.name, label: tool.label, description: tool.description,
+          ...(namespace ? { namespace } : {}),
+          parameters: structuredClone(tool.parameters) as ToolDefinition["parameters"], exposure,
+          execute: async (_toolCallId, input, signal) => {
+            if (!this.allowed(binding, id, tool)) throw new Error("Hosted tool denied by host policy");
+            // Provider call IDs are opaque (e.g. call_…|fc_…), not host lease IDs.
+            // A fresh invocation ID also isolates reused call IDs across sessions/turns.
+            return this.service.invoke(id, { requestId: randomUUID(), scope: { ...binding.scope }, kind: "tool", action: tool.action, input }, signal);
+          },
+        };
+        binding.pi.registerTool(definition); binding.definitions.set(tool.name, definition);
+      }
     }
     for (const name of binding.owned.keys()) if (!live.has(name)) {
       // No old schema, worker closure, action, renderer or plugin object survives hiding.
       const tombstone: ToolDefinition = { name, label: name, description: "Unavailable host tool", parameters: { type: "object", properties: {} } as ToolDefinition["parameters"], exposure: "hidden", execute: unavailable };
       binding.pi.registerTool(tombstone); binding.definitions.set(name, tombstone);
     }
-    // SDK refresh preserves prior active names even when direct -> codemode.
-    // Never let an old declaration silently defeat a host exposure change.
-    binding.pi.setActiveTools(binding.pi.getActiveTools().filter(name => {
+    if (hasDeferred && !binding.pi.getAllTools().some(tool => tool.name === TOOL_SEARCH_NAME)) {
+      createToolSearchExtension()(binding.pi);
+    }
+    // SDK refresh preserves prior active names even when direct -> codemode/deferred.
+    // Never let an old declaration silently defeat a host exposure change, while
+    // preserving deferred tools that were explicitly loaded in this session.
+    const currentActive = binding.pi.getActiveTools();
+    const searchSuppressed = binding.searchRequested && !currentActive.includes(TOOL_SEARCH_NAME);
+    const nextActive = currentActive.filter(name => {
       const definition = binding.definitions.get(name);
-      return !definition || definition.exposure === "direct" || definition.exposure === "model-only";
-    }));
+      if (!definition) return true;
+      if (definition.exposure === "direct" || definition.exposure === "model-only") return true;
+      if (definition.exposure === "deferred") {
+        const owner = binding.owned.get(name);
+        return priorExposures.get(name) === "deferred" || (owner !== undefined && binding.activatedPlugins.has(owner));
+      }
+      return false;
+    });
+    if (hasDeferred) {
+      if (!binding.searchRequested) {
+        if (!nextActive.includes(TOOL_SEARCH_NAME)) nextActive.push(TOOL_SEARCH_NAME);
+        binding.searchRequested = true;
+      }
+      if (!searchSuppressed) {
+        for (const pluginId of binding.activatedPlugins) {
+          for (const tool of this.descriptors.get(pluginId) ?? []) {
+            if (binding.definitions.get(tool.name)?.exposure === "deferred" && !nextActive.includes(tool.name)) {
+              nextActive.push(tool.name);
+            }
+          }
+        }
+      }
+    } else if (binding.searchRequested) {
+      const hasExternalSearchable = binding.pi.getAllTools().some(tool =>
+        !binding.owned.has(tool.name) && (tool.exposure === "deferred" || tool.exposure === "codemode"),
+      );
+      if (!hasExternalSearchable) {
+        const idx = nextActive.indexOf(TOOL_SEARCH_NAME);
+        if (idx >= 0) nextActive.splice(idx, 1);
+      }
+      binding.searchRequested = false;
+    }
+    if (!sameStringList(currentActive, nextActive)) binding.pi.setActiveTools(nextActive);
   }
   /** UI actions share policy and admission. Explicit action allowlisting belongs to the service. */
   async invokeAction(pluginId: string, scope: HostedScope, action: string, input: unknown, signal?: AbortSignal): ReturnType<ToolDefinition["execute"]> {

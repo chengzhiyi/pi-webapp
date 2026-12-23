@@ -92,7 +92,10 @@ test("pi-video through the real host: tools, look image, person edit in Studio k
   };
   const textOf = (id: string) => (resultOf(id).content.find(c => c.type === "text") as { text: string } | undefined)?.text ?? "";
 
-  // Turn 1: open, write the film with the SDK's own write tool, look.
+  // Turn 1: deferred by default → activate on demand → open, write the film with the SDK's own write tool, look.
+  assert.equal(session.getAllTools().find(tool => tool.name === "video_open")?.exposure, "deferred");
+  assert.ok(session.getActiveToolNames().includes("tool_search"));
+  assert.equal(integration.adapter.activatePluginTools(session.sessionManager.getSessionId(), ID), true);
   assert.deepEqual(["video_open", "video_look", "video_render", "video_job", "video_manual"].filter(n => !session.getActiveToolNames().includes(n)), []);
   script.push([call("o1", "video_open", { folder: "videos/hello" })],
     [call("w1", "write", { path: "videos/hello/title.html", content: TITLE }), call("w2", "write", { path: "videos/hello/film.html", content: FILM_V1 })],

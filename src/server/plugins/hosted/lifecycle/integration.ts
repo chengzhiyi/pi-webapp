@@ -78,7 +78,13 @@ export class HostedPluginIntegration {
         // Bindings are created by trusted SDK/TUI factories, including during construction
         // before a candidate is retained. Actual execution always revalidates retained scope.
         const policy = options.policy?.(id, scope);
-        return { ...policy, enabled: !this.recovery.has(id) && this.manager.tools.some(t => t.pluginId === id) && policy?.enabled !== false };
+        return { ...policy, exposure: policy?.exposure ?? "deferred", enabled: !this.recovery.has(id) && this.manager.tools.some(t => t.pluginId === id) && policy?.enabled !== false };
+      },
+      namespace: id => {
+        const entry = this.manager?.installer.catalog.find(plugin => plugin.id === id);
+        if (!entry) return { name: id };
+        const description = entry.description.en?.trim() || entry.description.zh?.trim();
+        return description ? { name: entry.name, description } : { name: entry.name };
       },
       invoke: async (id, request, signal) => {
         signal?.throwIfAborted();
@@ -175,6 +181,9 @@ export class HostedPluginIntegration {
         if (input.operation === "register") this.generation(input.pluginId, input.generation);
         const coordinator = this.coordinator(input.pluginId);
         const reply = await coordinator.handle(input, this.viewScope(scope));
+        if (input.operation === "register") {
+          this.adapter.activatePluginTools(scope.sessionId, input.pluginId);
+        }
         if (["discard", "close", "recover", "cancel-initialization"].includes(input.operation)) {
           const unblocked = !coordinator.hasActiveViews() && (this.devWatcher?.invalidateIfBlocked(input.pluginId) ?? false);
           if (unblocked || input.operation === "discard" || input.operation === "recover") this.options.changed?.();

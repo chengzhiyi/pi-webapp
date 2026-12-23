@@ -68,7 +68,11 @@ test("production orchestration: authenticated HTTP + actual manager/worker + ret
   const trusted = await (await post("action", { ...action, cwd: "/forged", workspaceId: "forged", ownerId: "forged" })).json();
   assert.deepEqual(trusted.scope, scope(root, sessionId));
   await sessions.open(root, "new"); const second = sessions.session!;
-  assert.ok(second.getActiveToolNames().includes("diagram_read"), "new sessions get current tools before first prompt");
+  assert.equal(second.getAllTools().find(tool => tool.name === "diagram_read")?.exposure, "deferred", "new sessions register hosted tools deferred before discovery");
+  assert.ok(!second.getActiveToolNames().includes("diagram_read"), "new sessions defer hosted tool schemas until discovered or opened");
+  assert.ok(second.getActiveToolNames().includes("tool_search"), "new sessions expose tool_search for deferred hosted tools");
+  assert.equal(integration.adapter.activatePluginTools(sessionId, id), true);
+  assert.ok(first.getActiveToolNames().includes("diagram_read"));
   const model = first.modelRuntime.getModels("openai")[0]!;
   await first.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await first.setModel(model);
   const entered = latch(), release = latch(); let stage = 0;
