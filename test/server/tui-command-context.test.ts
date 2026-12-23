@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import {
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  SessionManager,
+  type ExtensionAPI,
+  type ExtensionUIContext,
+  type InlineExtension,
+} from "@earendil-works/pi-coding-agent";
+import piWeb from "../../src/server/bootstrap/pi-host.ts";
+
+const stateKey = Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`);
+
+function stubUi(notices: Array<{ message: string; level?: string }>): ExtensionUIContext {
+  return {
+    select: async () => undefined,
+    confirm: async () => false,
+    input: async () => undefined,
+    notify(message: string, level?: string) {
+      notices.push({ message, level });
+    },
+    onTerminalInput: () => () => {},
+    setStatus() {},
+    setWorkingMessage() {},
+    setWorkingVisible() {},
+    setWorkingIndicator() {},
+    setHiddenThinkingLabel() {},
+    setWidget() {},
+    setFooter() {},
+    setHeader() {},
+    setTitle() {},
+    custom: (async () => undefined) as ExtensionUIContext["custom"],
+    pasteToEditor() {},
+    setEditorText() {},
+    getEditorText: () => "",
+    editor: async () => undefined,
+    addAutocompleteProvider() {},
+    setEditorComponent() {},
+    getEditorComponent: () => undefined,
+    theme: {} as ExtensionUIContext["theme"],
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: "unsupported" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded() {},
+  };
+}
+
+async function createRealTuiFixture(
+  t: TestContext,
+  options: {
+    mode?: "rpc" | "tui";
+    autoOpen?: boolean;
+    extraExtensions?: InlineExtension[];
+  } = {},
+) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tui-cmd-ctx-")));
+  const cwd = join(root, "workspace");
+  const agentDir = join(root, "agent");
+  await mkdir(cwd, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousAutoOpen = process.env.PI_WEBAPP_AUTO_OPEN;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.PI_WEBAPP_AUTO_OPEN = options.autoOpen ? "1" : "0";
+
+  const notices: Array<{ message: string; level?: string }> = [];
+  const openedPages: string[] = [];
+  const extensionErrors: Array<{ extensionPath: string; event: string; error: string }> = [];
+  let reloadCount = 0;
+
+  const piWebExtension: InlineExtension = {
+    name: "pi-webapp",
+    factory: (pi: ExtensionAPI) => piWeb(pi, async (url) => {
+      openedPages.push(url);
+      return true;
+    }),
+  };
+
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd: runtimeCwd, agentDir: runtimeAgentDir, sessionManager, sessionStartEvent }) => {
+      const services = await createAgentSessionServices({
+        cwd: runtimeCwd,
+        agentDir: runtimeAgentDir,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          extensionFactories: [...(options.extraExtensions ?? []), piWebExtension],
+        },
+      });
+      return {
+        ...(await createAgentSessionFromServices({
+          services,
+          sessionManager,
+          sessionStartEvent,
+        })),
+        services,
+        diagnostics: services.diagnostics,
+      };
+    },
+    {
+      cwd,
+      agentDir,
+      sessionManager: SessionManager.create(cwd),
+    },
+  );
+
+  const rebindSession = async () => {
+    const session = runtime.session;
+    await session.bindExtensions({
+      uiContext: stubUi(notices),
+      mode: options.mode ?? "rpc",
+      commandContextActions: {
+        waitForIdle: () => session.waitForIdle(),
+        newSession: async (opts) => runtime.newSession(opts),
+        fork: async (entryId, opts) => {
+          const result = await runtime.fork(entryId, opts);
+          return { cancelled: result.cancelled };
+        },
+        navigateTree: async (targetId, opts) => {
+          const result = await session.navigateTree(targetId, {
+            summarize: opts?.summarize,
+            customInstructions: opts?.customInstructions,
+            replaceInstructions: opts?.replaceInstructions,
+            label: opts?.label,
+          });
+          return { cancelled: result.cancelled };
+        },
+        switchSession: async (sessionPath, opts) => runtime.switchSession(sessionPath, opts),
+        reload: async () => {
+          reloadCount++;
+          await session.reload();
+        },
+      },
+      shutdownHandler: () => {},
+      onError: (err) => {
+        extensionErrors.push({ extensionPath: err.extensionPath, event: err.event, error: err.error });
+      },
+    });
+  };
+
+  runtime.setRebindSession(async () => {
+    await rebindSession();
+  });
+  await rebindSession();
+
+  t.after(async () => {
+    try {
+      await runtime.dispose();
+    } finally {
+      const shared = (globalThis as Record<symbol, { workspaces: unknown } | undefined>)[stateKey];
+      if (shared) shared.workspaces = null;
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      if (previousAutoOpen === undefined) delete process.env.PI_WEBAPP_AUTO_OPEN;
+      else process.env.PI_WEBAPP_AUTO_OPEN = previousAutoOpen;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  const openBridge = async () => {
+    if (!options.autoOpen) {
+      const webCommand = runtime.session.extensionRunner
+        .getRegisteredCommands()
+        .find((cmd) => /^web(?::\d+)?$/.test(cmd.invocationName) && cmd.description === "Open the current Pi session in a local web interface");
+      assert.ok(webCommand, "expected pi-webapp /web command to be registered");
+      await runtime.session.prompt(`/${webCommand.invocationName}`);
+    }
+    const deadline = Date.now() + 10_000;
+    let urlString: string | undefined;
+    while (Date.now() < deadline) {
+      const notice = notices.find((item) => item.message.startsWith("pi-webapp: http://"));
+      if (notice) {
+        urlString = notice.message.slice("pi-webapp: ".length);
+        break;
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    }
+    assert.ok(urlString, `expected pi-webapp URL notice, got: ${JSON.stringify(notices)}`);
+    const url = new URL(urlString);
+    const headers = {
+      Authorization: `Bearer ${url.hash.slice(1)}`,
+      "Content-Type": "application/json",
+      Origin: url.origin,
+    };
+    const api = async (path: string, body?: unknown) => {
+      const response = await fetch(`${url.origin}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await response.text();
+      let data: unknown = null;
+      try { data = JSON.parse(text); } catch { data = text; }
+      return { status: response.status, data: data as Record<string, unknown> };
+    };
+    return { url, headers, api };
+  };
+
+  return {
+    root,
+    cwd,
+    agentDir,
+    runtime,
+    notices,
+    openedPages,
+    extensionErrors,
+    get reloadCount() { return reloadCount; },
+    openBridge,
+  };
+}
+
+async function createTempSkill(root: string, name: string): Promise<string> {
+  const skillDir = join(root, name);
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(
+    join(skillDir, "SKILL.md"),
+    `---\nname: ${name}\ndescription: Test skill ${name}\n---\n\nSkill body.\n`,
+    "utf8",
+  );
+  return skillDir;
+}
+
+test("consecutive POST /api/config updates on initial TUI session refresh commandContext and actually reload each time", { timeout: 30_000 }, async (t) => {
+  const fixture = await createRealTuiFixture(t);
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "qa-tui-skill");
+
+  const initialSession = await api("/api/session");
+  assert.equal(initialSession.status, 200);
+  const sid = String(initialSession.data.sessionId);
+  assert.equal(fixture.openedPages.length, 1);
+  assert.equal(fixture.reloadCount, 0);
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "qa-tui-skill"), false);
+
+  const first = await api("/api/config", {
+    sessionId: sid,
+    kind: "skills",
+    scope: "global",
+    action: "add",
+    value: skillDir,
+  });
+  assert.equal(first.status, 200, `First POST /api/config failed: ${JSON.stringify(first.data)}`);
+  assert.equal(fixture.reloadCount, 1, "first config update must trigger Pi reload");
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "qa-tui-skill"), true);
+
+  const commandsAfterFirst = await api("/api/commands");
+  assert.equal(commandsAfterFirst.status, 200);
+  const firstCommandNames = (commandsAfterFirst.data as unknown as Array<{ name: string }>).map((cmd) => cmd.name);
+  assert.ok(firstCommandNames.includes("skill:qa-tui-skill"), `expected skill:qa-tui-skill in ${JSON.stringify(firstCommandNames)}`);
+  assert.ok(!firstCommandNames.some((name) => name.includes("refresh")), "internal refresh must not expose a slash command");
+
+  const treeAfterFirst = await api(`/api/session/tree?sessionId=${encodeURIComponent(sid)}`);
+  assert.equal(treeAfterFirst.status, 200);
+  assert.equal(treeAfterFirst.data.canNavigate, true, "tree navigation must stay available after reload");
+
+  const second = await api("/api/config", {
+    sessionId: sid,
+    kind: "skills",
+    scope: "global",
+    action: "remove",
+    value: skillDir,
+  });
+  assert.equal(second.status, 200, `Second POST /api/config failed: ${JSON.stringify(second.data)}`);
+  assert.equal(fixture.reloadCount, 2, "second config update must also trigger Pi reload, not skip it");
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "qa-tui-skill"), false);
+
+  const commandsAfterSecond = await api("/api/commands");
+  assert.equal(commandsAfterSecond.status, 200);
+  const secondCommandNames = (commandsAfterSecond.data as unknown as Array<{ name: string }>).map((cmd) => cmd.name);
+  assert.ok(!secondCommandNames.includes("skill:qa-tui-skill"));
+
+  // Concurrent POST /api/config calls serialize cleanly without reusing a stale commandContext.
+  const [concurrentAdd, concurrentRemove] = await Promise.all([
+    api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir }),
+    api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "remove", value: skillDir }),
+  ]);
+  assert.equal(concurrentAdd.status, 200, `Concurrent add failed: ${JSON.stringify(concurrentAdd.data)}`);
+  assert.equal(concurrentRemove.status, 200, `Concurrent remove failed: ${JSON.stringify(concurrentRemove.data)}`);
+  assert.equal(fixture.reloadCount, 4);
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "qa-tui-skill"), false);
+
+  // An expired/unknown internal refresh token must be ignored rather than triggering openWeb.
+  const noticesBeforeStaleToken = fixture.notices.length;
+  await fixture.runtime.session.prompt("/web refresh-ctx-00000000-0000-4000-8000-000000000000");
+  assert.equal(fixture.openedPages.length, 1, "internal commandContext refreshes must never reopen the browser page");
+  assert.equal(fixture.notices.length, noticesBeforeStaleToken, "stale refresh token must not notify or open web");
+
+  // Wait past the 1s deferred workspace warmup timer to confirm it never reads a stale ctx.cwd.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 1_100));
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("TUI branch navigation, newSession, and subsequent config reloads stay active across reload and session replacement", { timeout: 30_000 }, async (t) => {
+  const fixture = await createRealTuiFixture(t);
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "post-reload-skill");
+
+  const manager = fixture.runtime.session.sessionManager;
+  const firstUserId = manager.appendMessage({ role: "user", content: "first prompt", timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "first reply" }],
+    timestamp: Date.now(),
+    provider: "test",
+    model: "model",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+  manager.appendMessage({ role: "user", content: "second prompt", timestamp: Date.now() });
+  fixture.runtime.session.refreshContext();
+
+  const sid1 = fixture.runtime.session.sessionId;
+  const cfg1 = await api("/api/config", { sessionId: sid1, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfg1.status, 200, JSON.stringify(cfg1.data));
+
+  const nav = await api("/api/session/tree/navigate", { sessionId: sid1, targetId: firstUserId });
+  assert.equal(nav.status, 200, `Tree navigation after reload failed: ${JSON.stringify(nav.data)}`);
+  assert.equal(nav.data.cancelled, false);
+
+  const labeled = await api("/api/session/tree/label", { sessionId: sid1, entryId: firstUserId, label: "post-reload" });
+  assert.equal(labeled.status, 200, `Tree label after reload failed: ${JSON.stringify(labeled.data)}`);
+  assert.equal(labeled.data.canNavigate, true);
+
+  const created = await api("/api/new-session", { sessionId: sid1 });
+  assert.equal(created.status, 202, `POST /api/new-session after reload failed: ${JSON.stringify(created.data)}`);
+  const sid2 = fixture.runtime.session.sessionId;
+  assert.notEqual(sid2, sid1, "newSession should replace the TUI session rather than falling back to SDK");
+
+  const cfg2 = await api("/api/config", { sessionId: sid2, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(cfg2.status, 200, `Config update on replaced TUI session failed: ${JSON.stringify(cfg2.data)}`);
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "post-reload-skill"), false);
+
+  const cfg3 = await api("/api/config", { sessionId: sid2, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfg3.status, 200, `Consecutive config update on replaced TUI session failed: ${JSON.stringify(cfg3.data)}`);
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "post-reload-skill"), true);
+  assert.equal(fixture.openedPages.length, 1);
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("external TUI /reload, /new, /fork, and /resume refresh commandContext without stale errors", { timeout: 30_000 }, async (t) => {
+  const fixture = await createRealTuiFixture(t);
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "external-lifecycle-skill");
+
+  // External /reload
+  await fixture.runtime.session.reload();
+  const afterReloadSid = fixture.runtime.session.sessionId;
+  assert.equal((await api(`/api/session/tree?sessionId=${encodeURIComponent(afterReloadSid)}`)).data.canNavigate, true);
+  const cfgAfterReload = await api("/api/config", { sessionId: afterReloadSid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfgAfterReload.status, 200, JSON.stringify(cfgAfterReload.data));
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "external-lifecycle-skill"), true);
+
+  // Save a message so the session file exists on disk for fork/resume
+  const firstUserId = fixture.runtime.session.sessionManager.appendMessage({ role: "user", content: "persist me", timestamp: Date.now() });
+  fixture.runtime.session.sessionManager.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "persisted" }],
+    timestamp: Date.now(),
+    provider: "test",
+    model: "model",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
+  } as Parameters<SessionManager["appendMessage"]>[0]);
+  fixture.runtime.session.refreshContext();
+  const savedFile = fixture.runtime.session.sessionFile;
+  assert.ok(savedFile);
+
+  // External /fork
+  const forked = await fixture.runtime.fork(firstUserId, { position: "at" });
+  assert.equal(forked.cancelled, false);
+  const afterForkSid = fixture.runtime.session.sessionId;
+  assert.equal((await api(`/api/session/tree?sessionId=${encodeURIComponent(afterForkSid)}`)).data.canNavigate, true);
+  const cfgAfterFork = await api("/api/config", { sessionId: afterForkSid, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(cfgAfterFork.status, 200, JSON.stringify(cfgAfterFork.data));
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "external-lifecycle-skill"), false);
+
+  // External /new
+  const replaced = await fixture.runtime.newSession();
+  assert.equal(replaced.cancelled, false);
+  const afterNewSid = fixture.runtime.session.sessionId;
+  assert.equal((await api(`/api/session/tree?sessionId=${encodeURIComponent(afterNewSid)}`)).data.canNavigate, true);
+  const cfgAfterNew = await api("/api/config", { sessionId: afterNewSid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfgAfterNew.status, 200, JSON.stringify(cfgAfterNew.data));
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "external-lifecycle-skill"), true);
+
+  // External /resume
+  const resumed = await fixture.runtime.switchSession(savedFile);
+  assert.equal(resumed.cancelled, false);
+  const afterResumeSid = fixture.runtime.session.sessionId;
+  assert.equal((await api(`/api/session/tree?sessionId=${encodeURIComponent(afterResumeSid)}`)).data.canNavigate, true);
+  const cfgAfterResume = await api("/api/config", { sessionId: afterResumeSid, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(cfgAfterResume.status, 200, JSON.stringify(cfgAfterResume.data));
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "external-lifecycle-skill"), false);
+  assert.equal(fixture.openedPages.length, 1);
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("PI_WEBAPP_AUTO_OPEN=1 acquires commandContext without requiring manual /web and resolves /web alias collisions safely", { timeout: 30_000 }, async (t) => {
+  let foreignWebCalls = 0;
+  const foreignExtension: InlineExtension = {
+    name: "foreign-web",
+    factory: (pi: ExtensionAPI) => {
+      pi.registerCommand("web", {
+        description: "Unrelated extension command",
+        handler: async () => {
+          foreignWebCalls++;
+        },
+      });
+    },
+  };
+
+  const fixture = await createRealTuiFixture(t, {
+    mode: "tui",
+    autoOpen: true,
+    extraExtensions: [foreignExtension],
+  });
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "auto-open-skill");
+  const sid = fixture.runtime.session.sessionId;
+
+  const tree = await api(`/api/session/tree?sessionId=${encodeURIComponent(sid)}`);
+  assert.equal(tree.status, 200);
+  assert.equal(tree.data.canNavigate, true);
+
+  const first = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(fixture.reloadCount, 1);
+
+  const second = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(fixture.reloadCount, 2);
+  assert.equal(foreignWebCalls, 0, "refreshing commandContext must never invoke another extension's /web command");
+  assert.equal(fixture.openedPages.length, 1);
+  assert.deepEqual(fixture.extensionErrors, []);
+});
