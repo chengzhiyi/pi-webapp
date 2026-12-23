@@ -46,7 +46,7 @@ export function parseDeclarations(manifest: unknown): CapabilityDeclarations {
     schedules,
     sessions: caps.has(HOSTED_CAPABILITIES.sessions),
     jobs: caps.has(HOSTED_CAPABILITIES.jobs),
-    workspaceAssets: caps.has("workspace.assets"),
-    workflowJobs: caps.has("workflow.jobs"),
+    workspaceAssets: caps.has(HOSTED_CAPABILITIES.workspaceAssets),
+    workflowJobs: caps.has(HOSTED_CAPABILITIES.workflowJobs),
   };
 }
