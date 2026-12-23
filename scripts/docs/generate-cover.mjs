@@ -17,7 +17,7 @@ async function toDataUri(relPath, mime) {
 async function main() {
   const [logoSvg, stage3dUri, videoUri, openpencilUri, sheetsUri, excalidrawUri] = await Promise.all([
     readFile(resolve(root, "website/public/logo.svg"), "utf8"),
-    toDataUri("website/public/images/stage-3d-interact.webp", "image/webp"),
+    toDataUri("website/public/images/stage-3d-desk.webp", "image/webp"),
     toDataUri("assets/readme/video.png", "image/png"),
     toDataUri("assets/readme/openpencil.png", "image/png"),
     toDataUri("assets/readme/sheets.png", "image/png"),
@@ -171,13 +171,13 @@ async function main() {
   }
 
   .row-hero {
-    grid-template-columns: 820px 720px;
-    height: 440px;
+    grid-template-columns: 790px 750px;
+    height: 444px;
   }
 
   .row-studios {
     grid-template-columns: repeat(3, 1fr);
-    height: 294px;
+    height: 290px;
   }
 
   /* ---- Studio Card ---- */
@@ -258,11 +258,11 @@ async function main() {
   }
 
   /* Individual focal framing on real screenshots */
-  /* 3D Stage (1800x1075 -> 820x404, 2.03:1): trims left rail & host tab bar cleanly while preserving full top toolbar (Scene -> Export + 3D Gizmo) and unobstructed car/turntable */
+  /* 3D Stage (1800x1075 -> 790x408): trims left rail & outer host tab bar cleanly while keeping full toolbar (Scene 137 -> Export + 3D Gizmo), glowing brass lamp, MacBook Pro running pi-webapp, portal character, and full trackpad */
   .img-3d {
-    width: 105.0%;
+    width: 104.2%;
     height: auto;
-    left: -4.5%;
+    left: -4.0%;
     top: -22px;
   }
 
@@ -270,17 +270,17 @@ async function main() {
   .scrim-3d {
     position: absolute;
     inset: auto 0 0 0;
-    height: 28px;
-    background: linear-gradient(180deg, rgba(8, 12, 23, 0) 0%, rgba(8, 12, 23, 0.55) 100%);
+    height: 24px;
+    background: linear-gradient(180deg, rgba(8, 12, 23, 0) 0%, rgba(8, 12, 23, 0.42) 100%);
     pointer-events: none;
   }
 
-  /* Video · OpenFilm Studio (2160x1290 -> 720x404, 1.78:1): trims left rail & outer chrome while keeping preview monitor, Properties, and all V2/V1/A1 tracks fully visible */
+  /* Video · OpenFilm Studio (2160x1290 -> 750x408): trims left rail & outer chrome while keeping preview monitor, Properties, and all V2/V1/A1 tracks fully visible */
   .img-video {
-    width: 104.2%;
+    width: 104.0%;
     height: auto;
     left: -3.5%;
-    top: -36px;
+    top: -40px;
   }
 
   /* OpenPencil (2160x1290 -> 509x258): starts cleanly at the canvas seam so LUMINA 04 desktop + mobile artboards, floating toolbar, and right Agent/Undo/Save panel render large with zero cut-off sidebar text */
@@ -429,9 +429,9 @@ async function main() {
           <div class="card-title-wrap">
             <span class="dot" style="background:#f97316;box-shadow:0 0 8px rgba(249,115,22,.65)"></span>
             <span class="card-title">3D Stage</span>
-            <span class="card-sub">Three.js · PBR &amp; Motion</span>
+            <span class="card-sub">Three.js · GLB &amp; Motion</span>
           </div>
-          <span class="card-meta">Interactive Parts · Locked Camera · MP4</span>
+          <span class="card-meta">137 Objects · Locked Camera · MP4</span>
         </div>
         <div class="card-stage">
           <img class="img-3d" src="${stage3dUri}" alt="3D Stage" />

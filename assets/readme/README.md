@@ -72,7 +72,7 @@ The package's `files` list includes this directory so the README images remain a
 
 ## Regenerate the Pi package catalog cover
 
-`assets/cover-webapp.png` (`1600 × 900`, English-only Bento showcase) is published as the `pi.image` cover on `pi.dev` and npm. It composes real screenshots from `website/public/images/stage-3d-interact.webp` and `assets/readme/{video,openpencil,sheets,excalidraw}.png` alongside `website/public/logo.svg` with zero external network requests.
+`assets/cover-webapp.png` (`1600 × 900`, English-only Bento showcase) is published as the `pi.image` cover on `pi.dev` and npm. It composes real screenshots from `website/public/images/stage-3d-desk.webp` and `assets/readme/{video,openpencil,sheets,excalidraw}.png` alongside `website/public/logo.svg` with zero external network requests.
 
 ```bash
 node scripts/docs/generate-cover.mjs
