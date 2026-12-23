@@ -181,7 +181,7 @@ export class HostedPluginIntegration {
         if (input.operation === "register") this.generation(input.pluginId, input.generation);
         const coordinator = this.coordinator(input.pluginId);
         const reply = await coordinator.handle(input, this.viewScope(scope));
-        if (input.operation === "register") {
+        if (input.operation === "register" && input.kind !== "controller") {
           this.adapter.activatePluginTools(scope.sessionId, input.pluginId);
         }
         if (["discard", "close", "recover", "cancel-initialization"].includes(input.operation)) {

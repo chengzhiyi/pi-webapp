@@ -67,6 +67,9 @@ export async function pencilHost(page: Page, options: { sessionName?: string } =
   let calls = 0;
   /** One agent turn through the retained SDK session: a scripted model, real tool execution. */
   const agent = async (name: string, args: Record<string, unknown>, text: { prompt?: string; reply?: string } = {}) => {
+    if (retained.getAllTools().find(t => t.name === name)?.exposure === "deferred" && !retained.getActiveToolNames().includes(name)) {
+      integration.adapter.activatePluginTools(sessionId, ID);
+    }
     const callId = `pencil-${++calls}`; let stage = 0;
     retained.agent.streamFunction = async m => {
       const first = stage++ === 0;
