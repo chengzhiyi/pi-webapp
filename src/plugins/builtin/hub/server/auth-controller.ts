@@ -369,6 +369,7 @@ export class HubAuthController {
       capabilities: null,
       irohNodeId,
       autoStartRemoteLink: true,
+      diagnosticsEnabled: true,
       lastSyncedAt: null,
     };
     await this.store.writeHubState(state);
@@ -498,6 +499,7 @@ export class HubAuthController {
             capabilities: mapCapabilitiesDto(payload.capabilities),
             irohNodeId: pending.publicKeyHex,
             autoStartRemoteLink: true,
+            diagnosticsEnabled: true,
             lastSyncedAt: new Date(this.now()).toISOString(),
           };
 
