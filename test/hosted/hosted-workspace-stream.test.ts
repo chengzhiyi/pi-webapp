@@ -202,6 +202,8 @@ test("official @chengzhiyi/pi-3d catalog aligns browser.media capability and pol
   const policy3d = DEFAULT_POLICIES.get("@chengzhiyi/pi-3d")!;
   assert.equal(policy3d.browser?.media, true);
   assert.ok(official3d.requiredCapabilities.includes("browser.media"), "browser.media is required in the synced catalog");
+  const pkgLegacy3d = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"], "scene3d_read");
+  assert.equal(compatibleRelease(pkgLegacy3d.release, official3d, "0.1.68"), true);
   const pkgWithMedia = makePackageTarball("@chengzhiyi/pi-3d", ["state", "workspace", "workspace.binary", "workspace.assets", "panels", "messages", "tool.images", "browser.media"], "scene3d_read");
   assert.equal(compatibleRelease(pkgWithMedia.release, official3d, "0.1.68"), true);
 });
