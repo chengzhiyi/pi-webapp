@@ -16,9 +16,9 @@
 
 | 领域 | 触发场景（When to read） | 入口文档 |
 | --- | --- | --- |
-| **UI 设计规范** | 修改或新增 UI 布局、顶栏、侧边栏、桌面窗口框架、配色、圆角、边框、交互控件，或评审视觉设计时 | [docs/agent-knowledge/design/README.md](docs/agent-knowledge/design/README.md) |
+| **UI 设计规范** | 修改或新增 UI 布局、顶栏、侧边栏、桌面窗口框架、原生全屏、配色、圆角、边框、交互控件，或评审视觉设计时 | [docs/agent-knowledge/design/README.md](docs/agent-knowledge/design/README.md) |
 | **系统架构** | 理解前后端通信、插件宿主、工作区与会话状态流转时 | [docs/architecture.md](docs/architecture.md) |
-| **桌面端机制** | 修改 Electron 窗口、更新器、本地文件权限、预览或原生集成时 | [docs/desktop.md](docs/desktop.md) |
+| **桌面端机制** | 修改 Electron 窗口、窗口状态与全屏 IPC、更新器、本地文件权限、预览或原生集成时 | [docs/desktop.md](docs/desktop.md) |
 | **架构决策记录 (ADR)** | 涉及终端、Git Review、滚动策略、桥接协议或侧边栏历史决策时 | [docs/decisions/](docs/decisions/) |
 
 ---

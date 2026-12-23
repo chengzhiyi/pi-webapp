@@ -40,7 +40,20 @@ The staging directory is `.desktop/runtime/`:
 Electron's renderer has no Node integration. It loads the same loopback HTTP
 page as a browser, with sandboxing, context isolation, normal CSP, and the
 existing bearer-token authentication. Its preload exposes narrow desktop controls,
-with sender checks in the main process. Previewed pages run in a
+with sender checks in the main process:
+
+- `window.piDesktopWindow` (`getState` / `onChange`, implemented in
+  `desktop/src/app/window-state.mjs` and `desktop/src/preview/web-preview-preload.cjs`):
+  main-frame-only read-only window state (`{ fullscreen: boolean }`) driven by
+  `BrowserWindow`'s `enter-full-screen` / `leave-full-screen` events and
+  `isFullScreen()`, verified against the active trusted main frame and backend
+  URL. On macOS, `AppFrame` uses this signal to slide the top-left sidebar
+  toggle from `left: 80px` to `left: 14px` and relax topbar/dock leading insets
+  when native fullscreen hides the traffic lights; when a newer business package
+  runs inside an older desktop shell without `piDesktopWindow`, `desktop-client.ts`
+  falls back to `matchMedia("(display-mode: fullscreen)")`.
+
+Previewed pages run in a
 separate, in-memory session without that bridge. They can load HTTP(S) resources
 and WebSockets, but the Pi backend port is reserved across hostnames and URL
 aliases. The preview uses Chromium's normal network and certificate checks;
