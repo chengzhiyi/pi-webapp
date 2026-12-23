@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1178,5 +1178,182 @@ test("GET /api/workspace-assets/blobs/:hash destroys stream and closes FileHandl
     assert.equal(handleClosed, true, "FileHandle must be closed on client abort");
   } finally {
     await bridge.close();
+  }
+});
+
+async function writeFakeWebBuild(
+  dir: string,
+  options: {
+    chunks: Record<string, string>;
+    manifestFiles?: string[];
+    extraFiles?: Record<string, string>;
+    html?: string;
+  },
+): Promise<void> {
+  await mkdir(join(dir, "assets"), { recursive: true });
+  await mkdir(join(dir, ".vite"), { recursive: true });
+  await writeFile(join(dir, "index.html"), options.html ?? "<!doctype html><html><head></head><body><div id=\"root\"></div></body></html>");
+  await writeFile(join(dir, "assets/app.js"), "console.log('app');");
+  const manifest: Record<string, { file: string }> = {};
+  for (const [name, content] of Object.entries(options.chunks)) {
+    const rel = `assets/${name}`;
+    const full = join(dir, rel);
+    await mkdir(join(full, ".."), { recursive: true });
+    await writeFile(full, content);
+    if (!options.manifestFiles || options.manifestFiles.includes(rel)) {
+      manifest[rel] = { file: rel };
+    }
+  }
+  for (const [rel, content] of Object.entries(options.extraFiles ?? {})) {
+    const full = join(dir, rel);
+    await mkdir(join(full, ".."), { recursive: true });
+    await writeFile(full, content);
+  }
+  await writeFile(join(dir, ".vite/manifest.json"), JSON.stringify(manifest));
+}
+
+async function swapWebDir(staging: string, target: string): Promise<void> {
+  const backup = `${target}.prev-${Date.now()}`;
+  await rename(target, backup);
+  await rename(staging, target);
+  await rm(backup, { recursive: true, force: true });
+}
+
+test("bridge refreshes static asset inventory after webRoot is atomically swapped by a rebuild", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-web-rebuild-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  await writeFakeWebBuild(distDir, {
+    html: "<!doctype html><html><head><link rel=\"modulepreload\" href=\"/assets/preload-helper-OLD12345.js\"></head><body></body></html>",
+    chunks: {
+      "preload-helper-OLD12345.js": "export const v = 1;",
+      "nested/logo.png": "png-v1",
+    },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir);
+  try {
+    const url = new URL(bridge.url);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-OLD12345.js`)).status, 200);
+    assert.equal((await fetch(`${url.origin}/assets/nested/logo.png`)).status, 200);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-NEW67890.js`)).status, 404);
+
+    await writeFakeWebBuild(stagingDir, {
+      html: "<!doctype html><html><head><link rel=\"modulepreload\" href=\"/assets/preload-helper-NEW67890.js\"></head><body></body></html>",
+      chunks: {
+        "preload-helper-NEW67890.js": "export const v = 2;",
+        "bootstrap-NEW11111.js": "export const boot = 2;",
+        "bootstrap.css": "body { color: #111; }",
+        "nested/logo-v2.svg": "<svg/>",
+      },
+      extraFiles: {
+        "assets/preload-helper-NEW67890.js.map": "{\"version\":3}",
+        "secret.js": "secret",
+      },
+    });
+    await swapWebDir(stagingDir, distDir);
+
+    const htmlRes = await fetch(`${url.origin}/`);
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /preload-helper-NEW67890\.js/);
+
+    const preloadRes = await fetch(`${url.origin}/assets/preload-helper-NEW67890.js`);
+    assert.equal(preloadRes.status, 200);
+    assert.equal(await preloadRes.text(), "export const v = 2;");
+    assert.equal(preloadRes.headers.get("cache-control"), "private, max-age=31536000, immutable");
+
+    const bootRes = await fetch(`${url.origin}/assets/bootstrap-NEW11111.js`);
+    assert.equal(bootRes.status, 200);
+    assert.equal(await bootRes.text(), "export const boot = 2;");
+
+    const cssRes = await fetch(`${url.origin}/assets/bootstrap.css`);
+    assert.equal(cssRes.status, 200);
+    assert.equal(cssRes.headers.get("cache-control"), "no-store");
+
+    const svgRes = await fetch(`${url.origin}/assets/nested/logo-v2.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers.get("content-type") ?? "", /image\/svg\+xml/);
+
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-OLD12345.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-NEW67890.js.map`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/../secret.js`)).status, 404);
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("bridge returns 404 without diagnostic errors when a removed old-build chunk is requested first after rebuild", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
+  });
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-stale-chunk-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  await writeFakeWebBuild(distDir, {
+    chunks: { "old-chunk-AAA11111.js": "export const old = 1;" },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    await writeFakeWebBuild(stagingDir, {
+      chunks: { "new-chunk-BBB22222.js": "export const fresh = 2;" },
+    });
+    await swapWebDir(stagingDir, distDir);
+
+    // Hit the now-deleted old chunk BEFORE any new-chunk miss has refreshed the cache.
+    const staleRes = await fetch(`${url.origin}/assets/old-chunk-AAA11111.js`);
+    assert.equal(staleRes.status, 404);
+
+    const freshRes = await fetch(`${url.origin}/assets/new-chunk-BBB22222.js`);
+    assert.equal(freshRes.status, 200);
+    assert.equal(await freshRes.text(), "export const fresh = 2;");
+
+    await telemetry.flush();
+    assert.equal(events.length, 0, "removed old-build asset must return 404 without reporting a 500 diagnostic");
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("bridge survives transient ENOENT gap during atomic webRoot swap without 500 or cache poisoning", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-swap-gap-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  const backupDir = join(root, "backup");
+  await writeFakeWebBuild(distDir, {
+    html: "<!doctype html><html><head></head><body>v1</body></html>",
+    chunks: { "chunk-AAA11111.js": "export const v = 1;" },
+  });
+  await writeFakeWebBuild(stagingDir, {
+    html: "<!doctype html><html><head></head><body>v2</body></html>",
+    chunks: { "chunk-BBB22222.js": "export const v = 2;" },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir);
+  try {
+    const url = new URL(bridge.url);
+    await rename(distDir, backupDir);
+    const finishSwap = new Promise<void>((resolve, reject) => {
+      setTimeout(() => {
+        rename(stagingDir, distDir).then(resolve, reject);
+      }, 20);
+    });
+    const [rootRes, chunkRes] = await Promise.all([
+      fetch(`${url.origin}/`),
+      fetch(`${url.origin}/assets/chunk-BBB22222.js`),
+      finishSwap,
+    ]);
+    assert.equal(rootRes.status, 200);
+    assert.match(await rootRes.text(), /v2/);
+    assert.equal(chunkRes.status, 200);
+    assert.equal(await chunkRes.text(), "export const v = 2;");
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
