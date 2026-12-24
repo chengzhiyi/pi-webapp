@@ -6,6 +6,7 @@ import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/registry/preferences.ts";
 import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { FleetSnapshotView, PeerHostSnapshot, PeerStageOpenInput, PeerStageOpenResult } from "#contracts/fleet.ts";
 import type { SideChatConfigUpdate, SideChatOpenOptions } from "../sessions/side-chat.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
@@ -95,6 +96,10 @@ export interface BridgeHost {
   sideChatReset?(parentSessionId: string, sideChatId: string | undefined, options?: SideChatOpenOptions): Promise<SideChatView>;
   sideChatConfigure?(parentSessionId: string, sideChatId: string, update: SideChatConfigUpdate): Promise<SideChatView>;
   sideChatClose?(sideChatId: string): Promise<void>;
+  peerHostSnapshot?(): Promise<PeerHostSnapshot>;
+  peerFleet?(): Promise<FleetSnapshotView>;
+  peerOpenStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
+  onSubscriberCountChange?(count: number): void;
 }
 
 export interface Bridge {
@@ -277,7 +282,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const tokenText = fixedToken && /^[A-Za-z0-9_-]{32}$/.test(fixedToken) ? fixedToken : randomBytes(24).toString("base64url");
   const token = Buffer.from(tokenText);
   const pickerKind = directoryPickerKind();
-  const streams = new EventSubscribers();
+  const streams = new EventSubscribers((count) => host.onSubscriberCountChange?.(count));
   const preferences = new PluginPreferences(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json"));
   try { await preferences.load(); } catch (error) { await telemetry.close(); throw error; }
   const pluginRegistry = new ServerPluginRegistry(builtinServerPlugins(), preferences);
@@ -366,7 +371,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       const originMatches = req.headers.origin === undefined || req.headers.origin === browserOrigin;
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'self' http://127.0.0.1:*`);
       try {
         path = new URL(req.url ?? "/", origin).pathname;
       } catch {
@@ -608,6 +613,64 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           }
           return;
         }
+      }
+      if (path === "/api/peer-host/snapshot" && req.method === "GET") {
+        if (!host.peerHostSnapshot) { json(res, 503, { error: "本机快照服务不可用" }); return; }
+        try { json(res, 200, await host.peerHostSnapshot()); }
+        catch (cause) { fail(cause, 503, cause instanceof Error ? cause.message : "无法读取本机快照"); }
+        return;
+      }
+      if (path === "/api/peers/fleet" && req.method === "GET") {
+        if (!host.peerFleet) { json(res, 503, { error: "未配置本机 Peer Adapter" }); return; }
+        try { json(res, 200, await host.peerFleet()); }
+        catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/stage-open" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        let rawBody: unknown;
+        try { rawBody = await readJson(req, 64 * 1024); }
+        catch { json(res, 400, { error: "远端舞台打开请求无效" }); return; }
+        if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+          json(res, 400, { error: "远端舞台打开请求无效" }); return;
+        }
+        const body = rawBody as Record<string, unknown>;
+        const rawPeerId = body.peerId;
+        const peerId = typeof rawPeerId === "string" && rawPeerId.length <= 200 ? rawPeerId.trim() : "";
+        if (!peerId) { json(res, 400, { error: "peerId 无效" }); return; }
+        let workspaceId: string | undefined;
+        if (body.workspaceId !== undefined) {
+          if (typeof body.workspaceId !== "string" || body.workspaceId.length > 200 || !body.workspaceId.trim()) {
+            json(res, 400, { error: "workspaceId 无效" }); return;
+          }
+          workspaceId = body.workspaceId.trim();
+        }
+        let sessionId: string | undefined;
+        if (body.sessionId !== undefined) {
+          if (typeof body.sessionId !== "string" || body.sessionId.length > 200 || !body.sessionId.trim()) {
+            json(res, 400, { error: "sessionId 无效" }); return;
+          }
+          sessionId = body.sessionId.trim();
+        }
+        if (!host.peerOpenStage) { json(res, 503, { error: "未配置本机 Peer Adapter" }); return; }
+        try {
+          // parentOrigin is strictly server-derived from browserOrigin; any client-supplied value is ignored.
+          const result = await host.peerOpenStage({
+            peerId,
+            parentOrigin: browserOrigin,
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          });
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
+        return;
       }
       if (path === "/api/peers/remote-open" && req.method === "POST") {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }

@@ -1408,3 +1408,167 @@ test("bridge survives transient ENOENT gap during atomic webRoot swap without 50
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("GET / includes loopback frame-src while preserving connect-src 'self' and frame-ancestors 'none'", async () => {
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const res = await fetch(`${url.origin}/`);
+    assert.equal(res.status, 200);
+    const csp = res.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /(?:^|;\s*)frame-src 'self' http:\/\/127\.0\.0\.1:\*(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)connect-src 'self'(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)frame-ancestors 'none'(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)default-src 'self'(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)script-src 'self'(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)object-src 'none'(?:;|$)/);
+    assert.match(csp, /(?:^|;\s*)base-uri 'none'(?:;|$)/);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("peer host snapshot requires bearer auth and returns protocol v1 payload", async () => {
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    peerHostSnapshot: async () => ({
+      protocolVersion: 1,
+      piWebappVersion: "0.1.68",
+      embeddedStageSupported: true,
+      hostname: "local-box",
+      workspaces: [{ id: "ws-1", path: "/tmp/pi-project", title: "Project" }],
+      sessions: [{
+        id: "session-a",
+        workspaceId: "ws-1",
+        path: "/tmp/pi-project/session-a.jsonl",
+        name: "当前会话",
+        modified: "2026-12-25T00:00:00.000Z",
+        idle: true,
+        pendingApprovalCount: 0,
+      }],
+      pendingApprovals: [],
+      workflowJobs: [],
+      installedPlugins: [],
+    }),
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const unauth = await fetch(`${url.origin}/api/peer-host/snapshot`);
+    assert.equal(unauth.status, 401);
+    const res = await fetch(`${url.origin}/api/peer-host/snapshot`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.protocolVersion, 1);
+    assert.equal(body.embeddedStageSupported, true);
+    assert.equal(body.workspaces.length, 1);
+    assert.equal(body.sessions.length, 1);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("GET /api/peers/fleet and POST /api/peers/stage-open enforce auth, validation and server-authoritative parentOrigin", async () => {
+  const receivedInputs: unknown[] = [];
+  const subscriberCounts: number[] = [];
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    onSubscriberCountChange: (count) => { subscriberCounts.push(count); },
+    peerFleet: async () => ({
+      configured: true,
+      localHostname: "local-box",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: "2026-12-25T00:00:00.000Z",
+    }),
+    peerOpenStage: async (input) => {
+      receivedInputs.push(input);
+      return {
+        url: "http://127.0.0.1:43210/#tok",
+        origin: "http://127.0.0.1:43210",
+        linkType: "direct",
+        rttMs: 12,
+        targetMachineName: "mac-mini",
+        embeddedSupported: true,
+      };
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = {
+      Authorization: `Bearer ${url.hash.slice(1)}`,
+      Origin: url.origin,
+      "Content-Type": "application/json",
+    };
+
+    assert.equal((await fetch(`${url.origin}/api/peers/fleet`)).status, 401);
+    const fleetRes = await fetch(`${url.origin}/api/peers/fleet`, { headers: { Authorization: headers.Authorization } });
+    assert.equal(fleetRes.status, 200);
+    assert.equal((await fleetRes.json()).configured, true);
+
+    assert.equal((await fetch(`${url.origin}/api/peers/stage-open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: url.origin },
+      body: JSON.stringify({ peerId: "peer-1" }),
+    })).status, 401);
+
+    assert.equal((await fetch(`${url.origin}/api/peers/stage-open`, {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body: JSON.stringify({ peerId: "peer-1" }),
+    })).status, 403);
+
+    for (const peerId of ["", "   ", "x".repeat(201), 42]) {
+      assert.equal((await fetch(`${url.origin}/api/peers/stage-open`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ peerId }),
+      })).status, 400);
+    }
+
+    const stageRes = await fetch(`${url.origin}/api/peers/stage-open`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        peerId: "peer-1",
+        workspaceId: "ws-1",
+        sessionId: "sess-1",
+        parentOrigin: "https://evil.example",
+      }),
+    });
+    assert.equal(stageRes.status, 200);
+    assert.equal((await stageRes.json()).origin, "http://127.0.0.1:43210");
+    assert.deepEqual(receivedInputs, [{
+      peerId: "peer-1",
+      parentOrigin: url.origin,
+      workspaceId: "ws-1",
+      sessionId: "sess-1",
+    }]);
+
+    // Opening and closing /api/events notifies subscriber count changes.
+    const controller = new AbortController();
+    const eventsRes = await fetch(`${url.origin}/api/events`, {
+      headers: { Authorization: headers.Authorization },
+      signal: controller.signal,
+    });
+    assert.equal(eventsRes.status, 200);
+    const reader = eventsRes.body!.getReader();
+    await reader.read();
+    assert.ok(subscriberCounts.includes(1), `expected subscriber count 1, got ${JSON.stringify(subscriberCounts)}`);
+    controller.abort();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(subscriberCounts.at(-1), 0, `expected subscriber count to drop to 0, got ${JSON.stringify(subscriberCounts)}`);
+  } finally {
+    await bridge.close();
+  }
+});

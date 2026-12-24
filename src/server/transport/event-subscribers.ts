@@ -15,13 +15,25 @@ const encode = (event: BridgeEvent) => `${JSON.stringify(event)}\n`;
 
 export class EventSubscribers {
   private readonly streams = new Set<Stream>();
+  private readonly onChange?: (count: number) => void;
+
+  constructor(onChange?: (count: number) => void) {
+    this.onChange = onChange;
+  }
 
   get size(): number { return this.streams.size; }
 
+  private notify(): void {
+    this.onChange?.(this.streams.size);
+  }
+
   add(stream: Stream, snapshot: Extract<BridgeEvent, { type: "snapshot" }>): void {
     this.streams.add(stream);
-    stream.once("close", () => this.streams.delete(stream));
+    stream.once("close", () => {
+      if (this.streams.delete(stream)) this.notify();
+    });
     stream.write(encode(snapshot));
+    this.notify();
   }
 
   publish(event: BridgeEvent): void {
@@ -33,13 +45,16 @@ export class EventSubscribers {
   close(reconnect: boolean): void {
     const line = encode({ type: "shutdown", reconnect });
     for (const stream of this.streams) if (this.canWrite(stream)) stream.end(line);
+    const hadAny = this.streams.size > 0;
     this.streams.clear();
+    if (hadAny) this.notify();
   }
 
   private canWrite(stream: Stream): boolean {
     if (!stream.destroyed && stream.writableLength < maxQueuedBytes) return true;
-    this.streams.delete(stream);
+    const removed = this.streams.delete(stream);
     if (!stream.destroyed) stream.destroy();
+    if (removed) this.notify();
     return false;
   }
 }

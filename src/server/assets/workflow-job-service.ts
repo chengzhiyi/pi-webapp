@@ -127,6 +127,12 @@ export class WorkflowJobService {
     this.peerAdapter = adapter;
   }
 
+  list(): WorkflowJobView[] {
+    return [...this.jobs.values()]
+      .map(tracked => structuredClone(tracked.view))
+      .sort((a, b) => b.startedAt - a.startedAt);
+  }
+
   async listPeers(): Promise<PeerAdapterPeer[]> {
     const localPeer: PeerAdapterPeer = {
       nodeId: "local",

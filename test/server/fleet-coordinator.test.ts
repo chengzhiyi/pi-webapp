@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { PeerFleetMachineView, PeerFleetResponse, PeerHostSnapshot } from "../../src/contracts/fleet.ts";
+import type { WorkflowJobView } from "../../src/contracts/workspace-assets.ts";
+import { FleetCoordinator } from "../../src/server/peers/fleet-coordinator.ts";
+import { buildPeerHostSnapshot } from "../../src/server/peers/peer-host-snapshot.ts";
+
+function makeSnapshot(hostname: string, overrides: Partial<PeerHostSnapshot> = {}): PeerHostSnapshot {
+  return {
+    protocolVersion: 1,
+    piWebappVersion: "0.1.68",
+    embeddedStageSupported: true,
+    hostname,
+    workspaces: [{ id: `ws-${hostname}`, path: `/work/${hostname}`, title: hostname }],
+    sessions: [
+      {
+        id: `sess-${hostname}`,
+        workspaceId: `ws-${hostname}`,
+        path: `/work/${hostname}/sess.jsonl`,
+        name: `Chat on ${hostname}`,
+        modified: "2026-12-25T00:00:00.000Z",
+        idle: true,
+        pendingApprovalCount: 0,
+      },
+    ],
+    pendingApprovals: [],
+    workflowJobs: [],
+    installedPlugins: [{ id: "pi-docs", name: "Docs", workflowActions: ["docs.render"] }],
+    ...overrides,
+  };
+}
+
+function makeMachine(nodeId: string, name: string, overrides: Partial<PeerFleetMachineView> = {}): PeerFleetMachineView {
+  return {
+    nodeId,
+    name,
+    online: true,
+    tags: [],
+    webappState: "running",
+    piWebappVersion: "0.1.68",
+    embeddedSupported: true,
+    snapshot: makeSnapshot(name),
+    ...overrides,
+  };
+}
+
+function makeJob(jobId: string, targetNode = "local"): WorkflowJobView {
+  return {
+    jobId,
+    pluginId: "pi-3d",
+    action: "render",
+    targetNode,
+    state: "running",
+    progress: "50%",
+    startedAt: 1_700_000_000_000,
+    endedAt: null,
+  };
+}
+
+const flushAsync = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("FleetCoordinator stays completely inert when peer adapter is unconfigured", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let fetchCalls = 0;
+  const published: unknown[] = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => false,
+      fetchFleet: async () => {
+        fetchCalls++;
+        return { machines: [], syncedAt: "2026-12-25T00:00:00.000Z" };
+      },
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [makeJob("wfjob_local-1")],
+    publish: (event) => { published.push(event); },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    t.mock.timers.tick(20_000);
+    await flushAsync();
+
+    assert.equal(fetchCalls, 0);
+    assert.equal(published.length, 0);
+    assert.deepEqual(await coordinator.getSnapshot(), {
+      configured: false,
+      localHostname: "macbook-local",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: null,
+    });
+  } finally {
+    coordinator.close();
+  }
+});
+
+test("FleetCoordinator polls at 5000ms idle, switches to 2000ms when active or approving, deduplicates by hash, and stops on 0 subscribers or close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  let fleetResponse: PeerFleetResponse = {
+    syncedAt: "2026-12-25T00:00:01.000Z",
+    machines: [
+      makeMachine("node-offline-z", "zeta-offline", { online: false, webappState: "unreachable", snapshot: null }),
+      makeMachine("node-slow", "beta-slow", { online: true, rttMs: 42 }),
+      makeMachine("node-offline-a", "alpha-offline", { online: false, webappState: "stopped", snapshot: null }),
+      makeMachine("node-fast", "gamma-fast", { online: true, rttMs: 8 }),
+      makeMachine("node-unknown-rtt", "delta-no-rtt", { online: true, rttMs: undefined }),
+    ],
+  };
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => true,
+      fetchFleet: async () => {
+        calls++;
+        return fleetResponse;
+      },
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [makeJob("wfjob_local-1")],
+    publish: (event) => { published.push(event); },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal(calls, 1, "initial poll runs immediately on first subscriber");
+    assert.equal(published.length, 1);
+
+    // Online sorted by rttMs ascending (Infinity last), then offline alphabetically.
+    assert.deepEqual(
+      published[0]!.snapshot.machines.map(m => m.nodeId),
+      ["node-fast", "node-slow", "node-unknown-rtt", "node-offline-a", "node-offline-z"],
+    );
+    assert.deepEqual(published[0]!.snapshot.jobs.map(j => j.jobId), ["wfjob_local-1"]);
+
+    // Wait 4999ms: still idle interval (5000ms), so no second poll yet.
+    t.mock.timers.tick(4_999);
+    await flushAsync();
+    assert.equal(calls, 1);
+
+    // Tick final 1ms to reach 5000ms; identical content (even with newer syncedAt) is deduplicated.
+    fleetResponse = { ...fleetResponse, syncedAt: "2026-12-25T00:00:06.000Z" };
+    t.mock.timers.tick(1);
+    await flushAsync();
+    assert.equal(calls, 2);
+    assert.equal(published.length, 1, "identical snapshot content must not republish");
+
+    // Next poll switches to active state (non-idle session on a peer).
+    fleetResponse = {
+      syncedAt: "2026-12-25T00:00:11.000Z",
+      machines: [
+        makeMachine("node-fast", "gamma-fast", {
+          online: true,
+          rttMs: 8,
+          snapshot: makeSnapshot("gamma-fast", {
+            sessions: [{
+              id: "sess-busy",
+              workspaceId: "ws-gamma",
+              path: null,
+              name: "Busy task",
+              modified: "2026-12-25T00:00:10.000Z",
+              idle: false,
+              pendingApprovalCount: 0,
+            }],
+            workflowJobs: [makeJob("wfjob_remote-1", "node-fast")],
+          }),
+        }),
+      ],
+    };
+    t.mock.timers.tick(5_000);
+    await flushAsync();
+    assert.equal(calls, 3);
+    assert.equal(published.length, 2);
+    assert.deepEqual(published[1]!.snapshot.jobs.map(j => j.jobId), ["wfjob_local-1", "wfjob_remote-1"]);
+
+    // Now polling interval must be 2000ms.
+    t.mock.timers.tick(1_999);
+    await flushAsync();
+    assert.equal(calls, 3);
+
+    // Return to idle sessions, but add a pending approval: still 2000ms fast interval.
+    fleetResponse = {
+      syncedAt: "2026-12-25T00:00:13.000Z",
+      machines: [
+        makeMachine("node-fast", "gamma-fast", {
+          online: true,
+          rttMs: 8,
+          snapshot: makeSnapshot("gamma-fast", {
+            pendingApprovals: [{
+              approvalKind: "hosted_execute",
+              requestId: "req-1",
+              sessionId: "sess-gamma-fast",
+              pluginId: "pi-video",
+              title: "Allow execute",
+              summary: "Run ffmpeg",
+            }],
+          }),
+        }),
+      ],
+    };
+    t.mock.timers.tick(1);
+    await flushAsync();
+    assert.equal(calls, 4);
+    assert.equal(published.length, 3);
+    assert.deepEqual(published[2]!.snapshot.pendingApprovals, [{
+      approvalKind: "hosted_execute",
+      requestId: "req-1",
+      sessionId: "sess-gamma-fast",
+      pluginId: "pi-video",
+      title: "Allow execute",
+      summary: "Run ffmpeg",
+      peerId: "node-fast",
+      peerName: "gamma-fast",
+    }]);
+
+    // Still 2000ms because of pending approval.
+    t.mock.timers.tick(2_000);
+    await flushAsync();
+    assert.equal(calls, 5);
+
+    // Drop subscribers to 0: stops polling immediately.
+    coordinator.setActiveSubscribers(0);
+    t.mock.timers.tick(15_000);
+    await flushAsync();
+    assert.equal(calls, 5);
+
+    // Resubscribe, then close(): stops polling immediately.
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal(calls, 6);
+    coordinator.close();
+    t.mock.timers.tick(15_000);
+    await flushAsync();
+    assert.equal(calls, 6);
+  } finally {
+    coordinator.close();
+  }
+});
+
+test("buildPeerHostSnapshot combines workspaces, sessions, approvals, workflow jobs and installed plugins", async () => {
+  const snapshot = await buildPeerHostSnapshot({
+    piWebappVersion: "0.1.68",
+    hostname: "mini-studio",
+    workspaces: async () => ({
+      activeId: "ws-1",
+      items: [{ id: "ws-1", path: "/work/app", title: "App" }],
+      sessions: [
+        { id: "s1", workspaceId: "ws-1", path: "/work/app/s1.jsonl", name: "First", modified: "2026-12-25T00:00:00.000Z", idle: false },
+        { id: "s2", workspaceId: "ws-1", path: null, name: "Second", modified: "2026-12-25T00:00:01.000Z" },
+      ],
+    }),
+    pendingApprovals: () => [
+      { approvalKind: "interaction", requestId: "int-1", sessionId: "s1", pluginId: "plan", title: "Review plan", summary: "Approve plan" },
+      { approvalKind: "hosted_execute", requestId: "exec-1", sessionId: "s1", pluginId: "pi-3d", title: "Render", summary: "Execute render" },
+    ],
+    workflowJobs: () => [makeJob("wfjob_1")],
+    installedPlugins: () => [{ id: "pi-3d", name: "3D Stage", workflowActions: ["stage.render"] }],
+  });
+
+  assert.equal(snapshot.protocolVersion, 1);
+  assert.equal(snapshot.piWebappVersion, "0.1.68");
+  assert.equal(snapshot.embeddedStageSupported, true);
+  assert.equal(snapshot.hostname, "mini-studio");
+  assert.equal(snapshot.workspaces.length, 1);
+  assert.equal(snapshot.sessions.length, 2);
+  assert.equal(snapshot.sessions[0]!.idle, false);
+  assert.equal(snapshot.sessions[0]!.pendingApprovalCount, 2);
+  assert.equal(snapshot.sessions[1]!.idle, true);
+  assert.equal(snapshot.sessions[1]!.pendingApprovalCount, 0);
+  assert.equal(snapshot.pendingApprovals.length, 2);
+  assert.equal(snapshot.workflowJobs.length, 1);
+  assert.equal(snapshot.installedPlugins.length, 1);
+});
