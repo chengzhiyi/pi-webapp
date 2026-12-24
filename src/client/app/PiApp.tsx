@@ -36,7 +36,9 @@ import type { LoadedPlugin } from "../plugins/plugin-manager.ts";
 import { commandText } from "../conversation/composer/composer-commands.ts";
 import { createSideChatPlugin, sideChatIdFor, type SideChatTitleStore } from "../conversation/side-chat/side-chat-plugin.tsx";
 import type { SideChatController } from "../conversation/side-chat/SideChatPanel.tsx";
-import { useLocale, localize as t } from "#ui/locale/preference.ts";
+import { setLocalePreference, useLocale, localize as t } from "#ui/locale/preference.ts";
+import { setThemePreference } from "#ui/theme/preference.ts";
+import { parseEmbeddedStageConfig, useEmbeddedStageBridge } from "../peers/embedded-stage.ts";
 import type { LayoutInfo, PanelInfo } from "#ui/contract.ts";
 import type { SidebarPanelMetadata } from "#client/workspace/sidebar/contract/slots.ts";
 import { LazyMarkdownText, loadMarkdownText, useMarkdownLabels } from "../conversation/view/markdown-text.tsx";
@@ -50,6 +52,7 @@ const CODE_PREVIEW_CONFIG: MarkdownCodePreviewConfig = {
 
 export function PiApp() {
   const locale = useLocale();
+  const [embeddedConfig] = useState(() => parseEmbeddedStageConfig(location.href, window.parent !== window));
   const labels: Record<string, string> = {
     "session.new.label": t("新会话", "New session"),
     "session.new": t("新会话", "New session"),
@@ -211,6 +214,41 @@ export function PiApp() {
     const row = bridge.workspaces.sessions.find(item => item.id === id && item.workspaceId === workspaceId);
     return row?.subagent ? navigate(async () => {}, id) : navigate(() => bridge.selectSession(workspaceId, id, path));
   };
+  const currentWorkspaceId = bridge.workspaces.sessions.find(row => row.id === bridge.session?.sessionId)?.workspaceId ?? bridge.workspaces.activeId ?? null;
+  const pendingApprovalCount = (bridge.session?.interactions?.length ?? 0)
+    + (bridge.session ? hosted.approvals.filter(approval => approval.sessionId === bridge.session?.sessionId).length : 0);
+  const appliedInitialSession = useRef(false);
+  useEffect(() => {
+    if (!embeddedConfig || appliedInitialSession.current || bridge.connection !== "connected") return;
+    const { initialWorkspaceId, initialSessionId } = embeddedConfig;
+    if (!initialWorkspaceId || !initialSessionId) {
+      appliedInitialSession.current = true;
+      return;
+    }
+    if (bridge.workspaces.sessions.length === 0) return;
+    const target = bridge.workspaces.sessions.find(row => row.workspaceId === initialWorkspaceId && row.id === initialSessionId);
+    appliedInitialSession.current = true;
+    if (target && (target.id !== bridge.session?.sessionId || target.subagent)) {
+      void selectSession(target.workspaceId, target.id, target.path).catch(() => {});
+    }
+  }, [embeddedConfig, bridge.connection, bridge.workspaces.sessions, bridge.session?.sessionId]);
+  useEmbeddedStageBridge(
+    embeddedConfig,
+    {
+      connected: bridge.connection === "connected",
+      workspaceId: currentWorkspaceId,
+      sessionId: bridge.session?.sessionId ?? null,
+      title: bridge.session?.name ?? "",
+      idle: bridge.session?.idle ?? true,
+      pendingApprovalCount,
+    },
+    {
+      onSelectSession: (workspaceId, sessionId, path) => { void selectSession(workspaceId, sessionId, path).catch(() => {}); },
+      onNewSession: (workspaceId) => { void navigate(() => bridge.newSessionInWorkspace(workspaceId)).catch(() => {}); },
+      onSetTheme: setThemePreference,
+      onSetLocale: setLocalePreference,
+    },
+  );
   const subagentParent = bridge.workspaces.sessions.find(row => row.id === subagent?.subagent?.parentSessionId);
   const backToParent = (parent?: WorkspaceSessionView) => {
     if (!parent || parent.id === bridge.session?.sessionId) { showSubagent(null); return; }
@@ -476,5 +514,6 @@ export function PiApp() {
     actions={actions}
     renderSlot={renderSlot}
     t={(name: string) => labels[name] ?? name}
+    embedded={Boolean(embeddedConfig)}
   />{settingsOpen && <PiSettings onBack={closeSettings} setupMode={needsModelSetup} initialSection={settingsSection} pluginSections={pluginSettingsSections} invokePluginAction={bridge.invokePluginAction} getConfig={bridge.getConfig} updateConfig={bridge.updateConfig} getUpdate={bridge.getUpdate} getRunningVersion={bridge.getRunningVersion} setUpdateChannel={bridge.setUpdateChannel} cancelUpdate={bridge.cancelUpdate} update={bridge.update} getProviders={bridge.getProviders} getProviderModels={bridge.getProviderModels} updateProviderModel={bridge.updateProviderModel} logoutProvider={bridge.logoutProvider} addCustomProvider={bridge.addCustomProvider} startProviderLogin={bridge.startProviderLogin} getProviderLogin={bridge.getProviderLogin} getActiveProviderLogin={bridge.getActiveProviderLogin} respondProviderLogin={bridge.respondProviderLogin} cancelProviderLogin={bridge.cancelProviderLogin} refreshModels={bridge.refreshModels} />}</AppUpdateProvider>;
 }

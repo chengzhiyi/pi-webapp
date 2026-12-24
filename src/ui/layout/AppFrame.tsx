@@ -15,7 +15,7 @@
  * shares — zero cordis or framework imports, zero self-made hooks.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import type { LayoutInfo, PanelInfo, SelectHook, SlotRenderer } from '../contract.ts'
 import { computeColumns, rightbarDragAction, rightbarElasticWidth, sidebarDragAction, sidebarElasticWidth, CENTER_MIN, MOBILE_BREAKPOINT, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
 import { IconPanelLeftCloseOutline16, IconPanelLeftOpenOutline16, Tooltip } from '../primitives/index.ts'
@@ -32,6 +32,7 @@ export interface AppFrameProps {
   actions: { setViewportWidth(width: number): void; setSidebar(width: number): void; collapseSidebar(): void; toggleSidebar(): void; setRightbar(width: number): void; closeSidebar(): void; focusRightbar(): void; collapseRightbar(): void }
   renderSlot: SlotRenderer
   t: (name: string) => string
+  embedded?: boolean
 }
 
 /** Center column grid item (session-body building block). */
@@ -128,6 +129,7 @@ export function AppFrame({
   actions,
   renderSlot,
   t,
+  embedded = false,
 }: AppFrameProps) {
   const layoutInfo = useStore(state => state.layoutInfo)
   const frameRef = useRef<HTMLDivElement | null>(null)
@@ -165,10 +167,10 @@ export function AppFrame({
   // Fullscreen keeps the rail in the grid; navigation opens over the dock.
   const dockFullscreen = layoutInfo.rightbarShown && layoutInfo.rightbarFullscreen && !mobile
   const sidebarDrawerMode = narrow || dockFullscreen
-  const drawerOpen = sidebarDrawerMode && layoutInfo.sidebarDrawerOpen
-  const mobileRailHidden = mobile && !drawerOpen
-  const sidebarCollapsed = sidebarDrawerMode ? !drawerOpen : layoutInfo.sidebar === 0
-  const sidebarPreference = sidebarCollapsed
+  const drawerOpen = !embedded && sidebarDrawerMode && layoutInfo.sidebarDrawerOpen
+  const mobileRailHidden = !embedded && mobile && !drawerOpen
+  const sidebarCollapsed = embedded ? true : sidebarDrawerMode ? !drawerOpen : layoutInfo.sidebar === 0
+  const sidebarPreference = embedded || sidebarCollapsed
     ? 0
     : layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : layoutInfo.sidebar
   const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO
@@ -185,16 +187,16 @@ export function AppFrame({
   }, [drawerOpen])
   const cols = computeColumns(viewport, sidebarDrawerMode ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0)
   const [sidebarElastic, setSidebarElastic] = useState<number | null>(null)
-  const sidebarTrackWidth = sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode ? sidebarElastic : cols.sidebar
+  const sidebarTrackWidth = embedded ? 0 : sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode ? sidebarElastic : cols.sidebar
   const [elasticWidth, setElasticWidth] = useState<number | null>(null)
   const [elasticSide, setElasticSide] = useState<'focus' | 'collapse' | null>(null)
   const focusWidth = viewport - sidebarTrackWidth
-  const visualWidth = dockFullscreen ? viewport - SIDEBAR_COLLAPSED
+  const visualWidth = dockFullscreen ? viewport - (embedded ? 0 : SIDEBAR_COLLAPSED)
     : layoutInfo.rightbarFocus ? focusWidth : elasticWidth ?? normal.rightbar
   const trackWidth = dockFullscreen && layoutInfo.rightbarTrack ? visualWidth
     : layoutInfo.rightbarFocus && layoutInfo.rightbarTrack ? focusWidth
     : elasticWidth !== null && layoutInfo.rightbarTrack ? elasticWidth : cols.rightbar
-  const sidebarWidth = drawerOpen ? Math.min(sidebarPreference, Math.max(0, viewport - 48)) : cols.sidebar
+  const sidebarWidth = embedded ? 0 : drawerOpen ? Math.min(sidebarPreference, Math.max(0, viewport - 48)) : cols.sidebar
   const colsRef = useRef(cols)
   colsRef.current = cols
   const rightbarWidth = useRef(normal.rightbar)
@@ -266,17 +268,17 @@ export function AppFrame({
     setDragging(false)
   }, [])
   const productTitle = t('brand.localBuild')
-  const desktopTitlebar = typeof navigator === 'undefined' ? null : (desktopClient(navigator.userAgent)?.titlebar ?? null)
+  const desktopTitlebar = embedded || typeof navigator === 'undefined' ? null : (desktopClient(navigator.userAgent)?.titlebar ?? null)
   const [windowFullscreen, setWindowFullscreen] = useState(false)
   useEffect(() => {
     if (desktopTitlebar !== 'macos') { setWindowFullscreen(false); return }
     return subscribeDesktopFullscreen(setWindowFullscreen)
   }, [desktopTitlebar])
-  const sidebar = useMemo(() => renderSlot('sidebar', {
+  const sidebar = useMemo(() => embedded ? null : renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
     hideToggle: mobileRailHidden,
-  }), [renderSlot, sidebarCollapsed, sidebarWidth, mobileRailHidden])
+  }), [embedded, renderSlot, sidebarCollapsed, sidebarWidth, mobileRailHidden])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
@@ -289,7 +291,9 @@ export function AppFrame({
       style={{
         gridTemplateColumns:
           `${sidebarTrackWidth}px minmax(0, 1fr) ${trackWidth}px`,
+        ...(embedded ? ({ '--piw-header-leading-inset': '0px' } as CSSProperties) : undefined),
       }}
+      data-embedded={embedded || undefined}
       data-desktop-titlebar={desktopTitlebar ?? undefined}
       data-window-fullscreen={windowFullscreen || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
@@ -305,11 +309,11 @@ export function AppFrame({
       data-rightbar-elastic={elasticSide ?? undefined}
     >
       <DocumentTitle productTitle={productTitle} />
-      {drawerOpen && <button type="button" className={css.drawerMask} tabIndex={-1} aria-label={t('sidebar.close')} onClick={actions.closeSidebar} />}
-      <div ref={drawerRef} className={css.sidebarCol} style={drawerOpen ? { width: sidebarWidth } : undefined}
+      {!embedded && drawerOpen && <button type="button" className={css.drawerMask} tabIndex={-1} aria-label={t('sidebar.close')} onClick={actions.closeSidebar} />}
+      {!embedded && <div ref={drawerRef} className={css.sidebarCol} style={drawerOpen ? { width: sidebarWidth } : undefined}
         role={drawerOpen ? 'dialog' : undefined} aria-modal={drawerOpen || undefined} aria-label={drawerOpen ? t('sidebar.label') : undefined} tabIndex={drawerOpen ? -1 : undefined}>
         <DialogFocusOwner.Provider value={drawerOpen ? drawerRef : null}>{sidebar}</DialogFocusOwner.Provider>
-      </div>
+      </div>}
       <>
         <CenterColumn>{main}</CenterColumn>
         <RightbarColumn>
@@ -320,11 +324,11 @@ export function AppFrame({
         {overlays}
       </div>
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && !sidebarDrawerMode && <DragHandle side="sidebar" left={sidebarTrackWidth} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onSidebarEnd} />}
+      {!embedded && !sidebarCollapsed && !sidebarDrawerMode && <DragHandle side="sidebar" left={sidebarTrackWidth} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onSidebarEnd} />}
       {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && !layoutInfo.rightbarFocus && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - visualWidth} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onRightbarEnd} />
       )}
-      {sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode && <div className={css.snapHint} role="status" style={{ left: sidebarTrackWidth }}>
+      {!embedded && sidebarElastic !== null && !sidebarCollapsed && !sidebarDrawerMode && <div className={css.snapHint} role="status" style={{ left: sidebarTrackWidth }}>
         {t('sidebar.drag.collapse')}
       </div>}
       {elasticSide && <div className={css.snapHint} role="status" style={{ left: viewport - visualWidth }}>
@@ -332,7 +336,7 @@ export function AppFrame({
       </div>}
       {/* Render after sidebar/center/rightbar columns so Chromium's draggable
           region pass subtracts this no-drag rect AFTER unioning their drag bars. */}
-      {desktopTitlebar !== 'macos' && mobileRailHidden && !layoutInfo.rightbarShown && (
+      {!embedded && desktopTitlebar !== 'macos' && mobileRailHidden && !layoutInfo.rightbarShown && (
         <button
           type="button"
           className={css.mobileSidebarToggle}
@@ -344,7 +348,7 @@ export function AppFrame({
           <IconPanelLeftOpenOutline16 size={18} />
         </button>
       )}
-      {desktopTitlebar === 'macos' && (
+      {!embedded && desktopTitlebar === 'macos' && (
         <Tooltip label={sidebarCollapsed ? t('toggle.open') : t('toggle.collapse')} delayMs={500}>
           <button
             type="button"
