@@ -17,6 +17,36 @@ let early: Array<{ error: Error; context: DiagnosticFields }> = [];
 const observed = new WeakSet<object>();
 const sessions = new Map<string, string>();
 let state: DiagnosticFields = {};
+let pageUnloading = false;
+let unloadResetTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearUnloadResetTimer(): void {
+  if (unloadResetTimer === undefined) return;
+  clearTimeout(unloadResetTimer);
+  unloadResetTimer = undefined;
+}
+
+export function isPageUnloading(): boolean {
+  return pageUnloading;
+}
+
+/**
+ * Mark the document as actively unloading/reloading so browser-cancelled
+ * in-flight fetches and event streams are not reported as diagnostic errors.
+ */
+export function markPageUnloading(): void {
+  pageUnloading = true;
+  clearUnloadResetTimer();
+  // If navigation is aborted (e.g. a cancelled beforeunload confirmation),
+  // resume normal error reporting once the document remains active.
+  unloadResetTimer = setTimeout(() => {
+    pageUnloading = false;
+    unloadResetTimer = undefined;
+  }, 5000);
+  if (typeof unloadResetTimer === "object" && unloadResetTimer !== null && "unref" in unloadResetTimer && typeof unloadResetTimer.unref === "function") {
+    unloadResetTimer.unref();
+  }
+}
 
 export function reportError(cause: unknown, context: DiagnosticFields = {}): string | undefined {
   try {
@@ -55,6 +85,15 @@ export function setTelemetryState(next: DiagnosticFields & { sessionId?: string 
 export function installBrowserTelemetry(): void {
   if (installed) return;
   installed = true;
+  window.addEventListener("beforeunload", () => markPageUnloading());
+  window.addEventListener("pagehide", () => {
+    pageUnloading = true;
+    clearUnloadResetTimer();
+  });
+  window.addEventListener("pageshow", () => {
+    pageUnloading = false;
+    clearUnloadResetTimer();
+  });
   window.addEventListener(
     "error",
     (event: Event) => {
