@@ -11,9 +11,32 @@ export function isDocsOnlyPath(filename) {
   return typeof filename === "string" && DOCS_ONLY_PATH_RE.test(filename);
 }
 
-export function parseLsRemoteHead(stdout) {
-  const line = String(stdout ?? "").trim().split(/\r?\n/).find(Boolean) ?? "";
-  const sha = line.split(/\s+/)[0] ?? "";
+export function parseLsRemoteHead(stdout, expectedRef) {
+  const entries = String(stdout ?? "")
+    .trim()
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => {
+      const [sha = "", refName = ""] = line.split(/\s+/);
+      return { line, sha, refName };
+    });
+  if (entries.length === 0) {
+    throw new Error(`Unable to parse branch head SHA from git ls-remote output: ${JSON.stringify("")}`);
+  }
+  let matched = entries;
+  if (typeof expectedRef === "string" && expectedRef.startsWith("refs/")) {
+    matched = entries.filter(entry => entry.refName === expectedRef);
+    if (matched.length === 0) {
+      throw new Error(`Unable to find exact ref ${expectedRef} in git ls-remote output`);
+    }
+  } else if (entries.length > 1) {
+    const distinctShas = new Set(entries.map(entry => entry.sha.toLowerCase()));
+    if (distinctShas.size > 1) {
+      throw new Error(`Ambiguous multi-ref git ls-remote output (${entries.length} refs returned)`);
+    }
+  }
+  const { line, sha } = matched[0];
   if (!SHA_RE.test(sha)) {
     throw new Error(`Unable to parse branch head SHA from git ls-remote output: ${JSON.stringify(line)}`);
   }
@@ -23,7 +46,7 @@ export function parseLsRemoteHead(stdout) {
 export function resolveRemoteHead(ref, { run = execFileSync } = {}) {
   if (!ref || typeof ref !== "string") throw new Error("GITHUB_REF is required to check branch head");
   const out = run("git", ["ls-remote", "origin", ref], { encoding: "utf8", timeout: 30_000 });
-  return parseLsRemoteHead(out);
+  return parseLsRemoteHead(out, ref);
 }
 
 /**
@@ -95,9 +118,14 @@ export async function checkReleaseHead({
       `Release source ${expected.slice(0, 7)} is no longer the branch head (${head.slice(0, 7)}), but no changed files were returned to confirm a newer CI run`,
     );
   }
-  const codeFiles = files
-    .map(entry => entry?.filename)
-    .filter(name => typeof name === "string" && !isDocsOnlyPath(name));
+  const codeFiles = [];
+  for (const entry of files) {
+    for (const candidate of [entry?.filename, entry?.previous_filename]) {
+      if (typeof candidate === "string" && candidate && !isDocsOnlyPath(candidate)) {
+        codeFiles.push(candidate);
+      }
+    }
+  }
   if (codeFiles.length > 0) {
     return { decision: "skip-superseded", head, sourceCommit: expected, codeFiles };
   }

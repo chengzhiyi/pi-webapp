@@ -6,7 +6,7 @@ export interface ReleaseHeadCheckResult {
 }
 
 export function isDocsOnlyPath(filename: string): boolean;
-export function parseLsRemoteHead(stdout: string): string;
+export function parseLsRemoteHead(stdout: string, expectedRef?: string): string;
 export function resolveRemoteHead(
   ref: string,
   options?: { run?: (file: string, args: string[], opts: Record<string, unknown>) => string },

@@ -11,7 +11,7 @@ const MAX_RECORDED_VERSIONS = 50;
 /** Read the registry's current dist-tags; npm shims differ on Windows, so call npm-cli.js directly. */
 export function fetchDistTags(name) {
   const npm = npmCommand(["view", name, "dist-tags", "--json", "--prefer-online"]);
-  const result = JSON.parse(execFileSync(npm.file, npm.args, { encoding: "utf8" }));
+  const result = JSON.parse(execFileSync(npm.file, npm.args, { encoding: "utf8", timeout: 30_000 }));
   return Array.isArray(result) && result.length === 1 ? result[0] : result;
 }
 
@@ -33,7 +33,7 @@ export function parseReleaseStateJson(rawText) {
 /** Read both `dist-tags` and published `versions` from npm in a single online query. */
 export function fetchReleaseState(name) {
   const npm = npmCommand(["view", name, "dist-tags", "versions", "--json", "--prefer-online"]);
-  return parseReleaseStateJson(execFileSync(npm.file, npm.args, { encoding: "utf8" }));
+  return parseReleaseStateJson(execFileSync(npm.file, npm.args, { encoding: "utf8", timeout: 30_000 }));
 }
 
 export function isVersionVisibleInRegistry(state, version, tag) {
@@ -60,7 +60,8 @@ export async function waitForPublishedVisibility({
   attempts = 60,
   intervalMs = 15_000,
 }) {
-  const totalAttempts = Math.max(1, Math.floor(attempts));
+  const totalAttempts = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : 1;
+  const pollIntervalMs = Number.isFinite(intervalMs) && intervalMs >= 0 ? Math.floor(intervalMs) : 15_000;
   for (let attempt = 0; attempt < totalAttempts; attempt++) {
     try {
       const state = await fetchState(name);
@@ -70,7 +71,7 @@ export async function waitForPublishedVisibility({
     } catch {
       /* Tolerate transient registry blips during async indexing. */
     }
-    if (attempt < totalAttempts - 1) await wait(intervalMs);
+    if (attempt < totalAttempts - 1) await wait(pollIntervalMs);
   }
   return { visible: false, attempts: totalAttempts };
 }
