@@ -1,4 +1,4 @@
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readFileSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -51,6 +51,13 @@ const hostModuleFile = fileURLToPath(import.meta.url);
 const hostAdapterFile = import.meta.url.endsWith("/pi-host.ts") ? resolve(dirname(hostModuleFile), "../../adapters/pi/extension.ts") : null;
 const webRoot = resolve(dirname(hostModuleFile), import.meta.url.endsWith("/pi-host.ts") ? "../../../web/dist" : "../web/dist");
 const WEB_COMMAND_DESCRIPTION = "Open the current Pi session in a local web interface";
+const WEB_PREPARE_STOP_DESCRIPTION = "Save hosted plugin views and release runtime ownership before stopping";
+const WEB_DEV_RELOAD_DESCRIPTION = "Reload local pi-webapp plugins during development";
+const INTERNAL_WEB_COMMANDS = new Map<string, string>([
+  ["web", WEB_COMMAND_DESCRIPTION],
+  ["web-prepare-stop", WEB_PREPARE_STOP_DESCRIPTION],
+  ["web-dev-reload", WEB_DEV_RELOAD_DESCRIPTION],
+]);
 const REFRESH_COMMAND_CONTEXT_PATTERN = /^refresh-ctx-[a-f0-9-]{36}$/;
 // Keep reload state for this copy; an installed older copy must not close it.
 const stateKey = Symbol.for(`pi-web.bridge-state:${import.meta.url}`);
@@ -167,6 +174,30 @@ function canonicalPath(path: string): string {
   catch { return resolve(path); }
 }
 
+const ownExtensionPaths = new Set([canonicalPath(hostModuleFile), ...(hostAdapterFile ? [canonicalPath(hostAdapterFile)] : [])]);
+
+function commandSourcePath(sourceInfo?: { path?: string; baseDir?: string }): string | null {
+  if (typeof sourceInfo?.path !== "string" || !sourceInfo.path) return null;
+  if (sourceInfo.path.startsWith("<") && sourceInfo.path.endsWith(">")) return null;
+  if (typeof sourceInfo.baseDir === "string" && sourceInfo.baseDir && !isAbsolute(sourceInfo.path)) {
+    return canonicalPath(join(sourceInfo.baseDir, basename(sourceInfo.path)));
+  }
+  return canonicalPath(sourceInfo.path);
+}
+
+function isOwnExtensionSource(sourceInfo?: { path?: string; baseDir?: string }): boolean {
+  const path = commandSourcePath(sourceInfo);
+  return path !== null && ownExtensionPaths.has(path);
+}
+
+function isInternalWebCommand(command: { name: string; description?: string; source?: string; sourceInfo?: { path?: string; baseDir?: string } }): boolean {
+  if (command.source && command.source !== "extension") return false;
+  const match = /^(web|web-dev-reload|web-prepare-stop)(?::(\d+))?$/.exec(command.name);
+  if (!match) return false;
+  if (!match[2]) return true;
+  return isOwnExtensionSource(command.sourceInfo) || command.description === INTERNAL_WEB_COMMANDS.get(match[1]!);
+}
+
 function isContextActive<T extends ExtensionContext>(ctx: T | null): ctx is T {
   if (ctx === null) return false;
   try {
@@ -184,8 +215,7 @@ function resolveWebCommandName(pi: ExtensionAPI | null): string | null {
   catch { return null; }
   const candidates = commands.filter((command) => command.source === "extension" && /^web(?::\d+)?$/.test(command.name));
   if (candidates.length === 0) return null;
-  const ownPaths = new Set([canonicalPath(hostModuleFile), ...(hostAdapterFile ? [canonicalPath(hostAdapterFile)] : [])]);
-  const pathMatches = candidates.filter((command) => typeof command.sourceInfo?.path === "string" && ownPaths.has(canonicalPath(command.sourceInfo.path)));
+  const pathMatches = candidates.filter((command) => isOwnExtensionSource(command.sourceInfo));
   if (pathMatches.length === 1) return pathMatches[0]!.name;
   const descriptionMatches = candidates.filter((command) => command.description === WEB_COMMAND_DESCRIPTION);
   if (descriptionMatches.length === 1) return descriptionMatches[0]!.name;
@@ -250,6 +280,10 @@ async function ensureCommandContext(): Promise<ExtensionCommandContext | null> {
     } catch {
       finish(null);
     }
+  }).then((resolved) => {
+    if (resolved !== null && isContextActive(resolved)) return resolved;
+    if (shared.tuiGeneration !== generation && isContextActive(shared.commandContext)) return shared.commandContext;
+    return null;
   }).finally(() => {
     if (shared.commandContextRefresh === entry) shared.commandContextRefresh = null;
   });
@@ -1126,13 +1160,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             },
             commands() {
               const workspace = shared.workspaceSessions?.session;
-              const commands = shared.selected === "tui" ? shared.pi?.getCommands() ?? [] : [
-                ...(workspace?.extensionRunner.getRegisteredCommands() ?? [])
-                  .map(({ invocationName, description }) => ({ name: invocationName, description })),
-                ...(workspace?.settingsManager.getEnableSkillCommands() ? workspace.resourceLoader.getSkills().skills : [])
-                  .map(({ name, description }) => ({ name: `skill:${name}`, description })),
-              ];
-              return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload" && name !== "web-prepare-stop")
+              let commands: Array<{ name: string; description?: string; source?: string; sourceInfo?: { path?: string; baseDir?: string } }>;
+              if (shared.selected === "tui") {
+                try { commands = shared.pi?.getCommands() ?? []; }
+                catch { commands = []; }
+              } else {
+                commands = [
+                  ...(workspace?.extensionRunner.getRegisteredCommands() ?? [])
+                    .map(({ invocationName, description, sourceInfo }) => ({ name: invocationName, description, source: "extension" as const, sourceInfo })),
+                  ...(workspace?.settingsManager.getEnableSkillCommands() ? workspace.resourceLoader.getSkills().skills : [])
+                    .map(({ name, description }) => ({ name: `skill:${name}`, description, source: "skill" as const })),
+                ];
+              }
+              return commands.filter((command) => !isInternalWebCommand(command))
                 .map(({ name, description }) => ({ name, description }));
             },
             async compact(sessionId) {
@@ -1406,11 +1446,18 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         if (shared.tuiGeneration !== generation && isContextActive(shared.current)) {
           const activeGen = shared.tuiGeneration;
           const activeCwd = shared.current.cwd;
+          const activeSessionId = shared.current.sessionManager.getSessionId();
           const activeTrusted = shared.current.isProjectTrusted?.() ?? false;
           const activeCatalog = await WebPluginCatalog.discover(activeCwd, activeTrusted);
-          if (shared.tuiGeneration === activeGen) {
+          if (shared.tuiGeneration === activeGen && isContextActive(shared.current)) {
             shared.tuiCatalog = activeCatalog;
             await ensureCommandContext();
+          }
+          if (shared.selected === "tui" && shared.workspaces && shared.tuiGeneration === activeGen && isContextActive(shared.current) && shared.current.sessionManager.getSessionId() === activeSessionId) {
+            const activeWorkspace = await shared.workspaces.add(activeCwd);
+            if (shared.selected === "tui" && shared.tuiGeneration === activeGen && isContextActive(shared.current) && shared.current.sessionManager.getSessionId() === activeSessionId) {
+              shared.activeWorkspaceId = activeWorkspace.id;
+            }
           }
         }
         if (shared.stopPluginWatch === null && process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS) {
@@ -1461,7 +1508,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   // Launcher-only lifecycle handshake: EOF is not a successful flush receipt.
   // A failure must reach the RPC caller before it decides whether to close stdin.
   pi.registerCommand("web-prepare-stop", {
-    description: "Save hosted plugin views and release runtime ownership before stopping",
+    description: WEB_PREPARE_STOP_DESCRIPTION,
     handler: async (args, ctx) => {
       if (!/^prepare-stop-[a-f0-9-]{36}$/.test(args)) throw new Error("Launcher stop receipt ID required");
       // Pi reports a successful prompt response even when an extension command
@@ -1477,14 +1524,15 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     },
   });
   pi.registerCommand("web-dev-reload", {
-    description: "Reload local pi-webapp plugins during development",
+    description: WEB_DEV_RELOAD_DESCRIPTION,
     handler: async (_args, ctx) => {
       if (!process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS) return;
       await ctx.waitForIdle();
       await shared.lifecycle.run(async () => {
         const sdk = shared.workspaceSessions?.session;
         if (sdk) { await sdk.waitForIdle(); await shared.workspaceSessions!.reload(); }
-        await ctx.reload();
+        const reloadContext = isContextActive(ctx) ? ctx : await ensureCommandContext();
+        if (reloadContext) await reloadContext.reload();
       });
     },
   });
