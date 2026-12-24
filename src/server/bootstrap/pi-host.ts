@@ -60,12 +60,17 @@ interface PendingCommandContextRequest {
   resolve: (ctx: ExtensionCommandContext | null) => void;
 }
 
+interface PendingCommandContextRefresh {
+  generation: number;
+  promise: Promise<ExtensionCommandContext | null>;
+}
+
 interface SharedState {
   bridge: Bridge | null;
   current: ExtensionContext | null;
   commandContext: ExtensionCommandContext | null;
   pendingCommandContexts: Map<string, PendingCommandContextRequest>;
-  commandContextRefresh: Promise<ExtensionCommandContext | null> | null;
+  commandContextRefresh: PendingCommandContextRefresh | null;
   warmupTimer: ReturnType<typeof setTimeout> | null;
   pi: ExtensionAPI | null;
   replacementContext: ExtensionCommandContext & { sendUserMessage(content: string | Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>, options?: { expandPromptTemplates?: boolean; deliverAs?: "steer" | "followUp" }): Promise<void> } | null;
@@ -162,6 +167,16 @@ function canonicalPath(path: string): string {
   catch { return resolve(path); }
 }
 
+function isContextActive<T extends ExtensionContext>(ctx: T | null): ctx is T {
+  if (ctx === null) return false;
+  try {
+    void ctx.cwd;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveWebCommandName(pi: ExtensionAPI | null): string | null {
   if (!pi || typeof pi.getCommands !== "function") return null;
   let commands: ReturnType<ExtensionAPI["getCommands"]>;
@@ -172,14 +187,14 @@ function resolveWebCommandName(pi: ExtensionAPI | null): string | null {
   const ownPaths = new Set([canonicalPath(hostModuleFile), ...(hostAdapterFile ? [canonicalPath(hostAdapterFile)] : [])]);
   const pathMatches = candidates.filter((command) => typeof command.sourceInfo?.path === "string" && ownPaths.has(canonicalPath(command.sourceInfo.path)));
   if (pathMatches.length === 1) return pathMatches[0]!.name;
-  if (candidates.length === 1) return candidates[0]!.name;
   const descriptionMatches = candidates.filter((command) => command.description === WEB_COMMAND_DESCRIPTION);
   if (descriptionMatches.length === 1) return descriptionMatches[0]!.name;
+  if (candidates.length === 1 && !candidates[0]!.description) return candidates[0]!.name;
   return null;
 }
 
 function canAcquireCommandContext(): boolean {
-  return shared.current !== null && shared.pi !== null && typeof shared.pi.sendUserMessage === "function" && resolveWebCommandName(shared.pi) !== null;
+  return isContextActive(shared.current) && shared.pi !== null && typeof shared.pi.sendUserMessage === "function" && resolveWebCommandName(shared.pi) !== null;
 }
 
 function clearPendingCommandContexts(): void {
@@ -198,15 +213,24 @@ function clearPendingCommandContexts(): void {
  * or touching the LLM.
  */
 async function ensureCommandContext(): Promise<ExtensionCommandContext | null> {
-  if (shared.commandContext !== null) return shared.commandContext;
-  if (shared.commandContextRefresh !== null) return shared.commandContextRefresh;
-  const pi = shared.pi;
+  if (shared.commandContext !== null) {
+    if (isContextActive(shared.commandContext)) return shared.commandContext;
+    shared.commandContext = null;
+  }
   const generation = shared.tuiGeneration;
+  if (shared.commandContextRefresh !== null && "generation" in shared.commandContextRefresh && shared.commandContextRefresh.generation === generation) {
+    return shared.commandContextRefresh.promise;
+  }
+  const pi = shared.pi;
   const commandName = resolveWebCommandName(pi);
-  if (!shared.current || !pi || !commandName || typeof pi.sendUserMessage !== "function") return null;
+  if (!isContextActive(shared.current) || !pi || !commandName || typeof pi.sendUserMessage !== "function") return null;
   const token = `refresh-ctx-${randomUUID()}`;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let settled = false;
+  const entry: PendingCommandContextRefresh = {
+    generation,
+    promise: null as unknown as Promise<ExtensionCommandContext | null>,
+  };
   const refresh = new Promise<ExtensionCommandContext | null>((resolveRequest) => {
     const finish = (ctx: ExtensionCommandContext | null) => {
       if (settled) return;
@@ -224,9 +248,10 @@ async function ensureCommandContext(): Promise<ExtensionCommandContext | null> {
       finish(null);
     }
   }).finally(() => {
-    if (shared.commandContextRefresh === refresh) shared.commandContextRefresh = null;
+    if (shared.commandContextRefresh === entry) shared.commandContextRefresh = null;
   });
-  if (!settled) shared.commandContextRefresh = refresh;
+  entry.promise = refresh;
+  if (!settled) shared.commandContextRefresh = entry;
   return refresh;
 }
 
@@ -300,8 +325,16 @@ async function sendTui(sessionId: string, text: string, images: PromptImages, co
   if (starting) shared.operation = correlation;
   try {
     const content = images.length ? [{ type: "text" as const, text }, ...images] : text;
-    if (shared.replacementContext !== null && shared.replacementSessionId === sessionId) await shared.replacementContext.sendUserMessage(content, { expandPromptTemplates: true, deliverAs: delivery });
-    else {
+    if (shared.replacementContext !== null && shared.replacementSessionId === sessionId) {
+      if (isContextActive(shared.replacementContext)) {
+        await shared.replacementContext.sendUserMessage(content, { expandPromptTemplates: true, deliverAs: delivery });
+      } else {
+        shared.replacementContext = null;
+        shared.replacementSessionId = null;
+        if (!shared.pi) throw new Error("Pi 会话不可用");
+        shared.pi.sendUserMessage(content, { expandPromptTemplates: true, deliverAs: delivery });
+      }
+    } else {
       if (!shared.pi) throw new Error("Pi 会话不可用");
       shared.pi.sendUserMessage(content, { expandPromptTemplates: true, deliverAs: delivery });
     }
@@ -623,6 +656,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("session_start", async (_event, ctx) => {
     warnUnrecognizedEnvVars(ctx);
     const cwd = ctx.cwd;
+    const mode = ctx.mode;
     const sessionId = ctx.sessionManager.getSessionId();
     const projectTrusted = ctx.isProjectTrusted?.() ?? false;
     shared.tuiStreaming = null;
@@ -631,6 +665,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.tuiWaitController.abort();
     shared.tuiWaitController = new AbortController();
     const generation = ++shared.tuiGeneration;
+    clearPendingCommandContexts();
     shared.tuiDefaultsRevision = shared.defaultsRevision;
     bindChanged();
     shared.current = ctx;
@@ -638,7 +673,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.releaseHostedTui = shared.hosted?.adapter.mountTui(pi, trustedScope(cwd, sessionId));
     // Plugins never gate host health: the web entry opens even if a plugin is still starting or hangs.
     if (shared.hosted && !await shared.hosted.admit(10_000)) console.error("pi-webapp: plugin startup is still running; the host continues and plugins report on their own cards");
-    if (shared.current !== ctx) return;
+    if (shared.tuiGeneration !== generation || !isContextActive(shared.current)) return;
     if (shared.tuiPromptSessionId !== sessionId) {
       shared.tuiPrompts = new EditablePromptQueue(() => { if (shared.selected === "tui" && shared.current) shared.bridge?.publish({ type: "snapshot", session: tuiSnapshot() }); void publishWorkspaces(); });
       shared.tuiPromptSessionId = sessionId;
@@ -646,16 +681,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.tuiAgentError = false;
     if (shared.bridge) {
       const catalog = await WebPluginCatalog.discover(cwd, projectTrusted);
-      if (shared.current !== ctx) return;
+      if (shared.tuiGeneration !== generation || !isContextActive(shared.current)) return;
       shared.tuiCatalog = catalog;
       await ensureCommandContext();
-      if (shared.current !== ctx) return;
+      if (shared.tuiGeneration !== generation || !isContextActive(shared.current)) return;
+      try { shared.current.ui?.setStatus?.("pi-webapp", "Web 已启动 · /web 重新打开"); }
+      catch { /* Context may have been invalidated concurrently. */ }
     }
     if (shared.replacementSessionId !== sessionId) {
       shared.replacementContext = null;
       shared.replacementSessionId = null;
     }
-    publishSnapshot(ctx);
+    if (shared.tuiGeneration !== generation || !isContextActive(shared.current)) return;
+    publishSnapshot(shared.current);
     if (shared.bridge && shared.selected === "tui") shared.bridge.publish({ type: "plugins_changed" });
     if (shared.selected === "tui" && shared.workspaces) {
       void shared.workspaces.add(cwd).then(async (workspace) => {
@@ -666,11 +704,11 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         shared.bridge?.publish({ type: "error", message: error instanceof Error ? error.message : "无法注册当前工作区", errorCode: "unexpected_error", errorId: shared.bridge.reportError?.(error, { stage: "workspace_register" }) });
       });
     }
-    if (process.env.PI_WEBAPP_AUTO_OPEN === "1" && ctx.mode === "tui" && !shared.autoOpened) {
+    if (process.env.PI_WEBAPP_AUTO_OPEN === "1" && mode === "tui" && !shared.autoOpened) {
       shared.autoOpened = true;
-      void openWeb(ctx).catch((error: unknown) => {
-        if (shared.current !== ctx) return;
-        try { ctx.ui.notify(error instanceof Error ? error.message : "Web 启动失败", "error"); }
+      void openWeb(shared.current).catch((error: unknown) => {
+        if (shared.tuiGeneration !== generation || !isContextActive(shared.current)) return;
+        try { shared.current.ui.notify(error instanceof Error ? error.message : "Web 启动失败", "error"); }
         catch { /* Context may have been invalidated during startup failure. */ }
       });
     }
@@ -784,14 +822,21 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   const openWeb = async (ctx: ExtensionContext | ExtensionCommandContext): Promise<void> => {
       warnUnrecognizedEnvVars(ctx);
       shared.telemetry ??= new NodeTelemetry();
+      const generation = shared.tuiGeneration;
+      const liveUi = () => {
+        if (shared.tuiGeneration === generation && isContextActive(ctx)) return ctx.ui;
+        return isContextActive(shared.current) ? shared.current.ui : null;
+      };
       try {
         const cwd = ctx.cwd;
         const projectTrusted = ctx.isProjectTrusted?.() ?? false;
         shared.current = ctx;
-        shared.commandContext = "newSession" in ctx ? ctx : null;
+        if ("newSession" in ctx) shared.commandContext = ctx;
+        else if (!isContextActive(shared.commandContext)) shared.commandContext = null;
         shared.pi = pi;
         if (shared.commandContext === null) await ensureCommandContext();
-        shared.tuiCatalog = await WebPluginCatalog.discover(cwd, projectTrusted);
+        const catalog = await WebPluginCatalog.discover(cwd, projectTrusted);
+        if (shared.tuiGeneration === generation) shared.tuiCatalog = catalog;
         if (shared.workspaces === null) {
           shared.workspaces = new WorkspaceRegistry(workspaceRegistryPath(getAgentDir()));
           await shared.workspaces.load();
@@ -799,10 +844,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         try {
           await shared.workspaces.discover((await listAllSessions()).map((session) => session.cwd));
         } catch (error) {
-          ctx.ui.notify(`无法读取部分 Pi 历史工作区：${error instanceof Error ? error.message : String(error)}`, "warning");
+          liveUi()?.notify(`无法读取部分 Pi 历史工作区：${error instanceof Error ? error.message : String(error)}`, "warning");
         }
         const initialWorkspace = await shared.workspaces.add(cwd);
-        if (shared.selected === "tui") shared.activeWorkspaceId = initialWorkspace.id;
+        if (shared.selected === "tui" && shared.tuiGeneration === generation) shared.activeWorkspaceId = initialWorkspace.id;
         // Pi's /reload re-evaluates extensions but retains this process-wide state.
         // Replace an older bridge so new authenticated endpoints are available.
         if (shared.bridge && (shared.bridge.protocolVersion !== 7 || shared.bridge.buildId !== buildId || typeof shared.bridge.reportError !== "function" || typeof shared.bridge.runPluginTool !== "function")) {
@@ -1105,7 +1150,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (shared.selected === "sdk") return shared.workspaceSessions!.sessionTree();
               const active = sameSession(sessionId);
               const manager = active.sessionManager;
-              const canNavigate = shared.commandContext !== null || canAcquireCommandContext();
+              const canNavigate = isContextActive(shared.commandContext) || canAcquireCommandContext();
               return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
                 canNavigate,
                 ...(!canNavigate ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
@@ -1163,7 +1208,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (!active.sessionManager.getEntry(entryId)) throw new Error("目标节点不存在");
               shared.pi.setLabel(entryId, label);
               const manager = active.sessionManager;
-              const canNavigate = shared.commandContext !== null || canAcquireCommandContext();
+              const canNavigate = isContextActive(shared.commandContext) || canAcquireCommandContext();
               return projectSessionTree(manager.getSessionId(), manager.getTree(), manager.getLeafId(), {
                 canNavigate,
                 ...(!canNavigate ? { canNavigateReason: "当前终端会话未持有命令上下文，请在 Pi 终端输入 /web 重新打开，或切换到工作区会话后再导航分支。" } : {}),
@@ -1351,8 +1396,18 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             shared.bridge = await startBridge(host, webRoot, shared.telemetry, { localFileGrant: platform && key ? { platform, key } : undefined });
           } catch (cause) {
             // Pi RPC can acknowledge the prompt even when the /web handler fails.
-            if (process.env.PI_WEBAPP_LAUNCHER_NONCE) ctx.ui.notify(`pi-webapp-start-error: ${cause instanceof Error ? cause.message : String(cause)}`, "error");
+            if (process.env.PI_WEBAPP_LAUNCHER_NONCE) liveUi()?.notify(`pi-webapp-start-error: ${cause instanceof Error ? cause.message : String(cause)}`, "error");
             throw cause;
+          }
+        }
+        if (shared.tuiGeneration !== generation && isContextActive(shared.current)) {
+          const activeGen = shared.tuiGeneration;
+          const activeCwd = shared.current.cwd;
+          const activeTrusted = shared.current.isProjectTrusted?.() ?? false;
+          const activeCatalog = await WebPluginCatalog.discover(activeCwd, activeTrusted);
+          if (shared.tuiGeneration === activeGen) {
+            shared.tuiCatalog = activeCatalog;
+            await ensureCommandContext();
           }
         }
         if (shared.stopPluginWatch === null && process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS) {
@@ -1370,9 +1425,13 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           }
           shared.stopPluginWatch = () => { for (const watcher of watchers) watcher.close(); if (refreshTimer) clearTimeout(refreshTimer); };
         }
-        const opened = await openPage(shared.bridge.url).catch(() => false);
-        ctx.ui.notify(`pi-webapp: ${shared.bridge.url}`, opened ? "info" : "warning");
-        ctx.ui.setStatus("pi-webapp", "Web 已启动 · /web 重新打开");
+        if (!shared.bridge) return;
+        const bridgeUrl = shared.bridge.url;
+        const opened = await openPage(bridgeUrl).catch(() => false);
+        if (!shared.bridge) return;
+        const ui = liveUi();
+        ui?.notify(`pi-webapp: ${bridgeUrl}`, opened ? "info" : "warning");
+        ui?.setStatus?.("pi-webapp", "Web 已启动 · /web 重新打开");
       } catch (cause) {
         shared.telemetry?.capture(cause, { stage: "open_web", piVersion: VERSION });
         if (!shared.bridge) { await shared.telemetry?.close(); shared.telemetry = null; }
@@ -1387,7 +1446,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         const request = shared.pendingCommandContexts.get(trimmed);
         if (request) {
           shared.pendingCommandContexts.delete(trimmed);
-          const active = shared.tuiGeneration === request.generation;
+          const active = shared.tuiGeneration === request.generation && isContextActive(ctx);
           if (active) shared.commandContext = ctx;
           request.resolve(active ? ctx : null);
         }

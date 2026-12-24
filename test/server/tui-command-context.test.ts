@@ -7,11 +7,14 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  InteractiveMode,
   SessionManager,
   type ExtensionAPI,
+  type ExtensionCommandContext,
   type ExtensionUIContext,
   type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
+import type { Terminal } from "@earendil-works/pi-tui";
 import piWeb from "../../src/server/bootstrap/pi-host.ts";
 
 const stateKey = Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`);
@@ -57,6 +60,7 @@ async function createRealTuiFixture(
     mode?: "rpc" | "tui";
     autoOpen?: boolean;
     extraExtensions?: InlineExtension[];
+    onOpenPage?: (url: string) => Promise<boolean>;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tui-cmd-ctx-")));
@@ -79,7 +83,7 @@ async function createRealTuiFixture(
     name: "pi-webapp",
     factory: (pi: ExtensionAPI) => piWeb(pi, async (url) => {
       openedPages.push(url);
-      return true;
+      return options.onOpenPage ? options.onOpenPage(url) : true;
     }),
   };
 
@@ -210,6 +214,7 @@ async function createRealTuiFixture(
     notices,
     openedPages,
     extensionErrors,
+    rebindSession,
     get reloadCount() { return reloadCount; },
     openBridge,
   };
@@ -436,4 +441,288 @@ test("PI_WEBAPP_AUTO_OPEN=1 acquires commandContext without requiring manual /we
   assert.equal(foreignWebCalls, 0, "refreshing commandContext must never invoke another extension's /web command");
   assert.equal(fixture.openedPages.length, 1);
   assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("same-session events during session_start async work do not abort catalog/commandContext refresh", { timeout: 30_000 }, async (t) => {
+  let renameOnReload = false;
+  const siblingRenamer: InlineExtension = {
+    name: "sibling-renamer",
+    factory: (pi: ExtensionAPI) => {
+      pi.on("session_start", (event) => {
+        if (renameOnReload && event.reason === "reload") {
+          setTimeout(() => {
+            try { pi.setSessionName("renamed-during-admit"); } catch { /* Session already closed. */ }
+          }, 5);
+        }
+      });
+    },
+  };
+
+  const fixture = await createRealTuiFixture(t, { extraExtensions: [siblingRenamer] });
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "admit-race-skill");
+  const shared = (globalThis as Record<symbol, {
+    commandContext: ExtensionCommandContext | null;
+    tuiCatalog: unknown;
+    hosted?: { admit: (ms: number) => Promise<boolean> };
+  } | undefined>)[stateKey]!;
+
+  const originalAdmit = shared.hosted!.admit.bind(shared.hosted);
+  shared.hosted!.admit = async (ms: number) => {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    return originalAdmit(ms);
+  };
+
+  shared.tuiCatalog = null;
+  renameOnReload = true;
+  await fixture.runtime.session.reload();
+
+  assert.notEqual(shared.tuiCatalog, null, "same-session event must not abort session_start before catalog update");
+  assert.notEqual(shared.commandContext, null, "same-session event must not abort session_start before refreshing commandContext");
+
+  const sid = fixture.runtime.session.sessionId;
+  const res = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(fixture.reloadCount, 1);
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("reload while PI_WEBAPP_AUTO_OPEN openWeb awaits openPage does not throw stale ctx errors", { timeout: 30_000 }, async (t) => {
+  let releaseOpenPage!: () => void;
+  let markOpenPageStarted!: () => void;
+  const openPageStarted = new Promise<void>((resolveReady) => { markOpenPageStarted = resolveReady; });
+
+  const fixture = await createRealTuiFixture(t, {
+    mode: "tui",
+    autoOpen: true,
+    onOpenPage: async () => {
+      markOpenPageStarted();
+      await new Promise<void>((resolveOpen) => { releaseOpenPage = resolveOpen; });
+      return true;
+    },
+  });
+
+  await openPageStarted;
+  const capturedTelemetry: Array<{ message: string; context?: unknown }> = [];
+  const shared = (globalThis as Record<symbol, {
+    telemetry?: { capture: (cause: unknown, context?: unknown) => string | undefined } | null;
+  } | undefined>)[stateKey]!;
+  if (shared.telemetry) {
+    const originalCapture = shared.telemetry.capture.bind(shared.telemetry);
+    shared.telemetry.capture = (cause, context) => {
+      capturedTelemetry.push({ message: cause instanceof Error ? cause.message : String(cause), context });
+      return originalCapture(cause, context);
+    };
+  }
+
+  await fixture.runtime.session.reload();
+  releaseOpenPage();
+
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "open-web-race-skill");
+  const sid = fixture.runtime.session.sessionId;
+  const res = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(fixture.reloadCount, 1);
+  assert.deepEqual(capturedTelemetry, [], "openWeb must not throw stale-context errors into telemetry after mid-flight reload");
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("stale cached commandContext and overlapping session_start refreshes recover without stale errors", { timeout: 30_000 }, async (t) => {
+  const fixture = await createRealTuiFixture(t);
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "recovery-skill");
+  const shared = (globalThis as Record<symbol, {
+    commandContext: ExtensionCommandContext | null;
+    pi: ExtensionAPI | null;
+  } | undefined>)[stateKey]!;
+
+  // 1. Even if an invalidated commandContext survives in shared state, ensureCommandContext detects and replaces it.
+  const staleCmdCtx = shared.commandContext!;
+  assert.ok(staleCmdCtx);
+  await fixture.runtime.session.reload();
+  shared.commandContext = staleCmdCtx;
+
+  const sid = fixture.runtime.session.sessionId;
+  const tree = await api(`/api/session/tree?sessionId=${encodeURIComponent(sid)}`);
+  assert.equal(tree.status, 200);
+  assert.equal(tree.data.canNavigate, true);
+
+  const cfg = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfg.status, 200, `stale cached commandContext should be replaced automatically: ${JSON.stringify(cfg.data)}`);
+  assert.equal(fixture.reloadCount, 1);
+
+  // 2. Overlapping session_start (like rpc-mode double rebind) must not coalesce onto an older-generation refresh and return null.
+  const originalSendUserMessage = shared.pi!.sendUserMessage;
+  let delayFirstDispatch = true;
+  let delayedDispatchFinished!: () => void;
+  const delayedDispatchDone = new Promise<void>((resolveDone) => { delayedDispatchFinished = resolveDone; });
+  shared.pi!.sendUserMessage = (content, options) => {
+    if (delayFirstDispatch) {
+      delayFirstDispatch = false;
+      setTimeout(() => {
+        originalSendUserMessage(content, options);
+        delayedDispatchFinished();
+      }, 20);
+      return;
+    }
+    originalSendUserMessage(content, options);
+  };
+
+  shared.commandContext = null;
+  const firstRebind = fixture.rebindSession();
+  await new Promise((resolveWait) => setTimeout(resolveWait, 5));
+  const secondRebind = fixture.rebindSession();
+  await Promise.all([firstRebind, secondRebind]);
+  assert.notEqual(shared.commandContext, null, "overlapping session_start must acquire a valid commandContext for the latest generation");
+  await delayedDispatchDone;
+  await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  assert.notEqual(shared.commandContext, null, "late stale refresh dispatch must not clear the active commandContext");
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("real InteractiveMode TUI handles consecutive POST /api/config, terminal /reload, newSession, and post-reload POST /api/message", { timeout: 30_000 }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tui-interactive-")));
+  const cwd = join(root, "workspace");
+  const agentDir = join(root, "agent");
+  await mkdir(cwd, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  const skillDir = await createTempSkill(root, "interactive-tui-skill");
+
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousAutoOpen = process.env.PI_WEBAPP_AUTO_OPEN;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.PI_WEBAPP_AUTO_OPEN = "0";
+
+  let pingCount = 0;
+  const openedUrls: string[] = [];
+  const pingExtension: InlineExtension = {
+    name: "ping-cmd",
+    factory: (pi: ExtensionAPI) => {
+      pi.registerCommand("ping", {
+        description: "Test ping command",
+        handler: async () => {
+          pingCount++;
+        },
+      });
+    },
+  };
+  const piWebExtension: InlineExtension = {
+    name: "pi-webapp",
+    factory: (pi: ExtensionAPI) => piWeb(pi, async (url) => {
+      openedUrls.push(url);
+      return true;
+    }),
+  };
+
+  const runtime = await createAgentSessionRuntime(
+    async ({ cwd: runtimeCwd, agentDir: runtimeAgentDir, sessionManager, sessionStartEvent }) => {
+      const services = await createAgentSessionServices({
+        cwd: runtimeCwd,
+        agentDir: runtimeAgentDir,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          extensionFactories: [pingExtension, piWebExtension],
+        },
+      });
+      return {
+        ...(await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent })),
+        services,
+        diagnostics: services.diagnostics,
+      };
+    },
+    { cwd, agentDir, sessionManager: SessionManager.create(cwd) },
+  );
+
+  const terminal: Terminal = {
+    start() {},
+    stop() {},
+    async drainInput() {},
+    write() {},
+    get columns() { return 120; },
+    get rows() { return 40; },
+    get kittyProtocolActive() { return false; },
+    moveBy() {},
+    hideCursor() {},
+    showCursor() {},
+    clearLine() {},
+    clearFromCursor() {},
+    clearScreen() {},
+    setTitle() {},
+    setProgress() {},
+    setProgramStatus() {},
+  };
+
+  const interactive = new InteractiveMode(runtime, { terminal });
+  const internals = interactive as unknown as {
+    ui: { getFocusedComponent(): unknown };
+    editor: unknown;
+    footerDataProvider: { getExtensionStatuses(): ReadonlyMap<string, string> };
+    handleReloadCommand(): Promise<void>;
+  };
+  await interactive.init();
+
+  t.after(async () => {
+    try { interactive.stop(); } catch { /* Already stopped. */ }
+    await runtime.dispose();
+    const shared = (globalThis as Record<symbol, { workspaces: unknown } | undefined>)[stateKey];
+    if (shared) shared.workspaces = null;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousAutoOpen === undefined) delete process.env.PI_WEBAPP_AUTO_OPEN;
+    else process.env.PI_WEBAPP_AUTO_OPEN = previousAutoOpen;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await runtime.session.prompt("/web");
+  assert.equal(openedUrls.length, 1);
+  const url = new URL(openedUrls[0]!);
+  const headers = {
+    Authorization: `Bearer ${url.hash.slice(1)}`,
+    "Content-Type": "application/json",
+    Origin: url.origin,
+  };
+  const api = async (path: string, body?: unknown) => {
+    const response = await fetch(`${url.origin}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, data: (await response.json()) as Record<string, unknown> };
+  };
+
+  const sid1 = runtime.session.sessionId;
+  const r1 = await api("/api/config", { sessionId: sid1, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(r1.status, 200, JSON.stringify(r1.data));
+  assert.equal(runtime.session.resourceLoader.getSkills().skills.some((s) => s.name === "interactive-tui-skill"), true);
+
+  const r2 = await api("/api/config", { sessionId: sid1, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(r2.status, 200, JSON.stringify(r2.data));
+  assert.equal(runtime.session.resourceLoader.getSkills().skills.some((s) => s.name === "interactive-tui-skill"), false);
+
+  // InteractiveMode.resetExtensionUI() clears footer statuses during reload; session_start restores pi-webapp's status.
+  assert.equal(internals.footerDataProvider.getExtensionStatuses().get("pi-webapp"), "Web 已启动 · /web 重新打开");
+
+  // Terminal /reload followed by web config update + newSession + config reload + /api/message
+  await internals.handleReloadCommand();
+  const r3 = await api("/api/config", { sessionId: sid1, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(r3.status, 200, JSON.stringify(r3.data));
+
+  const created = await api("/api/new-session", { sessionId: sid1 });
+  assert.equal(created.status, 202, JSON.stringify(created.data));
+  const sid2 = runtime.session.sessionId;
+  assert.notEqual(sid2, sid1);
+
+  const r4 = await api("/api/config", { sessionId: sid2, kind: "skills", scope: "global", action: "remove", value: skillDir });
+  assert.equal(r4.status, 200, JSON.stringify(r4.data));
+
+  // Verify sendTui cleanly switches from cleared replacementContext back to fresh shared.pi
+  const sent = await api("/api/message", { sessionId: sid2, text: "/ping" });
+  assert.equal(sent.status, 202, JSON.stringify(sent.data));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  assert.equal(pingCount, 1);
+
+  // Editor must retain focus (not left stuck on InteractiveMode's reloadBox)
+  assert.equal(internals.ui.getFocusedComponent(), internals.editor);
+  assert.equal(openedUrls.length, 1);
 });
