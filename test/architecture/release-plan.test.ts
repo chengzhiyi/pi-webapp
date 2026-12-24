@@ -400,7 +400,6 @@ test("CI disables hanging npm post-install hooks and guards superseded publish r
   assert.ok(publishScriptIdx < saveCacheIdx, "publish must precede cache save");
   assert.match(publish, /Save published-version floor\n\s+if: success\(\) && steps\.publish_release\.outcome == 'success'/);
   assert.match(workflow, /previous_filename/, "changes job must inspect previous_filename on renamed files");
-  assert.match(workflow, /ownership-minimum:[\s\S]*?concurrency:/);
 
   const desktopWorkflow = (await readFile(new URL("../../.github/workflows/desktop.yml", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   assert.match(desktopWorkflow, /timeout-minutes:\s*\d+/);
