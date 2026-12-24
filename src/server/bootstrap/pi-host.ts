@@ -394,6 +394,17 @@ function activeSession(sessionId: string) {
 }
 
 async function workspaceList(): Promise<WorkspaceListView> {
+  const activeId = shared.activeWorkspaceId;
+  const current = isContextActive(shared.current) ? shared.current : null;
+  const active =
+    shared.selected === "tui" && current === null
+      ? { sessionId: "", cwd: "", idle: true }
+      : sessionMeta();
+  const currentBranch = current ? current.sessionManager.getBranch() : null;
+  const currentSessionId = current ? current.sessionManager.getSessionId() : null;
+  const currentCwd = current ? current.cwd : null;
+  const currentIdle = current ? current.isIdle() && !shared.tuiPrompts.sending : true;
+  const tuiSummary = current && currentBranch ? sessionSummaryFromBranch(current.sessionManager.getSessionName(), currentBranch) : null;
   const scratchPath = await workspaceDirectory(scratchWorkspacePath(getAgentDir())).catch(() => null);
   const rawItems = (shared.workspaces?.list() ?? []).map((workspace) => ({
     ...workspace,
@@ -403,18 +414,21 @@ async function workspaceList(): Promise<WorkspaceListView> {
     ...rawItems.filter((workspace) => workspace.scratch),
     ...rawItems.filter((workspace) => !workspace.scratch),
   ];
-  const activeId = shared.activeWorkspaceId;
-  const active = sessionMeta();
-  const current = shared.current;
-  const currentBranch = current ? current.sessionManager.getBranch() : null;
-  const tuiSummary = current && currentBranch ? sessionSummaryFromBranch(current.sessionManager.getSessionName(), currentBranch) : null;
-  const activePath = await workspaceDirectory(active.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; });
-  const tuiPath = current ? await workspaceDirectory(current.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; }) : null;
+  const activePath = active.cwd
+    ? await workspaceDirectory(active.cwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; })
+    : null;
+  const tuiPath = currentCwd
+    ? await workspaceDirectory(currentCwd).catch((cause) => { shared.bridge?.reportError?.(cause, { stage: "workspace_path" }); return null; })
+    : null;
   const allSessions = await listAllSessions();
   const retained = shared.workspaceSessions?.retainedSessions() ?? [];
-  if (current && currentBranch && tuiSummary && tuiPath) {
-    const tuiIdle = current.isIdle() && !shared.tuiPrompts.sending;
-    retained.push({ sessionId: current.sessionManager.getSessionId(), cwd: tuiPath, path: null, name: tuiSummary.name, modified: currentBranch.at(-1)?.timestamp ?? new Date().toISOString(), idle: tuiIdle,
+  if (currentSessionId && currentBranch && tuiSummary && tuiPath) {
+    const liveCurrent =
+      isContextActive(shared.current) && shared.current.sessionManager.getSessionId() === currentSessionId
+        ? shared.current
+        : null;
+    const tuiIdle = liveCurrent ? liveCurrent.isIdle() && !shared.tuiPrompts.sending : currentIdle;
+    retained.push({ sessionId: currentSessionId, cwd: tuiPath, path: null, name: tuiSummary.name, modified: currentBranch.at(-1)?.timestamp ?? new Date().toISOString(), idle: tuiIdle,
       // A real terminal chat always stays reachable; only the background service's unseen startup chat may hide while empty.
       blank: !!process.env.PI_WEBAPP_LAUNCHER_NONCE && tuiIdle && shared.tuiPrompts.length === 0 && !tuiSummary.hasUserMessage });
   }

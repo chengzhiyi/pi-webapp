@@ -1,5 +1,6 @@
 // Tests that exercise reporting supply their own config and mock transport.
 // General bridge/extension fixtures must never send to the production default.
+process.env.PI_WEB_TELEMETRY_ENABLED = "false";
 process.env.PI_WEB_SENTRY_ENABLED = "false";
 
 // Strip live host launcher variables when tests run inside an active pi-webapp session
