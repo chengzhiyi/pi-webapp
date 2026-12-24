@@ -65,6 +65,8 @@ export interface HostedPluginCard {
   workspaceAssetPrefix?: string;
   /** Reviewed browser features the host delegates to this plugin's frames (iframe `allow`), e.g. a nested editor's microphone. */
   frameAllow?: string[];
+  /** True when this enabled plugin declares and is granted the `selection.references` capability. */
+  selectionReferences?: boolean;
 }
 /** A plugin asked to lift a background session's read-only restriction; only the user can answer. */
 export interface HostedExecuteApproval { id: string; pluginId: string; sessionId: string; title: string }
@@ -97,7 +99,7 @@ export interface HostedMount {
   /** Capability-qualified read-only streaming base URL for workspace assets in this session (`<prefix>/<sessionId>`). */
   workspaceAssetBase?: string;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
-  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
+  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true; selectionRef?: true };
 }
 export interface HostedViewIdentity { sessionId: string; pluginId: string; generation: number; mountId: string }
 export type HostedViewInput = HostedViewIdentity & (

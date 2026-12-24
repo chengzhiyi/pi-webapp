@@ -1,6 +1,23 @@
 import type { ReactNode, ComponentType } from "react";
 import type { WebPluginDefinition, WebLocalizedText, WebSlotProps } from "@chengzhiyi/pi-web-protocol";
 import type { SessionView, ViewBlock, ViewMessage } from "./bridge-contract.ts";
+import type {
+  AttachSelectionRefOptions,
+  FillComposerOptions,
+  SelectionReference,
+  SelectionReferenceInput,
+  SelectionRestoreRequest,
+  SelectionRestoreResult,
+} from "./selection-reference.ts";
+
+export type {
+  AttachSelectionRefOptions,
+  FillComposerOptions,
+  SelectionReference,
+  SelectionReferenceInput,
+  SelectionRestoreRequest,
+  SelectionRestoreResult,
+};
 
 export interface ToolViewProps extends WebSlotProps { call: ViewBlock; result?: ViewMessage; running: boolean }
 export interface TabResource { value: unknown; dispose?(): void; activate?(active: boolean): void }
@@ -76,7 +93,9 @@ export interface WorkbenchPanelProps {
   matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
   sendMessage(text: string): Promise<void>;
   /** Fill the focused workspace composer's draft without sending it. */
-  fillComposer?(text: string): void;
+  fillComposer?(text: string, options?: FillComposerOptions): void;
+  /** Attach a host-verified selection/version/edit-boundary reference to the composer without sending. */
+  attachSelectionRef?(input: SelectionReferenceInput, options?: AttachSelectionRefOptions): Promise<SelectionReference>;
   resource<T>(create: () => T, dispose?: (value: T) => void, activate?: (value: T, active: boolean) => void): T;
   /**
    * Describe what this tab currently shows, for prompts addressed to it from the floating composer.
@@ -85,7 +104,7 @@ export interface WorkbenchPanelProps {
    */
   reportContext?(context: TabContextReport | null): void;
 }
-export interface TabContextReport { detail?: string; reference?: string }
+export interface TabContextReport { detail?: string; reference?: string; selectionRef?: SelectionReferenceInput }
 export interface WorkbenchPanelContribution {
   kind: string;
   component: ComponentType<WorkbenchPanelProps>;

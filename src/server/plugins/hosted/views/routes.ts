@@ -37,6 +37,8 @@ export interface HostedBridgeHandlers {
   workflowJobCancel?(jobId: string, sessionId?: string): Promise<unknown>;
   /** Resolve a remote-proxy loopback URL for opening a heavy remote asset in-place via Peer Adapter. */
   resolveRemoteOpen?(input: { sessionId?: string; peerId: string; path: string; pluginHint?: string }): Promise<unknown>;
+  /** Inspect whether a hosted plugin is enabled and authorized to attach/restore selection references. */
+  selectionRefPolicy?(pluginId: string): { available: boolean; authorized: boolean; name?: string; panels?: readonly string[] };
 }
 export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
