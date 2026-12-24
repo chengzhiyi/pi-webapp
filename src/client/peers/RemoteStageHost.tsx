@@ -4,10 +4,12 @@ import { textFor, useLocale } from "#ui/locale/preference.ts";
 import { useThemePreference } from "#ui/theme/preference.ts";
 import { parseChildMessage, type PiStageParentMessage } from "./embedded-stage.ts";
 import {
+  isStageOpenableMachine,
   markStageLegacy,
   markStageReady,
   orderStagesForMount,
   pruneUnavailableStages,
+  resolveWarmStageCommand,
   updateStageState,
   upsertWarmStage,
   type RemoteStageEntry,
@@ -23,6 +25,7 @@ export interface RemoteStageTarget {
   path?: string | null;
   newSessionWorkspaceId?: string;
   newSessionRequestId?: string | number;
+  selectionSeq?: number;
 }
 
 export interface RemoteStageStateUpdate {
@@ -32,6 +35,7 @@ export interface RemoteStageStateUpdate {
   title: string;
   idle: boolean;
   pendingApprovalCount: number;
+  phase?: "ready" | "state";
 }
 
 export interface RemoteStageHostProps {
@@ -61,7 +65,7 @@ function matchesOrigin(url: string, origin: string): boolean {
 }
 
 function isMachineAvailable(machine: PeerFleetMachineView | undefined): machine is PeerFleetMachineView {
-  return Boolean(machine?.online && machine.webappState === "running");
+  return isStageOpenableMachine(machine);
 }
 
 function openExternal(url: string | undefined): void {
@@ -109,6 +113,7 @@ export function RemoteStageHost({
   const readyTimersRef = useRef<Map<string, { url: string; timer: ReturnType<typeof setTimeout> }>>(new Map());
   const pendingCommandsRef = useRef<Map<string, PiStageParentMessage>>(new Map());
   const lastCommandKeysRef = useRef<Map<string, string>>(new Map());
+  const lastSelectionSeqRef = useRef<Map<string, number>>(new Map());
   const openSeqRef = useRef(0);
 
   const entriesRef = useRef(entries);
@@ -140,21 +145,28 @@ export function RemoteStageHost({
     readyTimersRef.current.delete(peerId);
   }, []);
 
-  // Immediately prune revoked, offline, or non-running peers from the warm cache.
+  // Immediately prune revoked, offline, stopped, or unreachable peers from the warm cache,
+  // and flag any warm peer that transitioned to legacy.
   useEffect(() => {
     setEntries((current) => {
-      const pruned = pruneUnavailableStages(current, fleet);
-      if (pruned !== current) {
-        const kept = new Set(pruned.map((entry) => entry.peerId));
+      let next = pruneUnavailableStages(current, fleet);
+      if (next !== current) {
+        const kept = new Set(next.map((entry) => entry.peerId));
         for (const entry of current) {
           if (!kept.has(entry.peerId)) {
             clearEntryTimer(entry.peerId);
             pendingCommandsRef.current.delete(entry.peerId);
             lastCommandKeysRef.current.delete(entry.peerId);
+            lastSelectionSeqRef.current.delete(entry.peerId);
           }
         }
       }
-      return pruned;
+      for (const machine of fleet.machines) {
+        if (machine.online && machine.webappState === "legacy") {
+          next = markStageLegacy(next, machine.nodeId);
+        }
+      }
+      return next;
     });
   }, [fleet, clearEntryTimer]);
 
@@ -175,6 +187,7 @@ export function RemoteStageHost({
     for (const peerId of lastCommandKeysRef.current.keys()) {
       if (!activeIds.has(peerId) && activePeerIdRef.current !== peerId) {
         lastCommandKeysRef.current.delete(peerId);
+        lastSelectionSeqRef.current.delete(peerId);
       }
     }
     for (const entry of entries) {
@@ -230,6 +243,7 @@ export function RemoteStageHost({
           title: message.title,
           idle: message.idle,
           pendingApprovalCount: entry.pendingApprovalCount ?? 0,
+          phase: "ready",
         });
         return;
       }
@@ -251,6 +265,7 @@ export function RemoteStageHost({
           title: message.title,
           idle: message.idle,
           pendingApprovalCount: message.pendingApprovalCount,
+          phase: "state",
         });
         return;
       }
@@ -284,6 +299,7 @@ export function RemoteStageHost({
   const activePath = activeTarget?.path;
   const activeNewSessionWorkspaceId = activeTarget?.newSessionWorkspaceId;
   const activeNewSessionRequestId = activeTarget?.newSessionRequestId;
+  const activeSelectionSeq = activeTarget?.selectionSeq;
 
   const activeMachine = activePeerId ? fleet.machines.find((machine) => machine.nodeId === activePeerId) : undefined;
   const activeAvailable = isMachineAvailable(activeMachine);
@@ -315,6 +331,8 @@ export function RemoteStageHost({
         if (!isSafeHttpUrl(result.url) || !matchesOrigin(result.url, result.origin)) {
           throw new Error(textFor(localeRef.current, "远端舞台地址无效", "Invalid remote stage URL"));
         }
+        const isLegacyMachine = latestMachine.webappState === "legacy";
+        const embeddedSupported = isLegacyMachine ? false : result.embeddedSupported;
         setEntries((current) =>
           upsertWarmStage(current, {
             peerId,
@@ -323,7 +341,8 @@ export function RemoteStageHost({
             origin: result.origin,
             linkType: result.linkType,
             rttMs: result.rttMs ?? latestMachine.rttMs,
-            embeddedSupported: result.embeddedSupported,
+            embeddedSupported,
+            ...(isLegacyMachine || !embeddedSupported ? { legacyFallback: true } : {}),
             ...(workspaceId ? { workspaceId } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...(path !== undefined ? { path } : {}),
@@ -332,6 +351,9 @@ export function RemoteStageHost({
       })
       .catch((cause) => {
         if (openSeqRef.current !== seq || activePeerIdRef.current !== peerId) return;
+        pendingCommandsRef.current.delete(peerId);
+        lastCommandKeysRef.current.delete(peerId);
+        lastSelectionSeqRef.current.delete(peerId);
         const message = cause instanceof Error
           ? cause.message
           : textFor(localeRef.current, "无法打开远端舞台", "Could not open remote stage");
@@ -346,22 +368,19 @@ export function RemoteStageHost({
   useEffect(() => {
     if (!activePeerId || !activeAvailable) return;
     const warm = entriesRef.current.find((entry) => entry.peerId === activePeerId);
-
-    const commandKey = activeNewSessionWorkspaceId
-      ? `new:${activeNewSessionWorkspaceId}:${activeNewSessionRequestId ?? ""}`
-      : activeWorkspaceId && activeSessionId
-        ? `select:${activeWorkspaceId}:${activeSessionId}:${activePath ?? ""}`
-        : null;
-    const command: PiStageParentMessage | null = activeNewSessionWorkspaceId
-      ? { type: "pi-stage:new-session", workspaceId: activeNewSessionWorkspaceId }
-      : activeWorkspaceId && activeSessionId
-        ? {
-            type: "pi-stage:select-session",
-            workspaceId: activeWorkspaceId,
-            sessionId: activeSessionId,
-            path: activePath ?? null,
-          }
-        : null;
+    const decision = resolveWarmStageCommand({
+      warm: warm ?? {},
+      target: {
+        workspaceId: activeWorkspaceId,
+        sessionId: activeSessionId,
+        path: activePath,
+        newSessionWorkspaceId: activeNewSessionWorkspaceId,
+        newSessionRequestId: activeNewSessionRequestId,
+        selectionSeq: activeSelectionSeq,
+      },
+      lastCommandKey: lastCommandKeysRef.current.get(activePeerId),
+      lastSelectionSeq: lastSelectionSeqRef.current.get(activePeerId),
+    });
 
     if (warm) {
       setOpeningPeerId((current) => (current === activePeerId ? null : current));
@@ -388,23 +407,35 @@ export function RemoteStageHost({
         });
       });
 
-      if (command && commandKey && lastCommandKeysRef.current.get(activePeerId) !== commandKey) {
-        lastCommandKeysRef.current.set(activePeerId, commandKey);
-        if (warm.ready) {
-          postToStage(warm.peerId, warm.origin, command);
+      if (decision.command && decision.commandKey) {
+        if (decision.shouldDispatch) {
+          lastCommandKeysRef.current.set(activePeerId, decision.commandKey);
+          if (activeSelectionSeq !== undefined) lastSelectionSeqRef.current.set(activePeerId, activeSelectionSeq);
+          if (warm.ready) {
+            postToStage(warm.peerId, warm.origin, decision.command);
+          } else {
+            pendingCommandsRef.current.set(warm.peerId, decision.command);
+          }
         } else {
-          pendingCommandsRef.current.set(warm.peerId, command);
+          lastCommandKeysRef.current.set(activePeerId, decision.commandKey);
+          if (activeSelectionSeq !== undefined) lastSelectionSeqRef.current.set(activePeerId, activeSelectionSeq);
         }
       }
       return;
     }
 
-    if (command && commandKey && activeNewSessionWorkspaceId) {
-      lastCommandKeysRef.current.set(activePeerId, commandKey);
-      pendingCommandsRef.current.set(activePeerId, command);
-    } else if (commandKey) {
-      lastCommandKeysRef.current.set(activePeerId, commandKey);
+    if (decision.command && decision.commandKey && activeNewSessionWorkspaceId) {
+      lastCommandKeysRef.current.set(activePeerId, decision.commandKey);
+      if (activeSelectionSeq !== undefined) lastSelectionSeqRef.current.set(activePeerId, activeSelectionSeq);
+      pendingCommandsRef.current.set(activePeerId, decision.command);
+    } else if (decision.commandKey) {
+      lastCommandKeysRef.current.set(activePeerId, decision.commandKey);
+      if (activeSelectionSeq !== undefined) lastSelectionSeqRef.current.set(activePeerId, activeSelectionSeq);
       pendingCommandsRef.current.delete(activePeerId);
+    } else {
+      pendingCommandsRef.current.delete(activePeerId);
+      lastCommandKeysRef.current.delete(activePeerId);
+      lastSelectionSeqRef.current.delete(activePeerId);
     }
 
     requestOpenStage(activePeerId, activeWorkspaceId, activeSessionId, activePath);
@@ -416,6 +447,7 @@ export function RemoteStageHost({
     activePath,
     activeNewSessionWorkspaceId,
     activeNewSessionRequestId,
+    activeSelectionSeq,
     postToStage,
     requestOpenStage,
   ]);
@@ -481,7 +513,7 @@ export function RemoteStageHost({
           <span className={styles.legacyText}>
             {textFor(
               locale,
-              "远端机器 pi-webapp 版本较旧，暂不支持原生无缝嵌入，点击升级或在系统浏览器中打开",
+              "远端机器 pi-webapp 版本较旧，暂不支持原生无缝嵌入，请升级远端版本或在系统浏览器中打开",
               "Remote pi-webapp is outdated and does not support seamless embedding yet. Upgrade it or open it in the system browser.",
             )}
           </span>

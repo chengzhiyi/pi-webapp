@@ -1,6 +1,70 @@
-import type { FleetSnapshotView } from "../../contracts/fleet.ts";
+import type { FleetSnapshotView, PeerFleetMachineView } from "../../contracts/fleet.ts";
 
 export const MAX_WARM_REMOTE_STAGES = 2;
+
+/** Returns true when a remote peer is online and can open inside RemoteStageHost (running or legacy browser fallback). */
+export function isStageOpenableMachine(
+  machine: PeerFleetMachineView | undefined,
+): machine is PeerFleetMachineView {
+  return Boolean(machine && machine.online && (machine.webappState === "running" || machine.webappState === "legacy"));
+}
+
+export interface WarmStageCommandDecision {
+  commandKey: string | null;
+  command:
+    | { type: "pi-stage:new-session"; workspaceId: string }
+    | { type: "pi-stage:select-session"; workspaceId: string; sessionId: string; path: string | null }
+    | null;
+  shouldDispatch: boolean;
+}
+
+/**
+ * Decides whether a ready warm stage needs a `postMessage` command for the current target.
+ * Ensures explicit clicks re-select after in-iframe navigation drift while suppressing
+ * echo messages when `warm` already matches the target for the same `selectionSeq`.
+ */
+export function resolveWarmStageCommand(input: {
+  warm: { workspaceId?: string; sessionId?: string };
+  target: {
+    workspaceId?: string;
+    sessionId?: string;
+    path?: string | null;
+    newSessionWorkspaceId?: string;
+    newSessionRequestId?: string | number;
+    selectionSeq?: number;
+  };
+  lastCommandKey: string | undefined;
+  lastSelectionSeq: number | undefined;
+}): WarmStageCommandDecision {
+  const { warm, target, lastCommandKey, lastSelectionSeq } = input;
+  if (target.newSessionWorkspaceId) {
+    const commandKey = `new:${target.newSessionWorkspaceId}:${target.newSessionRequestId ?? ""}`;
+    return {
+      commandKey,
+      command: { type: "pi-stage:new-session", workspaceId: target.newSessionWorkspaceId },
+      shouldDispatch: commandKey !== lastCommandKey,
+    };
+  }
+  if (target.workspaceId && target.sessionId) {
+    const commandKey = `select:${target.workspaceId}:${target.sessionId}:${target.path ?? ""}:${target.selectionSeq ?? ""}`;
+    const drifted = warm.sessionId !== target.sessionId || warm.workspaceId !== target.workspaceId;
+    const isNewExplicitSelection = target.selectionSeq !== undefined && target.selectionSeq !== lastSelectionSeq;
+    const shouldDispatch = drifted
+      ? (isNewExplicitSelection || lastCommandKey !== commandKey)
+      : (target.selectionSeq === undefined && lastCommandKey !== commandKey);
+    return {
+      commandKey,
+      command: {
+        type: "pi-stage:select-session",
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        path: target.path ?? null,
+      },
+      shouldDispatch,
+    };
+  }
+  return { commandKey: null, command: null, shouldDispatch: false };
+}
 
 export interface RemoteStageEntry {
   peerId: string;
@@ -174,7 +238,7 @@ export function pruneUnavailableStages(
 ): RemoteStageEntry[] {
   const available = new Set(
     fleet.machines
-      .filter((machine) => machine.online && machine.webappState === "running")
+      .filter((machine) => isStageOpenableMachine(machine))
       .map((machine) => machine.nodeId),
   );
   const next = entries.filter((entry) => available.has(entry.peerId));

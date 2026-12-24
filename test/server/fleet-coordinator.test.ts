@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
 import type { PeerFleetMachineView, PeerFleetResponse, PeerHostSnapshot } from "../../src/contracts/fleet.ts";
 import type { WorkflowJobView } from "../../src/contracts/workspace-assets.ts";
 import { FleetCoordinator } from "../../src/server/peers/fleet-coordinator.ts";
@@ -319,6 +320,96 @@ test("FleetCoordinator re-checks isConfigured after unconfigured subscriber poll
     t.mock.timers.tick(5_000);
     await flushAsync();
     assert.equal(fetchCalls, 2);
+  } finally {
+    coordinator.close();
+  }
+});
+
+test("FleetCoordinator publishes empty fleet once on mid-session teardown, ignores rttMs jitter, and isolates malformed snapshots", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let configured = true;
+  let fleetResponse: PeerFleetResponse = {
+    syncedAt: "2026-12-25T00:00:01.000Z",
+    machines: [
+      makeMachine("node-a", "alpha", { online: true, rttMs: 10 }),
+      makeMachine("node-b", "beta", { online: true, rttMs: 25 }),
+      {
+        nodeId: "node-bad",
+        name: "bad-peer",
+        online: true,
+        tags: [],
+        webappState: "running",
+        embeddedSupported: true,
+        snapshot: {
+          protocolVersion: 2,
+          piWebappVersion: "2.0.0",
+          embeddedStageSupported: true,
+          hostname: "bad.local",
+          workspaces: "oops" as unknown as PeerHostSnapshot["workspaces"],
+          sessions: null as unknown as PeerHostSnapshot["sessions"],
+          pendingApprovals: null as unknown as PeerHostSnapshot["pendingApprovals"],
+          workflowJobs: [],
+          installedPlugins: [],
+        },
+      } as unknown as PeerFleetMachineView,
+    ],
+  };
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => configured,
+      fetchFleet: async () => fleetResponse,
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [],
+    publish: (event) => {
+      // Every published fleet event must pass parseBridgeEvent cleanly.
+      parseBridgeEvent(event);
+      published.push(event);
+    },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal(published.length, 1);
+    const bad = published[0]!.snapshot.machines.find(m => m.nodeId === "node-bad")!;
+    assert.equal(bad.webappState, "legacy");
+    assert.equal(bad.snapshot, null);
+    assert.equal(bad.embeddedSupported, false);
+    assert.ok(published[0]!.snapshot.machines.some(m => m.nodeId === "node-a" && m.webappState === "running"));
+
+    // Only rttMs changes (even reversing sort order) must NOT publish a duplicate fleet event.
+    fleetResponse = {
+      ...fleetResponse,
+      syncedAt: "2026-12-25T00:00:06.000Z",
+      machines: [
+        makeMachine("node-a", "alpha", { online: true, rttMs: 40 }),
+        makeMachine("node-b", "beta", { online: true, rttMs: 5 }),
+        fleetResponse.machines[2]!,
+      ],
+    };
+    t.mock.timers.tick(5_000);
+    await flushAsync();
+    assert.equal(published.length, 1, "rttMs-only jitter must not republish fleet event");
+
+    // Mid-session teardown: configured true -> false publishes empty snapshot ONCE.
+    configured = false;
+    await coordinator.refreshNow();
+    assert.equal(published.length, 2);
+    assert.deepEqual(published[1]!.snapshot, {
+      configured: false,
+      localHostname: "macbook-local",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: null,
+    });
+
+    // Subsequent unconfigured refreshes must NOT re-publish empty snapshot.
+    await coordinator.refreshNow();
+    assert.equal(published.length, 2);
   } finally {
     coordinator.close();
   }

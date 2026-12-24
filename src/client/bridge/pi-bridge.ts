@@ -1,5 +1,5 @@
 import { localize as t, useLocale } from "#ui/locale/preference.ts";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -77,7 +77,19 @@ export function usePiBridge() {
   const sessionId = session?.sessionId;
   const [workspaces, setWorkspaces] = useState<WorkspaceListView>({ items: [], activeId: null, sessions: [] });
   const [fleet, setFleet] = useState<FleetSnapshotView>(EMPTY_FLEET);
+  const fleetRef = useRef<FleetSnapshotView>(EMPTY_FLEET);
+  fleetRef.current = fleet;
   const fleetVersionRef = useRef(0);
+  const refreshFleet = useCallback(async (): Promise<FleetSnapshotView> => {
+    const version = fleetVersionRef.current;
+    const value = await get<FleetSnapshotView>("/api/peers/fleet");
+    if (fleetVersionRef.current === version) {
+      fleetRef.current = value;
+      setFleet(value);
+      return value;
+    }
+    return fleetRef.current;
+  }, []);
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
   const [pluginGeneration, setPluginGeneration] = useState(0);
@@ -148,6 +160,7 @@ export function usePiBridge() {
         }
         if (event.type === "fleet") {
           fleetVersionRef.current += 1;
+          fleetRef.current = event.snapshot;
           setFleet(event.snapshot);
         }
         if (event.type === "error") {
@@ -240,6 +253,7 @@ export function usePiBridge() {
     commands: connection === "connected" && commandCatalog?.sessionId === sessionId ? commandCatalog?.items ?? [] : [],
     workspaces,
     fleet,
+    refreshFleet,
     async openPeerStage(input: { peerId: string; workspaceId?: string; sessionId?: string }): Promise<PeerStageOpenResult> {
       return post("/api/peers/stage-open", {
         peerId: input.peerId,

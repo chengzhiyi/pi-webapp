@@ -61,23 +61,25 @@ function parseLoopbackOrigin(value, requireBare) {
  * @returns {string[]}
  */
 export function mountedLoopbackFrameOrigins(contents, backendUrl) {
-  if (!contents || contents.isDestroyed?.()) return [];
-  /** @type {string | null} */
-  let backendOrigin = null;
-  if (backendUrl) {
-    try { backendOrigin = new URL(backendUrl).origin; } catch { return []; }
-  }
-  const frames = contents.mainFrame?.frames;
-  if (!Array.isArray(frames)) return [];
-  /** @type {Set<string>} */
-  const origins = new Set();
-  for (const frame of frames) {
-    try {
-      const origin = parseLoopbackOrigin(frame?.url, false);
-      if (origin && origin !== backendOrigin) origins.add(origin);
-    } catch { /* Ignore disposed or inaccessible frames. */ }
-  }
-  return [...origins];
+  try {
+    if (!contents || contents.isDestroyed?.()) return [];
+    /** @type {string | null} */
+    let backendOrigin = null;
+    if (backendUrl) {
+      try { backendOrigin = new URL(backendUrl).origin; } catch { return []; }
+    }
+    const frames = contents.mainFrame?.frames;
+    if (!Array.isArray(frames)) return [];
+    /** @type {Set<string>} */
+    const origins = new Set();
+    for (const frame of frames) {
+      try {
+        const origin = parseLoopbackOrigin(frame?.url, false);
+        if (origin && origin !== backendOrigin) origins.add(origin);
+      } catch { /* Ignore disposed or inaccessible frames. */ }
+    }
+    return [...origins];
+  } catch { return []; }
 }
 
 /** Only local export blobs from the app's current trusted document or actively

@@ -191,4 +191,29 @@ test("mountedLoopbackFrameOrigins extracts only non-backend http://127.0.0.1:<po
   assert.deepEqual(mountedLoopbackFrameOrigins({ isDestroyed: () => true, mainFrame: contents.mainFrame }, backendUrl), []);
   assert.deepEqual(mountedLoopbackFrameOrigins({ isDestroyed: () => false }, backendUrl), []);
   assert.deepEqual(mountedLoopbackFrameOrigins({ isDestroyed: () => false, mainFrame: {} }, backendUrl), []);
+
+  // Exceptions from destroyed/disposed WebContents getters fail closed to [].
+  const throwingMainFrame = {
+    isDestroyed: () => false,
+    get mainFrame() { throw new Error("Object has been destroyed"); },
+  };
+  assert.deepEqual(mountedLoopbackFrameOrigins(throwingMainFrame, backendUrl), []);
+
+  const throwingIsDestroyed = {
+    isDestroyed() { throw new Error("WebContents disposed"); },
+    mainFrame: contents.mainFrame,
+  };
+  assert.deepEqual(mountedLoopbackFrameOrigins(throwingIsDestroyed, backendUrl), []);
+
+  const remoteBlob = "blob:http://127.0.0.1:49123/12345678-1234-1234-1234-123456789abc";
+  const f = fixture({ getURL: () => remoteBlob, getURLChain: () => [remoteBlob] });
+  assert.equal(
+    configureLocalExport(f.event, f.item, f.contents, {
+      ...f.input,
+      allowedFrameOrigins: mountedLoopbackFrameOrigins(throwingMainFrame, backendUrl),
+    }),
+    false,
+  );
+  assert.equal(f.prevented, true);
+  assert.equal(f.options, undefined);
 });

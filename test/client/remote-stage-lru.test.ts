@@ -3,10 +3,12 @@ import test from "node:test";
 import type { FleetSnapshotView, PeerFleetMachineView } from "../../src/contracts/fleet.ts";
 import {
   MAX_WARM_REMOTE_STAGES,
+  isStageOpenableMachine,
   markStageLegacy,
   markStageReady,
   orderStagesForMount,
   pruneUnavailableStages,
+  resolveWarmStageCommand,
   upsertWarmStage,
   type RemoteStageEntry,
 } from "../../src/client/peers/remote-stage-lru.ts";
@@ -109,10 +111,16 @@ test("upsertWarmStage resets ready and legacyFallback when origin or url changes
   assert.equal(entries[0]?.legacyFallback, false);
 });
 
-test("pruneUnavailableStages removes revoked, offline, and non-running peers immediately", () => {
+test("pruneUnavailableStages keeps running and legacy online peers while pruning revoked, offline, stopped, and unreachable peers", () => {
   let entries: RemoteStageEntry[] = [];
   entries = upsertWarmStage(entries, makeEntry("peer-running"), 100);
   entries = upsertWarmStage(entries, makeEntry("peer-revoked"), 200);
+
+  assert.equal(isStageOpenableMachine(makeMachine("peer-a", { online: true, webappState: "running" })), true);
+  assert.equal(isStageOpenableMachine(makeMachine("peer-a", { online: true, webappState: "legacy" })), true);
+  assert.equal(isStageOpenableMachine(makeMachine("peer-a", { online: false, webappState: "legacy" })), false);
+  assert.equal(isStageOpenableMachine(makeMachine("peer-a", { online: true, webappState: "stopped" })), false);
+  assert.equal(isStageOpenableMachine(makeMachine("peer-a", { online: true, webappState: "unreachable" })), false);
 
   assert.deepEqual(
     pruneUnavailableStages(
@@ -135,7 +143,19 @@ test("pruneUnavailableStages removes revoked, offline, and non-running peers imm
     ["peer-running"],
   );
 
-  for (const state of ["stopped", "legacy", "unreachable"] as const) {
+  assert.deepEqual(
+    pruneUnavailableStages(
+      entries,
+      makeFleet([
+        makeMachine("peer-running", { online: true, webappState: "running" }),
+        makeMachine("peer-revoked", { online: true, webappState: "legacy" }),
+      ]),
+    ).map((entry) => entry.peerId),
+    ["peer-running", "peer-revoked"],
+    "expected online legacy peer to remain openable/warm",
+  );
+
+  for (const state of ["stopped", "unreachable"] as const) {
     assert.deepEqual(
       pruneUnavailableStages(
         entries,
@@ -234,4 +254,57 @@ test("orderStagesForMount keeps existing warm iframes in stable DOM order across
     orderStagesForMount(entries, ["peer-a", "peer-a", "peer-removed"]).map((entry) => entry.peerId),
     ["peer-a", "peer-c"],
   );
+});
+
+test("resolveWarmStageCommand re-selects after iframe drift, suppresses echo, and deduplicates new-session requests", () => {
+  // Initial explicit selection onto drifted warm stage dispatches.
+  const first = resolveWarmStageCommand({
+    warm: { workspaceId: "ws-1", sessionId: "sess-b" },
+    target: { workspaceId: "ws-1", sessionId: "sess-a", path: "/a", selectionSeq: 2 },
+    lastCommandKey: "select:ws-1:sess-a:/a:1",
+    lastSelectionSeq: 1,
+  });
+  assert.equal(first.shouldDispatch, true);
+  assert.deepEqual(first.command, {
+    type: "pi-stage:select-session",
+    workspaceId: "ws-1",
+    sessionId: "sess-a",
+    path: "/a",
+  });
+
+  // In-iframe navigation sync updates target to match warm without advancing selectionSeq -> no echo!
+  const synced = resolveWarmStageCommand({
+    warm: { workspaceId: "ws-1", sessionId: "sess-b" },
+    target: { workspaceId: "ws-1", sessionId: "sess-b", selectionSeq: 2 },
+    lastCommandKey: first.commandKey ?? undefined,
+    lastSelectionSeq: 2,
+  });
+  assert.equal(synced.shouldDispatch, false);
+
+  // Unchanged re-render after dispatching still does not duplicate.
+  const duplicate = resolveWarmStageCommand({
+    warm: { workspaceId: "ws-1", sessionId: "sess-b" },
+    target: { workspaceId: "ws-1", sessionId: "sess-a", path: "/a", selectionSeq: 2 },
+    lastCommandKey: first.commandKey ?? undefined,
+    lastSelectionSeq: 2,
+  });
+  assert.equal(duplicate.shouldDispatch, false);
+
+  // Explicit new-session request dispatches once per requestId.
+  const newReq = resolveWarmStageCommand({
+    warm: { workspaceId: "ws-1", sessionId: "sess-a" },
+    target: { workspaceId: "ws-1", newSessionWorkspaceId: "ws-1", newSessionRequestId: 7, selectionSeq: 3 },
+    lastCommandKey: first.commandKey ?? undefined,
+    lastSelectionSeq: 2,
+  });
+  assert.equal(newReq.shouldDispatch, true);
+  assert.deepEqual(newReq.command, { type: "pi-stage:new-session", workspaceId: "ws-1" });
+
+  const newDup = resolveWarmStageCommand({
+    warm: { workspaceId: "ws-1", sessionId: "sess-a" },
+    target: { workspaceId: "ws-1", newSessionWorkspaceId: "ws-1", newSessionRequestId: 7, selectionSeq: 3 },
+    lastCommandKey: newReq.commandKey ?? undefined,
+    lastSelectionSeq: 3,
+  });
+  assert.equal(newDup.shouldDispatch, false);
 });

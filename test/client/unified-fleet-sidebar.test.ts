@@ -416,5 +416,10 @@ test("non-running online peers with stale active snapshots hide activity strip a
     );
     assert.doesNotMatch(railHtml, /data-state="ongoing"/, `rail state=${state} must not show ongoing dot`);
     assert.match(railHtml, new RegExp(`data-state="${expectedDot}"`), `rail state=${state} must show ${expectedDot} dot`);
+    if (state === "legacy") {
+      assert.doesNotMatch(railHtml, /disabled=""/, "legacy online peer must remain clickable in rail strip");
+    } else {
+      assert.match(railHtml, /disabled=""/, `state=${state} peer must stay disabled in rail strip`);
+    }
   }
 });

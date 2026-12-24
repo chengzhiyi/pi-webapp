@@ -267,7 +267,8 @@ export function UnifiedFleetSidebar({
           const approvalCount = machinePendingApprovalCount(fleet, machine);
           const latency = formatLinkLatency(machine);
           const hint = machineStateHint(machine, locale);
-          const canOpenStage = machine.online && machine.webappState === "running";
+          const canOpenStage = machine.online && (machine.webappState === "running" || machine.webappState === "legacy");
+          const isRunning = machine.online && machine.webappState === "running";
           const isMachineActive = activeRemoteTarget?.peerId === machine.nodeId && !activeRemoteTarget.sessionId;
           const visibleSessions = filterActiveRemoteSessions(machine, onlyActive);
           const workspaces = machine.snapshot?.workspaces ?? [];
@@ -407,7 +408,7 @@ export function UnifiedFleetSidebar({
                       {textFor(locale, "机器当前离线", "Machine is offline")}
                     </p>
                   )}
-                  {canOpenStage && workspaces.map((workspace) => {
+                  {isRunning && workspaces.map((workspace) => {
                     const rows = sessionsByWorkspace.get(workspace.id) ?? [];
                     if (onlyActive && rows.length === 0) return null;
                     const wsKey = `${machine.nodeId}:${workspace.id}`;
@@ -450,12 +451,12 @@ export function UnifiedFleetSidebar({
                       </div>
                     );
                   })}
-                  {canOpenStage && orphanSessions.length > 0 && (
+                  {isRunning && orphanSessions.length > 0 && (
                     <div className={styles.sessionList}>
                       {orphanSessions.map(renderSessionRow)}
                     </div>
                   )}
-                  {canOpenStage && onlyActive && !hasVisibleWorkspaceRows && orphanSessions.length === 0 && (
+                  {isRunning && onlyActive && !hasVisibleWorkspaceRows && orphanSessions.length === 0 && (
                     <p className={styles.hintRow}>{textFor(locale, "暂无活跃会话", "No active sessions")}</p>
                   )}
                 </div>
@@ -517,7 +518,7 @@ export function RailMachineStrip({
           hint,
         ].filter(Boolean).join(" · ");
         const active = activeRemoteTarget?.peerId === machine.nodeId;
-        const disabled = machine.webappState !== "running";
+        const disabled = !(machine.online && (machine.webappState === "running" || machine.webappState === "legacy"));
         return (
           <Tooltip key={machine.nodeId} label={label} delayMs={400}>
             <button

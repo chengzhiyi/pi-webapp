@@ -6,7 +6,7 @@ import type {
   PeerPendingApproval,
 } from "#contracts/fleet.ts";
 import type { WorkflowJobView } from "#contracts/workspace-assets.ts";
-import type { PeerAdapterClient } from "./peer-adapter-client.ts";
+import { sanitizePeerFleetMachine, type PeerAdapterClient } from "./peer-adapter-client.ts";
 
 export interface FleetCoordinatorOptions {
   peerAdapter: Pick<PeerAdapterClient, "isConfigured" | "fetchFleet">;
@@ -34,7 +34,9 @@ function hasActiveWork(machines: readonly PeerFleetMachineView[]): boolean {
   return machines.some(machine => {
     const snap = machine.snapshot;
     if (!snap) return false;
-    return snap.pendingApprovals.length > 0 || snap.sessions.some(session => !session.idle);
+    const approvals = Array.isArray(snap.pendingApprovals) ? snap.pendingApprovals : [];
+    const sessions = Array.isArray(snap.sessions) ? snap.sessions : [];
+    return approvals.length > 0 || sessions.some(session => !session.idle);
   });
 }
 
@@ -42,7 +44,9 @@ function snapshotHash(snapshot: FleetSnapshotView): string {
   const canonical = {
     configured: snapshot.configured,
     localHostname: snapshot.localHostname,
-    machines: snapshot.machines,
+    machines: [...snapshot.machines]
+      .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+      .map(({ rttMs: _rttMs, ...rest }) => rest),
     pendingApprovals: snapshot.pendingApprovals,
     jobs: snapshot.jobs,
   };
@@ -55,7 +59,7 @@ function flattenPendingApprovals(
   const flattened: Array<PeerPendingApproval & { peerId: string; peerName: string }> = [];
   for (const machine of machines) {
     const approvals = machine.snapshot?.pendingApprovals;
-    if (!approvals?.length) continue;
+    if (!Array.isArray(approvals) || approvals.length === 0) continue;
     for (const approval of approvals) {
       flattened.push({
         ...approval,
@@ -72,7 +76,7 @@ function mergeJobs(localJobs: readonly WorkflowJobView[], machines: readonly Pee
   for (const job of localJobs) byId.set(job.jobId, job);
   for (const machine of machines) {
     const remoteJobs = machine.snapshot?.workflowJobs;
-    if (!remoteJobs?.length) continue;
+    if (!Array.isArray(remoteJobs) || remoteJobs.length === 0) continue;
     for (const job of remoteJobs) {
       if (!byId.has(job.jobId)) byId.set(job.jobId, job);
     }
@@ -148,10 +152,14 @@ export class FleetCoordinator {
         return this.lastSnapshot ?? this.unconfiguredSnapshot();
       }
       if (!configured) {
+        const wasConfigured = Boolean(this.lastSnapshot?.configured || this.lastHash !== null);
         const empty = this.unconfiguredSnapshot();
         this.lastSnapshot = empty;
         this.lastHash = null;
         this.clearTimer();
+        if (wasConfigured && this.subscriberCount > 0) {
+          this.publish({ type: "fleet", snapshot: empty });
+        }
         return empty;
       }
 
@@ -161,7 +169,10 @@ export class FleetCoordinator {
           this.peerAdapter.fetchFleet({ includeOffline: true }),
           this.localJobs(),
         ]);
-        const machines = [...fleet.machines].sort(compareMachines);
+        const machines = (Array.isArray(fleet?.machines) ? fleet.machines : [])
+          .map(sanitizePeerFleetMachine)
+          .filter((machine): machine is PeerFleetMachineView => machine !== null)
+          .sort(compareMachines);
         snapshot = {
           configured: true,
           localHostname: this.localHostname,

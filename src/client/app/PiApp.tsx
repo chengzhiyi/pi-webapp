@@ -40,7 +40,7 @@ import { setLocalePreference, useLocale, localize as t } from "#ui/locale/prefer
 import { setThemePreference } from "#ui/theme/preference.ts";
 import { HUB_FOCUS_MACHINE_EVENT } from "#contracts/fleet.ts";
 import { parseEmbeddedStageConfig, useEmbeddedStageBridge } from "../peers/embedded-stage.ts";
-import { RemoteStageHost, type RemoteStageTarget } from "../peers/RemoteStageHost.tsx";
+import { RemoteStageHost, type RemoteStageStateUpdate, type RemoteStageTarget } from "../peers/RemoteStageHost.tsx";
 import { RailMachineStrip, UnifiedFleetSidebar } from "../peers/UnifiedFleetSidebar.tsx";
 import type { LayoutInfo, PanelInfo } from "#ui/contract.ts";
 import type { SidebarPanelMetadata } from "#client/workspace/sidebar/contract/slots.ts";
@@ -106,8 +106,13 @@ export function PiApp() {
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [activeRemoteTarget, setActiveRemoteTarget] = useState<RemoteStageTarget | null>(null);
   const newRemoteSessionSeq = useRef(0);
+  const remoteSelectionSeqRef = useRef(0);
   const fleetRef = useRef(bridge.fleet);
   fleetRef.current = bridge.fleet;
+  const clearRemoteTarget = useCallback(() => {
+    remoteSelectionSeqRef.current += 1;
+    setActiveRemoteTarget(null);
+  }, []);
   const resolvedRemoteTarget = useMemo<RemoteStageTarget | null>(() => {
     if (!activeRemoteTarget) return null;
     const matched = bridge.fleet.machines.find(
@@ -185,8 +190,9 @@ export function PiApp() {
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setSettingsSection(undefined);
+    void bridge.refreshFleet().catch(() => {});
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"].pi-settings-sidebar')?.focus());
-  }, []);
+  }, [bridge.refreshFleet]);
   const [layout, setLayout] = useState<LayoutInfo>(() => ({
     sidebar: 280,
     viewportWidth: window.innerWidth,
@@ -208,32 +214,49 @@ export function PiApp() {
       const detail = (event as CustomEvent<{ machineId?: unknown }>).detail;
       const requestedId = typeof detail?.machineId === "string" ? detail.machineId.trim() : "";
       if (!requestedId) return;
-      const matched = fleetRef.current.machines.find(
-        (machine) =>
-          machine.nodeId === requestedId
-          || (machine.machineId && machine.machineId.toLowerCase() === requestedId.toLowerCase()),
-      );
+      const findMatch = (machines: typeof fleetRef.current.machines) =>
+        machines.find(
+          (machine) =>
+            machine.nodeId === requestedId
+            || (machine.machineId && machine.machineId.toLowerCase() === requestedId.toLowerCase()),
+        );
       setSettingsOpen(false);
       setSettingsSection(undefined);
       setPluginsOpen(false);
       if (subagentId) showSubagent(null);
       closeSidebar();
-      setActiveRemoteTarget({ peerId: matched ? matched.nodeId : requestedId });
+      const matched = findMatch(fleetRef.current.machines);
+      const seq = ++remoteSelectionSeqRef.current;
+      if (fleetRef.current.configured && matched) {
+        setActiveRemoteTarget({ peerId: matched.nodeId, selectionSeq: seq });
+        void bridge.refreshFleet().catch(() => {});
+        return;
+      }
+      void bridge.refreshFleet()
+        .then((fresh) => {
+          if (remoteSelectionSeqRef.current !== seq) return;
+          const freshMatch = findMatch(fresh.machines);
+          setActiveRemoteTarget({ peerId: freshMatch ? freshMatch.nodeId : requestedId, selectionSeq: seq });
+        })
+        .catch(() => {
+          if (remoteSelectionSeqRef.current !== seq) return;
+          setActiveRemoteTarget({ peerId: matched ? matched.nodeId : requestedId, selectionSeq: seq });
+        });
     };
     window.addEventListener(HUB_FOCUS_MACHINE_EVENT, onFocusMachine);
     return () => window.removeEventListener(HUB_FOCUS_MACHINE_EVENT, onFocusMachine);
-  }, [embeddedConfig, closeSidebar, subagentId]);
+  }, [embeddedConfig, closeSidebar, subagentId, bridge.refreshFleet]);
   const selectRemoteMachine = useCallback((peerId: string) => {
     setPluginsOpen(false);
     if (subagentId) showSubagent(null);
     closeSidebar();
-    setActiveRemoteTarget({ peerId });
+    setActiveRemoteTarget({ peerId, selectionSeq: ++remoteSelectionSeqRef.current });
   }, [closeSidebar, subagentId]);
   const selectRemoteSession = useCallback((target: { peerId: string; workspaceId: string; sessionId: string; path: string | null }) => {
     setPluginsOpen(false);
     if (subagentId) showSubagent(null);
     closeSidebar();
-    setActiveRemoteTarget(target);
+    setActiveRemoteTarget({ ...target, selectionSeq: ++remoteSelectionSeqRef.current });
   }, [closeSidebar, subagentId]);
   const newRemoteSession = useCallback((peerId: string, workspaceId: string) => {
     setPluginsOpen(false);
@@ -244,15 +267,33 @@ export function PiApp() {
       workspaceId,
       newSessionWorkspaceId: workspaceId,
       newSessionRequestId: ++newRemoteSessionSeq.current,
+      selectionSeq: ++remoteSelectionSeqRef.current,
     });
   }, [closeSidebar, subagentId]);
+  const handleRemoteStageStateChange = useCallback((update: RemoteStageStateUpdate) => {
+    setActiveRemoteTarget((current) => {
+      if (!current || current.peerId !== update.peerId) return current;
+      const nextWorkspaceId = update.workspaceId ?? undefined;
+      const nextSessionId = update.sessionId ?? undefined;
+      if (current.newSessionWorkspaceId && update.phase !== "state") return current;
+      if (!current.newSessionWorkspaceId && current.workspaceId === nextWorkspaceId && current.sessionId === nextSessionId) {
+        return current;
+      }
+      return {
+        peerId: current.peerId,
+        ...(nextWorkspaceId !== undefined ? { workspaceId: nextWorkspaceId } : {}),
+        ...(nextSessionId !== undefined ? { sessionId: nextSessionId } : {}),
+        selectionSeq: current.selectionSeq,
+      };
+    });
+  }, []);
   const navigate = async (action: () => Promise<unknown>, nextSubagent: string | null = null) => {
     if (navigationLock.current) return;
     navigationLock.current = true;
     setNavigationBusy(true);
     try {
       if (bridge.session?.sessionId) await hostedFrames.flush(bridge.session.sessionId);
-      await action(); setActiveRemoteTarget(null); showSubagent(nextSubagent); setPluginsOpen(false); closeSidebar();
+      await action(); clearRemoteTarget(); showSubagent(nextSubagent); setPluginsOpen(false); closeSidebar();
     } catch (error) { setPreSendError(error instanceof Error ? error.message : String(error)); throw error; }
     finally { navigationLock.current = false; setNavigationBusy(false); }
   };
@@ -351,7 +392,7 @@ export function PiApp() {
     if (resolved) panel.openContent(resolved.kind, resolved.contentId, resolved.title, undefined, resolved.pluginId);
     else panel.controller.openContent({ kind: "plugin", contentId: id, title: t("预览", "Preview") });
     panel.controller.setExpanded(true);
-    setActiveRemoteTarget(null);
+    clearRemoteTarget();
     setPluginsOpen(false);
     closeSidebar();
   };
@@ -383,14 +424,14 @@ export function PiApp() {
       ?? (options?.forceSource ? null : resolveFileHandlerWithHint(plugins, relative, { pluginHint: options?.pluginHint, openMode: options?.openMode }));
     if (handler) {
       panel.openContent(handler.kind, hostedFileTabContentId(relative), title, undefined, handler.pluginId, nav);
-      setActiveRemoteTarget(null);
+      clearRemoteTarget();
       setPluginsOpen(false);
       closeSidebar();
       return true;
     }
     if (options?.onlyIfPlugin || bridge.disabledPlugins.includes(BUILTIN_IDS.files)) return false;
     panel.openContent("file-preview", relative, title, undefined, BUILTIN_IDS.files, nav);
-    setActiveRemoteTarget(null);
+    clearRemoteTarget();
     setPluginsOpen(false);
     closeSidebar();
     return false;
@@ -539,7 +580,7 @@ export function PiApp() {
     if (key === "sidebar.rail.machines") return <RailMachineStrip
       fleet={bridge.fleet}
       activeRemoteTarget={resolvedRemoteTarget}
-      onSelectLocal={() => { setActiveRemoteTarget(null); closeSidebar(); }}
+      onSelectLocal={() => { clearRemoteTarget(); closeSidebar(); }}
       onSelectRemoteMachine={selectRemoteMachine}
     />;
     if (key === "sidebar.workspaces") return <UnifiedFleetSidebar
@@ -580,13 +621,13 @@ export function PiApp() {
       startSession={() => { void navigate(bridge.newSession).catch(() => {}); }}
       sessionBusy={navigationBusy || bridge.connection !== "connected" || bridge.session === null}
       toggleSidebar={actions.toggleSidebar}
-      selectPanel={() => { setActiveRemoteTarget(null); setPluginsOpen(true); closeSidebar(); }}
+      selectPanel={() => { clearRemoteTarget(); setPluginsOpen(true); closeSidebar(); }}
       usePanels={usePanels}
       usePanelInfo={usePanelInfo}
       t={(name: string) => labels[name] ?? name}
       renderSlot={renderSidebarSlot}
     />;
-    if (key === "main") return <><div hidden={pluginsOpen || !!subagent || !!resolvedRemoteTarget} style={{ height: "100%" }}><MarkdownDelegateProvider openFile={openChatFile} openExternalLink={embeddedConfig ? postExternalUrl : (previewApi ? openChatLink : undefined)} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} onConfigureModels={() => setSettingsOpen(true)} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={bridge.session?.interactions?.some((request) => plugins.some((plugin) => plugin.id === request.pluginId && plugin.definition.interactions?.some((item) => item.kind === request.kind))) ? <PluginInteraction plugins={plugins} props={pluginProps} /> : undefined} renderToolView={(call, result, running) => <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={plugins} onPluginAction={bridge.invokePluginAction} onWorkbenchCommand={invokeWorkbenchCommand} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && !resolvedRemoteTarget && <MarkdownDelegateProvider openExternalLink={embeddedConfig ? postExternalUrl : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && !resolvedRemoteTarget && <PluginManagementPage recovery={hosted.recovery} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}{!embeddedConfig && <RemoteStageHost activeTarget={resolvedRemoteTarget} fleet={bridge.fleet} openPeerStage={bridge.openPeerStage} onBackToLocal={() => setActiveRemoteTarget(null)} />}</>;
+    if (key === "main") return <><div hidden={pluginsOpen || !!subagent || !!resolvedRemoteTarget} style={{ height: "100%" }}><MarkdownDelegateProvider openFile={openChatFile} openExternalLink={embeddedConfig ? postExternalUrl : (previewApi ? openChatLink : undefined)} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} onConfigureModels={() => setSettingsOpen(true)} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={bridge.session?.interactions?.some((request) => plugins.some((plugin) => plugin.id === request.pluginId && plugin.definition.interactions?.some((item) => item.kind === request.kind))) ? <PluginInteraction plugins={plugins} props={pluginProps} /> : undefined} renderToolView={(call, result, running) => <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={plugins} onPluginAction={bridge.invokePluginAction} onWorkbenchCommand={invokeWorkbenchCommand} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && !resolvedRemoteTarget && <MarkdownDelegateProvider openExternalLink={embeddedConfig ? postExternalUrl : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && !resolvedRemoteTarget && <PluginManagementPage recovery={hosted.recovery} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}{!embeddedConfig && <RemoteStageHost activeTarget={resolvedRemoteTarget} fleet={bridge.fleet} openPeerStage={bridge.openPeerStage} onBackToLocal={clearRemoteTarget} onStageStateChange={handleRemoteStageStateChange} />}</>;
     // Management hides the dock, but must not destroy a live iframe before its flush barrier.
     // Keeping realms mounted also preserves native undo while an update is pending.
     if (key === "rightbar" && Object.keys(panel.snapshot.state.tabs).length > 0) return <div hidden={pluginsOpen || !!subagent || !!resolvedRemoteTarget} style={{ height: "100%" }}><PluginPanel key={bridge.session?.sessionId} panel={panel} cwd={bridge.session?.cwd} width={owner.width} narrow={layout.viewportWidth < 767} focus={layout.rightbarFocus} onExitFocus={() => setLayout(previous => ({ ...previous, rightbarFocus: false }))} plugins={plugins} props={pluginProps} fillComposer={fillComposer} hostedCards={hosted.cardsById} openWorkspaceFile={openWorkspaceFile} matchingFileHandlers={matchingFileHandlers} /></div>;
