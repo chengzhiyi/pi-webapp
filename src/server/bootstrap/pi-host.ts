@@ -1016,7 +1016,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
                   });
               },
             }),
-            peerFleet: () => shared.fleetCoordinator!.getSnapshot(),
+            peerFleet: () => {
+              if (!shared.fleetCoordinator) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              return shared.fleetCoordinator.getSnapshot();
+            },
             peerOpenStage: (input) => {
               if (!shared.peerAdapter) {
                 throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });

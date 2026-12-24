@@ -144,15 +144,15 @@ export class FleetCoordinator {
       } catch {
         configured = false;
       }
+      if (this.closed || this.epoch !== epoch) {
+        return this.lastSnapshot ?? this.unconfiguredSnapshot();
+      }
       if (!configured) {
         const empty = this.unconfiguredSnapshot();
         this.lastSnapshot = empty;
         this.lastHash = null;
         this.clearTimer();
         return empty;
-      }
-      if (this.closed || this.epoch !== epoch) {
-        return this.lastSnapshot ?? this.unconfiguredSnapshot();
       }
 
       let snapshot: FleetSnapshotView;
@@ -204,7 +204,9 @@ export class FleetCoordinator {
   }
 
   async getSnapshot(): Promise<FleetSnapshotView> {
-    if (this.lastSnapshot) return this.lastSnapshot;
+    if (this.lastSnapshot?.configured || this.closed) {
+      return this.lastSnapshot ?? this.unconfiguredSnapshot();
+    }
     const configured = await this.peerAdapter.isConfigured().catch(() => false);
     if (!configured) return this.unconfiguredSnapshot();
     return this.refreshNow();

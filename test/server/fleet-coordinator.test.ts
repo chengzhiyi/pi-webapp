@@ -277,3 +277,49 @@ test("buildPeerHostSnapshot combines workspaces, sessions, approvals, workflow j
   assert.equal(snapshot.workflowJobs.length, 1);
   assert.equal(snapshot.installedPlugins.length, 1);
 });
+
+test("FleetCoordinator re-checks isConfigured after unconfigured subscriber poll and resumes polling once configured", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let configured = false;
+  let fetchCalls = 0;
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => configured,
+      fetchFleet: async () => {
+        fetchCalls++;
+        return {
+          syncedAt: "2026-12-25T00:05:00.000Z",
+          machines: [makeMachine("node-mini", "mac-mini", { online: true, rttMs: 10 })],
+        };
+      },
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [],
+    publish: (event) => { published.push(event); },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal((await coordinator.getSnapshot()).configured, false);
+    assert.equal(fetchCalls, 0);
+    assert.equal(published.length, 0);
+
+    // Later the user signs in / enables Remote Link without restarting pi-webapp.
+    configured = true;
+    const snap = await coordinator.getSnapshot();
+    assert.equal(snap.configured, true);
+    assert.deepEqual(snap.machines.map(m => m.nodeId), ["node-mini"]);
+    assert.equal(fetchCalls, 1);
+    assert.equal(published.length, 1);
+
+    // Polling must have resumed automatically because a subscriber is still active.
+    t.mock.timers.tick(5_000);
+    await flushAsync();
+    assert.equal(fetchCalls, 2);
+  } finally {
+    coordinator.close();
+  }
+});
