@@ -10,6 +10,7 @@ import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
+import { WorkspaceRegistry } from "../../src/server/workspaces/workspaces.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import type { DiagnosticEventPayload } from "../../src/contracts/telemetry.ts";
 
@@ -216,6 +217,56 @@ test("directory validation returns validation_error without diagnostic events; f
   } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
   assert.equal(events.length, 1);
   assert.equal(events[0]?.diagnostic.route, "/api/directory/list");
+});
+
+test("workspace add path validation returns validation_error without diagnostic events; filesystem failures remain reported", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
+  });
+  const directory = await mkdtemp(join(tmpdir(), "pi-workspace-validation-"));
+  const filePath = join(directory, "not-a-directory.txt");
+  await writeFile(filePath, "plain file");
+  const registry = new WorkspaceRegistry(join(directory, "workspaces.json"));
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    async addWorkspace(path, create) { await registry.add(path, create); },
+  }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const request = (body: object) => fetch(`${url.origin}/api/workspace/add`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", ...body }) });
+    for (const [body, message] of [
+      [{ path: ".", create: false }, "请输入完整的目录路径"],
+      [{ path: "relative/workspace", create: false }, "请输入完整的目录路径"],
+      [{ path: `${directory}\0invalid`, create: false }, "请输入完整的目录路径"],
+      [{ path: filePath, create: false }, "路径不是目录"],
+    ] as const) {
+      const response = await request(body);
+      assert.equal(response.status, 400);
+      const error = await response.json();
+      assert.equal(error.error, message);
+      assert.equal(error.errorCode, "validation_error");
+      assert.equal(error.errorId, undefined);
+    }
+    await telemetry.flush();
+    assert.equal(events.length, 0);
+    const failure = await request({ path: join(directory, "missing"), create: false });
+    assert.equal(failure.status, 400);
+    const error = await failure.json();
+    assert.equal(error.errorCode, "unexpected_error");
+    assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
+  } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.diagnostic.route, "/api/workspace/add");
 });
 
 test("plugin execution errors never upload unquoted user input", async () => {
