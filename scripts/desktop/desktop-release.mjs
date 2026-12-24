@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { changelogPaths, docsSite, releaseChangelog } from "../release/changelog.mjs";
+import { changelogPaths, docsSite, resolveReleaseChangelog } from "../release/changelog.mjs";
 import { inspectMacAppSignature, validateSigningManifest } from "./desktop-signing.mjs";
 import { fetchDistTags } from "../release/npm-dist-tags.mjs";
 import { assertDesktopVersionCurrent } from "../release/release-plan.mjs";
@@ -31,7 +31,15 @@ export function releaseIdentity(pkg, release, target = releaseTargets[0]) {
     // electron-builder uses the Linux deployment spelling for AppImage's arch macro.
     filename: `pi-${pkg.version}-desktop.${release.buildNumber}-${target.os}-${target.artifactArch ?? target.arch}.${target.ext}` };
 }
-const changelog = async (root, build) => releaseChangelog(await readFile(join(root, changelogPaths.en), "utf8"), build);
+const changelog = async (root, spec, fallbackNotes) =>
+  resolveReleaseChangelog(await readFile(join(root, changelogPaths.en), "utf8"), spec.build, {
+    version: spec.version,
+    fallbackNotes,
+  });
+function decodeBase64Env(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  return Buffer.from(raw.trim(), "base64").toString("utf8");
+}
 async function identity(root, target) { return releaseIdentity(await json(root, "package.json"), await json(root, "desktop/release.json"), target); }
 export function validateSource(commit, repository, ref) {
   assert.match(commit, /^[a-f0-9]{40}$/);
@@ -144,13 +152,14 @@ export async function verifyRelease({ root, directory, sourceCommit, repository,
   return manifest;
 }
 
-export function releaseNotes(manifest, whatsNew) {
+export function releaseNotes(manifest, whatsNew, { changelogAnchor = undefined } = {}) {
   assert.ok(typeof whatsNew === "string" && whatsNew.trim(), "release notes need the build's changelog section");
-  const anchor = `changelog#build-${manifest.build}`;
+  const resolvedAnchor = changelogAnchor === undefined ? `build-${manifest.build}` : changelogAnchor;
+  const changelogSuffix = resolvedAnchor ? `changelog#${resolvedAnchor}` : "changelog";
   return `# pi ${manifest.version} · desktop build ${manifest.build}\n\n` +
     `**Unsigned TEST prerelease · bundled Pi ${manifest.targets[0].runtime.piVersion}.**\n\n` +
     `## What's new\n\n${whatsNew.trim()}\n\n` +
-    `Full changelog: ${docsSite}/${anchor} · 中文更新日志：${docsSite}/zh/${anchor}\n\n` +
+    `Full changelog: ${docsSite}/${changelogSuffix} · 中文更新日志：${docsSite}/zh/${changelogSuffix}\n\n` +
     `## Download\n\n` +
     `| Platform / 平台 | Installer / 安装包 |\n| --- | --- |\n` + manifest.targets.map(value => {
       const label = releaseTargets.find(target => target.id === value.target).label;
@@ -166,27 +175,32 @@ export function releaseNotes(manifest, whatsNew) {
     `Source: https://github.com/${manifest.repository}/commit/${manifest.sourceCommit}\n`;
 }
 
-export async function assembleRelease({ root, incoming, output, sourceCommit, repository }) {
+export async function assembleRelease({ root, incoming, output, sourceCommit, repository, desktopShellFingerprint = undefined, fallbackNotes = undefined }) {
   validateSource(sourceCommit, repository);
+  if (desktopShellFingerprint !== undefined) assert.match(desktopShellFingerprint, /^[a-f0-9]{64}$/, "invalid desktopShellFingerprint");
   const targets = [];
   for (const target of releaseTargets) targets.push(await verifyRelease({ root, directory: join(incoming, `verified-desktop-${target.id}`), sourceCommit, repository, ...target }));
   const { filename: _filename, ...spec } = await identity(root);
   const manifest = { schemaVersion: 2, ...spec, productName: "pi", sourceCommit, repository, unsigned: true, notarized: false, prerelease: true,
+    ...(desktopShellFingerprint ? { desktopShellFingerprint } : {}),
     targets, assets: targets.flatMap(targetAssets) };
   await mkdir(output, { recursive: true }); assert.deepEqual(await readdir(output), [], "bundle output must start empty");
   for (const target of targets) for (const asset of targetAssets(target)) {
     await writeFile(join(output, asset.name), await readFile(join(incoming, `verified-desktop-${target.target}`, asset.name)));
   }
+  const notes = await changelog(root, manifest, fallbackNotes);
   await writeFile(join(output, "desktop-release.json"), JSON.stringify(manifest, null, 2) + "\n");
   await writeFile(join(output, "SHA256SUMS"), checksumText(manifest.assets));
-  await writeFile(join(output, "release-notes.md"), releaseNotes(manifest, await changelog(root, manifest.build)));
+  await writeFile(join(output, "release-notes.md"), releaseNotes(manifest, notes.body, { changelogAnchor: notes.anchor }));
   return manifest;
 }
 
-export async function verifyBundle({ root, directory, sourceCommit, repository }) {
+export async function verifyBundle({ root, directory, sourceCommit, repository, desktopShellFingerprint = undefined, fallbackNotes = undefined }) {
   validateSource(sourceCommit, repository); const manifest = await json(directory, "desktop-release.json");
   const { filename: _filename, ...spec } = await identity(root);
   for (const [key, value] of Object.entries({ schemaVersion: 2, ...spec, productName: "pi", sourceCommit, repository, unsigned: true, notarized: false, prerelease: true })) assert.equal(manifest[key], value, `mismatched ${key}`);
+  if (manifest.desktopShellFingerprint !== undefined) assert.match(manifest.desktopShellFingerprint, /^[a-f0-9]{64}$/, "invalid desktopShellFingerprint");
+  if (desktopShellFingerprint !== undefined) assert.equal(manifest.desktopShellFingerprint, desktopShellFingerprint, "mismatched desktopShellFingerprint");
   assert.equal(manifest.targets.length, releaseTargets.length);
   for (const [index, target] of releaseTargets.entries()) await checkTarget(root, manifest.targets[index], target, sourceCommit, repository);
   assert.deepEqual(manifest.assets, manifest.targets.flatMap(targetAssets));
@@ -194,17 +208,21 @@ export async function verifyBundle({ root, directory, sourceCommit, repository }
   await filesExactly(directory, [...manifest.assets.map(value => value.name), "desktop-release.json", "SHA256SUMS", "release-notes.md"]);
   for (const asset of manifest.assets) await checkAsset(directory, asset);
   assert.equal(await readFile(join(directory, "SHA256SUMS"), "utf8"), checksumText(manifest.assets));
-  assert.equal(await readFile(join(directory, "release-notes.md"), "utf8"), releaseNotes(manifest, await changelog(root, manifest.build)));
+  const notes = await changelog(root, manifest, fallbackNotes);
+  assert.equal(await readFile(join(directory, "release-notes.md"), "utf8"), releaseNotes(manifest, notes.body, { changelogAnchor: notes.anchor }));
   return manifest;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const root = process.cwd(); const options = { root, output: join(root, ".desktop/release-assets"), sourceCommit: process.env.DESKTOP_SOURCE_COMMIT,
-    repository: process.env.GITHUB_REPOSITORY, ref: process.env.GITHUB_REF };
+  const root = process.cwd();
+  const desktopShellFingerprint = process.env.DESKTOP_SHELL_FINGERPRINT?.trim() || undefined;
+  const fallbackNotes = decodeBase64Env(process.env.DESKTOP_FALLBACK_RELEASE_NOTES_B64);
+  const options = { root, output: join(root, ".desktop/release-assets"), sourceCommit: process.env.DESKTOP_SOURCE_COMMIT,
+    repository: process.env.GITHUB_REPOSITORY, ref: process.env.GITHUB_REF, desktopShellFingerprint, fallbackNotes };
   if (process.argv[2] === "--check-source") {
     validateSource(options.sourceCommit, options.repository, options.ref);
     const spec = await identity(root); validateRef(options.ref, spec);
-    await changelog(root, spec.build);
+    await changelog(root, spec, fallbackNotes);
     assertDesktopVersionCurrent(spec.version, fetchDistTags((await json(root, "package.json")).name));
   } else if (process.argv[2] === "--assemble") {
     await assembleRelease({ ...options, incoming: join(root, ".desktop/incoming") });

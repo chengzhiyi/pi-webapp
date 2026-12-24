@@ -276,25 +276,36 @@ alone, to determine support.
 
 `.github/workflows/desktop-release.yml` supports:
 
+- **On-demand release after `main` merges (`workflow_run`)**: automatically runs
+  after `CI and npm publish` succeeds on `main` (rejecting PRs, forks, failed CI,
+  and superseded `main` commits). Its `detect` job computes the deterministic
+  desktop shell fingerprint (`scripts/release/package-fingerprint.mjs`) covering
+  `desktop/src/**`, `desktop/icons/**`, `desktop/builder.cjs`,
+  `desktop/runtime-manifest/**`, `shared/**`, Electron/Pi runtime pins, and desktop
+  packaging scripts (excluding `desktop/test/**` and business-only Web/Server code
+  that hot-updates via npm). If the shell is unchanged since the latest published
+  `desktop-release.json`, the four native runners are skipped immediately. If the
+  shell changed, CI derives `version = npm latest` (or a higher committed base)
+  and `buildNumber = max(latestPublishedBuild, repoBuildNumber - 1) + 1` in the
+  isolated checkout (no bot commits back to Git), runs full four-platform packaging
+  and smoke gates, creates `desktop-v<version>-b<build>`, publishes the signed
+  GitHub Prerelease, and syncs Cloudflare R2 (`https://dl.emath.top/latest/`).
 - **Tag push**: `desktop-v<backend-version>-b<desktop-build>`, such as
-  `desktop-v0.1.20-b5`. The tag must match package.json and desktop/release.json
+  `desktop-v0.1.20-b5`. The tag must match `package.json` and `desktop/release.json`
   at that exact source commit; mismatches fail before installation/build.
 - **Manual build only** (default): `gh workflow run desktop-release.yml --ref main`.
   This produces checksummed Actions artifacts without a public release.
 - **Explicit manual publication**: add `-f publish=true`. The workflow pins the
-  dispatch commit, derives the tag from it, and only creates a missing tag at
-  that same commit. Existing tags pointing elsewhere are never moved.
+  dispatch commit, derives the next safe tag if needed, and only creates a missing
+  tag at that same commit. Existing tags pointing elsewhere are never moved.
 
-For repeatable publication, commit the intended version/build and push a tag
-pointing to that verified source SHA; do not silently follow a moving main while
-its independent npm pipeline may write another version. Prepare each delivered
-rebuild with `npm run desktop:prepare-build`: it increments the desktop build
-number and sets package.json to the next unreleased npm base (for example
-0.1.52 while npm latest is 0.1.51). npm publishes never write their version
-back, and the shell treats package.json as its bundled backend version. A stale
-value lets an older npm package selected in Settings outrank the newer bundled
-code. It also renames the changelog's Unreleased section after the new build (see "Changelog and releases" in [website/MAINTAINING.md](../website/MAINTAINING.md)). `--check-source` fails when package.json is older than npm latest, or when `website/en/changelog.md` has no section for the build. Tag creation/release is an intentional
-publication action, not part of an ordinary main commit.
+Release notes resolve in priority order: `{#build-N}` in `website/en/changelog.md`,
+then `{#vX-Y-Z}` for the release version, and finally a commit-subject summary for
+automated `main` desktop builds. For explicit manual preparation, `npm run desktop:prepare-build`
+increments `desktop/release.json` and reuses npm `latest` when the runtime package
+fingerprint matches `latest` (or bumps to the next unreleased base when bundling
+unreleased backend code). `--check-source` still rejects any build whose version is
+older than npm `latest`.
 
 The release pipeline uses four **native** targets:
 

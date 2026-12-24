@@ -29,9 +29,9 @@ if (head !== plan.sourceCommit) throw new Error("Release source is no longer the
 
 execFileSync("npm", ["publish", tarball, "--tag", plan.tag, "--ignore-scripts"], { stdio: "inherit" });
 
-// Persist the submitted version immediately so subsequent publish jobs still skip it even if npm indexing lags.
+// Persist the submitted version and runtime fingerprint immediately so subsequent publish jobs still skip it even if npm indexing lags.
 const statePath = process.env.PI_RELEASE_STATE_PATH || DEFAULT_RELEASE_STATE_PATH;
-recordPublishedVersion(statePath, plan.version);
+recordPublishedVersion(statePath, plan.version, { channel: plan.channel, fingerprint: plan.fingerprint });
 
 let packageName = typeof plan.name === "string" && plan.name ? plan.name : "";
 if (!packageName) {

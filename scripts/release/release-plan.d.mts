@@ -8,6 +8,13 @@ export function planRelease(
   channel: unknown,
   options?: PlanReleaseOptions,
 ): { version: string; tag: "latest" | "alpha"; channel: "stable" | "alpha" };
-export function planDesktopVersion(sourceVersion: unknown, tags: { latest?: unknown; alpha?: unknown }): string;
+export interface PlanDesktopVersionOptions {
+  runtimeChanged?: boolean;
+}
+export function planDesktopVersion(
+  sourceVersion: unknown,
+  tags: { latest?: unknown; alpha?: unknown },
+  options?: PlanDesktopVersionOptions,
+): string;
 export function assertDesktopVersionCurrent(version: string, tags: { latest?: unknown; alpha?: unknown }): void;
 export function releaseChannel(ref: unknown): "stable" | "alpha";

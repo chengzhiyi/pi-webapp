@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { npmCommand } from "../../shared/network/npm-command.mjs";
 import { changelogPaths, promoteUnreleased } from "../release/changelog.mjs";
-import { fetchDistTags } from "../release/npm-dist-tags.mjs";
+import { fetchDistTags, fetchPublishedFingerprints } from "../release/npm-dist-tags.mjs";
+import { computeNpmRuntimeFingerprint } from "../release/package-fingerprint.mjs";
 import { planDesktopVersion } from "../release/release-plan.mjs";
 
 // npm publishes never write versions back, so each desktop build commit records the
@@ -14,7 +15,10 @@ const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const releasePath = join(root, "desktop", "release.json");
 const release = JSON.parse(await readFile(releasePath, "utf8"));
 const tags = fetchDistTags(pkg.name);
-const version = planDesktopVersion(pkg.version, tags);
+const { fingerprint: currentFingerprint } = await computeNpmRuntimeFingerprint(root);
+const publishedFingerprints = fetchPublishedFingerprints(pkg.name, tags);
+const runtimeChanged = !publishedFingerprints.latest || publishedFingerprints.latest.fingerprint !== currentFingerprint;
+const version = planDesktopVersion(pkg.version, tags, { runtimeChanged });
 const build = release.buildNumber + 1;
 
 // The release workflow refuses a build without a changelog section, so the

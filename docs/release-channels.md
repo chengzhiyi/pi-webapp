@@ -3,21 +3,26 @@
 ## Development workflow
 
 ```text
-feature/* --PR--> alpha --release PR--> main
-                  |                    |
-                  npm --tag alpha      npm --tag latest
-                  0.2.0-alpha.N         0.2.0
+feature/* --PR--> alpha --(daily Nightly / manual)--> npm --tag alpha (0.2.0-alpha.N)
+                    │
+               release PR
+                    ▼
+                  main ──(runtime fingerprint changed)──▶ npm --tag latest (0.2.0)
+                    │
+                    └──(after CI succeeds, desktop shell changed)──▶ desktop-v0.2.0-bN
 ```
 
-- Pushes to `alpha` publish alpha packages **after** verification. Pushes to `main`, including merges, publish stable packages after verification. Opening/updating a PR only runs checks; it does not publish.
-- `workflow_dispatch` may publish only when run on `alpha` or `main`. No other ref is authorized by the publishing scripts. Both branches use the same serialized publishing group so version allocation and tag changes do not race each other.
-- Source checkout is the triggering SHA, never a moving branch head. The release plan binds the SHA, channel, exact version and npm tag; the tarball hash and explicit telemetry-mode verification are preserved (currently disabled-by-default Node/browser checks; optional live Sentry mode requires event receipts). Alpha never updates `latest`. Immediately before publishing, the workflow also checks that its SHA is still that branch's head; an obsolete workflow fails closed rather than publishing older code under a newer number.
+- Opening/updating a PR runs verification only (lint, check, build, unit tests, 4 browser groups, cross-platform smoke); it never publishes.
+- Routine pushes to `alpha` run integration verification only (no per-commit npm publish). Preview packages publish on the daily Nightly schedule (`18:17 UTC` / `02:17 CST` on default branch `alpha`) or via manual `workflow_dispatch`, and only when the deterministic runtime package fingerprint (`scripts/release/package-fingerprint.mjs`) differs from the effective preview target (`max(latest, alpha)`).
+- Pushes to `main` (including release PR merges) publish stable packages after full verification (including the 5th `stress` browser group) **only** when the runtime package fingerprint differs from npm `latest`. Non-runtime commits on `main` (such as docs, README, CI workflows, tests, or desktop-only changes) still verify `main` cleanly and skip npm publication without consuming a version number.
+- `workflow_dispatch` may publish only when run on `alpha` or `main` (and offers `force_publish: true` to override an unchanged runtime fingerprint when deliberately republishing metadata/assets). No other ref is authorized by the publishing scripts. Both branches share the same serialized publishing group (`pi-webapp-npm-publish`) so version allocation, fingerprint checks, and tag changes never race each other.
+- Source checkout is the triggering SHA, never a moving branch head. The release plan binds the SHA, channel, exact version, runtime fingerprint (`piRelease`), and npm tag; the tarball hash and explicit telemetry-mode verification are preserved (disabled-by-default Node/browser checks). Alpha never updates `latest`. Immediately before publishing, the workflow re-checks that its SHA is still that branch's head (skipping cleanly if superseded by a newer code commit) and that the runtime fingerprint has not already been published by an earlier serialized run.
 - Protect `main` with required CI and PR review in repository settings. Ordinarily merge only a release PR from `alpha`; emergency stable fixes may enter `main` separately and must be merged back to `alpha` before further development. Do not squash repeated alpha→main release merges: preserving ancestry avoids reintroducing the entire previous release diff.
 - This change does not create/push remote branches, change protection rules, publish npm packages, or alter npm trusted-publisher settings. Those are deployment operations.
 
 ## Version policy
 
-The root `package.json` version expresses the **intended base**, not proof of the latest published version. CI updates package metadata and lockfile only in its isolated artifact checkout, with no bot commits back to either branch. This avoids push races, recursive CI, alpha/stable version merge conflicts and a branch version being committed before npm publication succeeds. The one deliberate exception is a desktop build commit: `npm run desktop:prepare-build` records the next unreleased base, because the desktop shell treats package.json as its bundled backend version (see [desktop.md](desktop.md)). This does not change npm numbering.
+The root `package.json` version expresses the **intended base**, not proof of the latest published version. CI updates package metadata (`version`, `pi.image`, and `piRelease: { fingerprint, sourceCommit }`) only in its isolated artifact checkout, with no bot commits back to either branch. This avoids push races, recursive CI, alpha/stable version merge conflicts, and a branch version being committed before npm publication succeeds. When manually preparing a desktop build with `npm run desktop:prepare-build`, it reuses npm `latest` when the runtime package fingerprint matches `latest`, or records the next unreleased base when bundling unreleased backend changes (see [desktop.md](desktop.md)).
 
 - If the source base exceeds npm `latest`, use it. Otherwise choose the next patch after `latest`.
 - Stable publishes that base (e.g. `0.1.30`). Alpha publishes `base-alpha.N`; its counter advances numerically based on npm's `alpha` tag and never moves the existing alpha line backwards.
@@ -46,7 +51,7 @@ The root `package.json` version expresses the **intended base**, not proof of th
 3. Create remote `alpha` from the updated `main`; configure protections and verify the existing npm trusted publisher accepts this workflow/ref configuration. Push a test change to alpha, confirm `npm view pi-webapp dist-tags --json` shows only `alpha` moving, and install it through the preview preference.
 4. Exercise cold launch, stable→alpha, alpha→newer stable, explicit alpha→older stable, cancelled confirmation, failed startup and incompatible-data rejection. Then merge a release PR and verify only `latest` moves.
 
-The desktop native installer pipeline and its GitHub prerelease policy are intentionally independent. This feature changes the npm business-package channel, not signing/notarization or native installer promotion.
+- The desktop native installer pipeline (`desktop-release.yml`) chains after `CI and npm publish` succeeds on `main` via `workflow_run`, inspects its independent `desktopShellFingerprint`, and builds/publishes a new four-platform prerelease only when Electron shell or bundled runtime inputs actually changed (plus explicit `desktop-v*` tags and `workflow_dispatch`). See [desktop.md](desktop.md).
 
 ## Local validation
 

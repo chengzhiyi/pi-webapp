@@ -3,6 +3,10 @@ name: Desktop prerelease
 on:
   push:
     tags: ["desktop-v*"]
+  workflow_run:
+    workflows: ["CI and npm publish"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -23,7 +27,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  detect:
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event != 'pull_request' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      should_publish: ${{ steps.plan.outputs.should_publish }}
+      override_identity: ${{ steps.plan.outputs.override_identity }}
+      source_commit: ${{ steps.plan.outputs.source_commit }}
+      release_version: ${{ steps.plan.outputs.release_version }}
+      release_build: ${{ steps.plan.outputs.release_build }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      shell_fingerprint: ${{ steps.plan.outputs.shell_fingerprint }}
+      fallback_notes_b64: ${{ steps.plan.outputs.fallback_notes_b64 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Detect desktop shell changes and plan release identity
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_SOURCE_COMMIT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: >-
+          node scripts/desktop/check-desktop-release.mjs
+          --event "${{ github.event_name }}"
+          --source-commit "$DESKTOP_SOURCE_COMMIT"
+          --publish "${{ github.event_name == 'workflow_dispatch' && inputs.publish && 'true' || 'false' }}"
+
   build:
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -51,10 +97,12 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       DESKTOP_EXPECTED_PLATFORM: ${{ matrix.platform }}
       DESKTOP_EXPECTED_ARCH: ${{ matrix.arch }}
+      DESKTOP_SHELL_FINGERPRINT: ${{ needs.detect.outputs.shell_fingerprint }}
+      DESKTOP_FALLBACK_RELEASE_NOTES_B64: ${{ needs.detect.outputs.fallback_notes_b64 }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.detect.outputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -62,10 +110,16 @@ jobs:
           cache: npm
       - name: Require the native target architecture
         run: node -e "if(process.platform!==process.env.DESKTOP_EXPECTED_PLATFORM||process.arch!==process.env.DESKTOP_EXPECTED_ARCH) throw Error('Wrong native runner')"
+      - name: Apply planned desktop release identity
+        if: needs.detect.outputs.override_identity == 'true'
+        run: >-
+          node scripts/desktop/check-desktop-release.mjs --apply-identity
+          --version "${{ needs.detect.outputs.release_version }}"
+          --build "${{ needs.detect.outputs.release_build }}"
       - name: Validate release tag and immutable source
         shell: bash
         run: |
-          export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
+          export DESKTOP_SOURCE_COMMIT="${{ needs.detect.outputs.source_commit }}"
           node scripts/desktop/desktop-release.mjs --check-source
       - run: npm ci
       - run: npm run check
@@ -137,7 +191,7 @@ jobs:
       - name: Prepare per-target checksummed and smoke-gated assets
         shell: bash
         run: |
-          export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
+          export DESKTOP_SOURCE_COMMIT="${{ needs.detect.outputs.source_commit }}"
           node scripts/desktop/desktop-release.mjs
       - uses: actions/upload-artifact@v7
         with:
@@ -159,17 +213,26 @@ jobs:
         run: hdiutil detach "$RUNNER_TEMP/pi-dmg" || true
 
   assemble:
-    needs: build
+    needs: [detect, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DESKTOP_SHELL_FINGERPRINT: ${{ needs.detect.outputs.shell_fingerprint }}
+      DESKTOP_FALLBACK_RELEASE_NOTES_B64: ${{ needs.detect.outputs.fallback_notes_b64 }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.detect.outputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      - name: Apply planned desktop release identity
+        if: needs.detect.outputs.override_identity == 'true'
+        run: >-
+          node scripts/desktop/check-desktop-release.mjs --apply-identity
+          --version "${{ needs.detect.outputs.release_version }}"
+          --build "${{ needs.detect.outputs.release_build }}"
       - uses: actions/download-artifact@v8
         with:
           pattern: verified-desktop-*
@@ -178,7 +241,7 @@ jobs:
       - name: Require all four matching native targets and assemble the release
         shell: bash
         run: |
-          export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
+          export DESKTOP_SOURCE_COMMIT="${{ needs.detect.outputs.source_commit }}"
           node scripts/desktop/desktop-release.mjs --assemble
       - uses: actions/upload-artifact@v7
         with:
@@ -189,8 +252,8 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'push' || inputs.publish
-    needs: assemble
+    if: needs.detect.outputs.should_publish == 'true'
+    needs: [detect, assemble]
     # Configure reviewers and restrict deployment refs to reviewed release sources.
     environment: desktop-release
     runs-on: ubuntu-latest
@@ -200,11 +263,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.detect.outputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      - name: Apply planned desktop release identity
+        if: needs.detect.outputs.override_identity == 'true'
+        run: >-
+          node scripts/desktop/check-desktop-release.mjs --apply-identity
+          --version "${{ needs.detect.outputs.release_version }}"
+          --build "${{ needs.detect.outputs.release_build }}"
       - uses: actions/download-artifact@v8
         with:
           name: verified-desktop-bundle
@@ -213,9 +282,11 @@ jobs:
       - name: Optionally sign the manifest and download-verify every draft asset before publication
         env:
           GH_TOKEN: ${{ github.token }}
+          DESKTOP_SHELL_FINGERPRINT: ${{ needs.detect.outputs.shell_fingerprint }}
+          DESKTOP_FALLBACK_RELEASE_NOTES_B64: ${{ needs.detect.outputs.fallback_notes_b64 }}
           PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY: ${{ secrets.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY }}
         run: |
-          export DESKTOP_SOURCE_COMMIT="$(git rev-parse HEAD)"
+          export DESKTOP_SOURCE_COMMIT="${{ needs.detect.outputs.source_commit }}"
           node scripts/desktop/publish-desktop-release.mjs
       - name: Sync verified release assets to Cloudflare R2 mirror (if configured)
         env:
