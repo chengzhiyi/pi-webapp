@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
-import type { TabContextReport, WorkbenchOpenFileOptions, WorkbenchPanelProps, ToolViewProps } from "#contracts/workbench.ts";
+import type {
+  AttachSelectionRefOptions,
+  SelectionReference,
+  SelectionReferenceInput,
+  TabContextReport,
+  ToolViewProps,
+  WorkbenchOpenFileOptions,
+  WorkbenchPanelProps,
+} from "#contracts/workbench.ts";
+import { sanitizeSelectionReferenceInput } from "#contracts/selection-reference.ts";
 import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedSafeAreaInsets, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
 import {
   HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
@@ -28,16 +37,16 @@ const viewRecovered = viewFailures.recovered;
 
 interface HostedCallbacks { current: { openPanel?(alias: string): void; sendMessage?(text: string): Promise<void>; abort?(): Promise<void> } }
 
-function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }: {
-  card: HostedPluginCard; mount: HostedMount; update?: unknown;
-  open(kind: string, id: string, title: string): void; openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; reportContext?(context: TabContextReport | null): void; reconnect(): void; abort?(): Promise<void>;
+function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, sendMessage, fillComposer, attachSelectionRef, reportContext, reconnect, abort }: {
+  card: HostedPluginCard; mount: HostedMount; panelKind?: string; update?: unknown;
+  open(kind: string, id: string, title: string): void; openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean; sendMessage(text: string): Promise<void>; fillComposer?(text: string): void; attachSelectionRef?(input: SelectionReferenceInput, options?: AttachSelectionRefOptions): Promise<SelectionReference>; reportContext?(context: TabContextReport | null): void; reconnect(): void; abort?(): Promise<void>;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
   const adapter = useRef<FrameAdapter | null>(null);
   const viewClient = useRef<HostedViewClient | null>(null);
   const ready = useRef<Promise<unknown>>(Promise.resolve());
-  const callbacks = useRef({ open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort }); callbacks.current = { open, openWorkspaceFile, sendMessage, fillComposer, reportContext, reconnect, abort };
+  const callbacks = useRef({ open, openWorkspaceFile, sendMessage, fillComposer, attachSelectionRef, reportContext, reconnect, abort }); callbacks.current = { open, openWorkspaceFile, sendMessage, fillComposer, attachSelectionRef, reportContext, reconnect, abort };
   const owner = useRef({}).current;
   const mounted = useRef(false);
   const [attempt, setAttempt] = useState(0);
@@ -112,8 +121,77 @@ function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage
         }) ?? false;
         return { opened };
       }
+      const validateSelectionRefPayload = (raw: unknown): SelectionReferenceInput => {
+        if (mount.kind !== "workspace" && mount.kind !== "editor") {
+          throw Object.assign(new Error("Only interactive panels may attach selection references"), { code: "plugin_unauthorized", status: 403 });
+        }
+        if (!card.selectionReferences) {
+          throw Object.assign(new Error("Plugin is not authorized for selection references"), { code: "plugin_unauthorized", status: 403 });
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw Object.assign(new Error("Selection reference payload must be an object"), { code: "invalid_selection", status: 400 });
+        }
+        const record = raw as Record<string, unknown>;
+        if (record.pluginId !== undefined && record.pluginId !== identity.pluginId) {
+          throw Object.assign(new Error("Plugin identity mismatch: cannot attach a selection reference for another plugin"), { code: "plugin_impersonation", status: 403 });
+        }
+        if (record.sessionId !== undefined && record.sessionId !== identity.sessionId) {
+          throw Object.assign(new Error("Session identity mismatch"), { code: "session_mismatch", status: 403 });
+        }
+        if (record.panelKind !== undefined) {
+          const declared = card.contribution?.panels ?? [];
+          const prefix = `hosted:${identity.pluginId}:`;
+          const validPanel = typeof record.panelKind === "string" && (
+            declared.includes(record.panelKind)
+            || (record.panelKind.startsWith(prefix) && declared.includes(record.panelKind.slice(prefix.length)))
+          );
+          if (!validPanel) {
+            throw Object.assign(new Error("Panel kind does not belong to this plugin"), { code: "plugin_impersonation", status: 403 });
+          }
+        }
+        const checked = sanitizeSelectionReferenceInput(record);
+        if (!checked.ok) {
+          throw Object.assign(new Error(checked.message), { code: checked.code, status: checked.code === "path_outside_workspace" ? 403 : 400 });
+        }
+        return {
+          ...checked.value,
+          panelKind: checked.value.panelKind ?? panelKind,
+          contentId: checked.value.contentId ?? mount.contentId,
+        };
+      };
       if (method === "sendMessage" && typeof value?.text === "string") { await callbacks.current.sendMessage(value.text); return null; }
-      if (method === "fillComposer" && callbacks.current.fillComposer) {
+      if (method === "attachSelectionRef") {
+        const refInput = validateSelectionRefPayload(value);
+        let draftText: string | undefined;
+        if (value?.draftText !== undefined) {
+          if (typeof value.draftText !== "string" || value.draftText.length > 8_000) {
+            throw Object.assign(new Error("Invalid composer draft"), { code: "invalid_selection", status: 400 });
+          }
+          if (value.draftText.trim()) draftText = value.draftText;
+        }
+        if (!callbacks.current.attachSelectionRef) {
+          throw Object.assign(new Error("The composer is unavailable"), { code: "restore_failed", status: 409 });
+        }
+        const ref = await callbacks.current.attachSelectionRef(refInput, draftText ? { draftText } : undefined);
+        return { ref };
+      }
+      if (method === "fillComposer") {
+        if (value?.selectionRef !== undefined) {
+          const refInput = validateSelectionRefPayload(value.selectionRef);
+          let draftText: string | undefined;
+          if (value.text !== undefined) {
+            if (typeof value.text !== "string" || value.text.length > 8_000) {
+              throw Object.assign(new Error("Invalid composer draft"), { code: "invalid_selection", status: 400 });
+            }
+            if (value.text.trim()) draftText = value.text;
+          }
+          if (!callbacks.current.attachSelectionRef) {
+            throw Object.assign(new Error("The composer is unavailable"), { code: "restore_failed", status: 409 });
+          }
+          const ref = await callbacks.current.attachSelectionRef(refInput, draftText ? { draftText } : undefined);
+          return { ref };
+        }
+        if (!callbacks.current.fillComposer) throw new Error("Unsupported frame host method: fillComposer");
         if (typeof value?.text !== "string" || !value.text.trim() || value.text.length > 8_000) throw new Error("Invalid composer draft");
         callbacks.current.fillComposer(value.text); return null;
       }
@@ -122,7 +200,10 @@ function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage
         if (!value || typeof value !== "object") throw new Error("Invalid tab context");
         const detail = typeof value.detail === "string" ? value.detail.slice(0, 200) : undefined;
         const reference = typeof value.reference === "string" ? value.reference.slice(0, 2_000) : undefined;
-        callbacks.current.reportContext?.(detail || reference ? { ...(detail ? { detail } : {}), ...(reference ? { reference } : {}) } : null);
+        const selectionRef = value.selectionRef !== undefined ? validateSelectionRefPayload(value.selectionRef) : undefined;
+        callbacks.current.reportContext?.(detail || reference || selectionRef
+          ? { ...(detail ? { detail } : {}), ...(reference ? { reference } : {}), ...(selectionRef ? { selectionRef } : {}) }
+          : null);
         return null;
       }
       if (method === "toggleComposer") {
@@ -150,14 +231,24 @@ function HostedFrame({ card, mount, update, open, openWorkspaceFile, sendMessage
         palette: hostedPalette(),
         ...(initialSafeArea ? { safeAreaInsets: initialSafeArea } : {}),
         ...(workspaceAssetBase ? { workspaceAssetBase } : {}),
-        hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true },
+        hostUi: { toolCard: true, autoResize: true, notifications: true, downloadFile: true, ...(card.selectionReferences ? { selectionRef: true as const } : {}) },
       });
       client.listen();
       mounted.current = true;
       viewRecovered(card.pluginId, owner);
     })();
     ready.current = work;
-    const remove = hostedFrames.add({ identity, ready: work, adapter: frame, kind: mount.kind, afterFlush: () => client.flushed(), toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId, retire: () => client.close() });
+    const remove = hostedFrames.add({
+      identity,
+      ready: work,
+      adapter: frame,
+      kind: mount.kind,
+      contentId: mount.contentId,
+      panelKind,
+      afterFlush: () => client.flushed(),
+      toolCallId: (update as ToolViewProps | undefined)?.call?.toolCallId,
+      retire: () => client.close(),
+    });
     void work.catch(cause => {
       if (mount.kind === "controller") remove();
       report(cause);
@@ -293,7 +384,7 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
           return declarative
             ? <HostedDeclarativeViewRenderer card={card} mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} renderMarkdown={props.renderMarkdown} />
             : <HostedFrame card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-              mount={mount} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} openWorkspaceFile={props.openWorkspaceFile} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} reportContext={props.reportContext} />;
+              mount={mount} panelKind={panelKind(kind)} open={(nextKind, id, title) => props.open(panelKind(nextKind), id, title)} openWorkspaceFile={props.openWorkspaceFile} sendMessage={props.sendMessage} fillComposer={props.visible ? props.fillComposer : undefined} attachSelectionRef={props.visible ? props.attachSelectionRef : undefined} reportContext={props.reportContext} />;
         },
       })),
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session

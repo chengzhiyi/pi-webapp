@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
+import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "../views/views.ts";
@@ -279,6 +280,28 @@ export class HostedPluginIntegration {
           ...(input.pluginHint ? { pluginHint: input.pluginHint } : {}),
         });
       },
+      selectionRefPolicy: pluginId => {
+        const policy = this.trusted.get(pluginId);
+        const live = this.manager.tools.find(tool => tool.pluginId === pluginId);
+        const doc = this.documents.get(pluginId);
+        const entry = this.manager.installer.catalog.find(item => item.id === pluginId);
+        if (!policy || !live || !doc || this.recovery.has(pluginId)) {
+          return { available: false, authorized: false, ...(entry ? { name: entry.name } : {}) };
+        }
+        const manifest = this.manager.servedManifest(pluginId) as { capabilities?: unknown } | null;
+        const caps = Array.isArray(manifest?.capabilities)
+          ? manifest.capabilities.filter((cap): cap is string => typeof cap === "string")
+          : [];
+        const authorized = caps.includes(SELECTION_REF_CAPABILITY)
+          && caps.includes("panels")
+          && policy.contribution.panels.length > 0;
+        return {
+          available: true,
+          authorized,
+          ...(entry ? { name: entry.name } : {}),
+          panels: policy.contribution.panels,
+        };
+      },
     };
   }
   /** Invoke a live plugin's reviewed action/tool directly for deterministic workflow jobs. */
@@ -464,6 +487,17 @@ export class HostedPluginIntegration {
       const policy = this.trusted.get(p.id);
       const activeReady = !!(p.enabled && p.assetBase && doc && policy);
       const hasWorkspaceFiles = Boolean(policy?.workspace?.files?.length);
+      const servedManifest = activeReady ? this.manager.servedManifest(p.id) as { capabilities?: unknown } | null : null;
+      const manifestCaps = Array.isArray(servedManifest?.capabilities)
+        ? servedManifest.capabilities.filter((cap): cap is string => typeof cap === "string")
+        : [];
+      const selectionReferences = Boolean(
+        activeReady
+        && !this.recovery.has(p.id)
+        && manifestCaps.includes(SELECTION_REF_CAPABILITY)
+        && manifestCaps.includes("panels")
+        && policy.contribution.panels.length > 0,
+      );
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
       const viewCoord = this.views.get(p.id);
@@ -501,6 +535,7 @@ export class HostedPluginIntegration {
           ...(!this.recovery.has(p.id) && hasWorkspaceFiles && p.workspaceAssetPrefix ? { workspaceAssetPrefix: p.workspaceAssetPrefix } : {}),
           contribution: structuredClone(policy.contribution),
           ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
+          ...(selectionReferences ? { selectionReferences: true } : {}),
         } : {}),
       };
     }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
