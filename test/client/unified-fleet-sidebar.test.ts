@@ -358,3 +358,63 @@ test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, s
   assert.match(railHtml, />SP</);
   assert.doesNotMatch(railHtml, />DB</);
 });
+
+test("non-running online peers with stale active snapshots hide activity strip and preserve warning/error dots", async () => {
+  const { UnifiedFleetSidebar, RailMachineStrip, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
+
+  for (const { state, expectedDot } of [
+    { state: "stopped" as const, expectedDot: "warning" },
+    { state: "legacy" as const, expectedDot: "warning" },
+    { state: "unreachable" as const, expectedDot: "error" },
+  ]) {
+    const stalePeer = makeMachine(`peer-${state}`, {
+      name: `stale-${state}`,
+      online: true,
+      webappState: state,
+      linkType: "p2p",
+      rttMs: 12,
+      snapshot: {
+        protocolVersion: 1,
+        piWebappVersion: "0.1.68",
+        embeddedStageSupported: true,
+        hostname: `${state}.local`,
+        workspaces: [{ id: "ws-stale", title: "Stale WS", path: "/work/stale", available: true }],
+        sessions: [makeSession("s-stale", { workspaceId: "ws-stale", name: "Stale Running Session", idle: false })],
+        pendingApprovals: [],
+        workflowJobs: [],
+        installedPlugins: [],
+      },
+    });
+    const fleet = makeFleet({
+      configured: true,
+      localHostname: "dev-macbook",
+      machines: [stalePeer],
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(UnifiedFleetSidebar, {
+        wide: true,
+        fleet,
+        activeRemoteTarget: null,
+        localWorkspaceBrowser: createElement("div", null, "LOCAL"),
+        onSelectRemoteMachine: () => {},
+        onSelectRemoteSession: () => {},
+      }),
+    );
+    assert.doesNotMatch(html, /activityStrip/, `state=${state} must not show activity strip for stale active snapshot`);
+    assert.doesNotMatch(html, /Stale Running Session/, `state=${state} must not render stale session row`);
+    assert.doesNotMatch(html, /data-state="ongoing"/, `state=${state} must not mask state with ongoing matrix`);
+    assert.match(html, new RegExp(`data-state="${expectedDot}"`), `state=${state} must keep ${expectedDot} dot`);
+
+    const railHtml = renderToStaticMarkup(
+      createElement(RailMachineStrip, {
+        fleet,
+        activeRemoteTarget: null,
+        onSelectLocal: () => {},
+        onSelectRemoteMachine: () => {},
+      }),
+    );
+    assert.doesNotMatch(railHtml, /data-state="ongoing"/, `rail state=${state} must not show ongoing dot`);
+    assert.match(railHtml, new RegExp(`data-state="${expectedDot}"`), `rail state=${state} must show ${expectedDot} dot`);
+  }
+});

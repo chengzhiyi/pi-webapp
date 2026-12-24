@@ -68,6 +68,7 @@ function machineBadgeChars(name: string): string {
 }
 
 function machineRunningCount(machine: PeerFleetMachineView): number {
+  if (!machine.online || machine.webappState !== "running") return 0;
   return machine.snapshot?.sessions.filter((session) => !session.idle).length ?? 0;
 }
 
@@ -79,7 +80,7 @@ function machinePendingApprovalCount(fleet: FleetSnapshotView, machine: PeerFlee
 function countActiveRemoteSessions(fleet: FleetSnapshotView): number {
   let total = 0;
   for (const machine of fleet.machines) {
-    if (!machine.online || !machine.snapshot) continue;
+    if (!machine.online || machine.webappState !== "running" || !machine.snapshot) continue;
     total += filterActiveRemoteSessions(machine, true).length;
   }
   return total;
@@ -91,11 +92,11 @@ function machineStatusState(
   approvalCount: number,
 ): "ongoing" | "done" | "warning" | "error" | "idle" {
   if (!machine.online) return "idle";
+  if (machine.webappState === "unreachable") return "error";
+  if (machine.webappState !== "running") return "warning";
   if (approvalCount > 0) return "warning";
   if (runningCount > 0) return "ongoing";
-  if (machine.webappState === "running") return "done";
-  if (machine.webappState === "unreachable") return "error";
-  return "warning";
+  return "done";
 }
 
 function machineStateHint(machine: PeerFleetMachineView, locale: "zh" | "en"): string | null {
