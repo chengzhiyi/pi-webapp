@@ -3,6 +3,7 @@
  * and the open, vendor-neutral `PeerAdapterContract`.
  * Keep in sync with `@chengzhiyi/pi-web-protocol/src/workflow-assets.ts` (published in 0.3.6+).
  */
+import type { PeerFleetResponse, PeerStageOpenInput, PeerStageOpenResult } from "./fleet.ts";
 
 export const WORKSPACE_ASSETS_SCHEMA = "pi-assets/v1" as const;
 export const MAX_POSTER_BYTES = 512 * 1024;
@@ -217,4 +218,6 @@ export interface PeerAdapterContract {
   jobStatus(peerId: string, jobId: string): Promise<WorkflowJobView>;
   cancelJob(peerId: string, jobId: string): Promise<WorkflowJobView>;
   resolveRemoteOpen(input: PeerAdapterRemoteOpenInput): Promise<PeerAdapterRemoteOpenResult>;
+  fetchFleet?(options?: { includeOffline?: boolean }): Promise<PeerFleetResponse>;
+  openStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
 }

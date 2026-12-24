@@ -30,6 +30,11 @@ test("Review Focus #4: zero outbound network calls when PeerAdapterClient is unc
     });
     assert.equal(await adapter.isConfigured(), false);
     assert.deepEqual(await adapter.listPeers(), []);
+    assert.deepEqual(await adapter.fetchFleet(), { machines: [], syncedAt: null });
+    await assert.rejects(
+      () => adapter.openStage({ peerId: "peer_mac_mini", parentOrigin: "http://127.0.0.1:4321" }),
+      (err: unknown) => err instanceof Error && (err as { code?: string }).code === "peer_unavailable",
+    );
 
     const assets = new WorkspaceAssetService({ peerAdapter: adapter });
     const listed = await assets.list(cwd, "ws-local");
@@ -189,6 +194,177 @@ test("PeerAdapterClient integrates with mock loopback adapter: peers, verified b
       pluginHint: "@chengzhiyi/pi-3d",
     });
     assert.match(opened.url, /^http:\/\/127\.0\.0\.1:59001\//);
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("PeerAdapterClient.fetchFleet and openStage communicate over loopback discovery and enforce loopback stage URLs", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-fleet-"));
+  const seenRequests: Array<{ method?: string; url?: string; auth?: string; body?: unknown }> = [];
+  let stageResponseMode: "valid" | "bad-url" | "bad-origin" = "valid";
+
+  const server = createServer(async (req, res) => {
+    const auth = req.headers.authorization;
+    if (auth !== "Bearer fleet-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const body = bodyText ? JSON.parse(bodyText) : undefined;
+    seenRequests.push({ method: req.method, url: req.url, auth, body });
+
+    if (req.method === "GET" && req.url === "/peer-adapter/fleet?includeOffline=true") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        syncedAt: "2026-12-25T01:00:00Z",
+        machines: [
+          {
+            nodeId: "peer_mac_mini",
+            machineId: "peer_mac_mini",
+            name: "Mac mini",
+            online: true,
+            os: "macos",
+            arch: "aarch64",
+            tags: ["gpu"],
+            linkType: "direct",
+            rttMs: 4,
+            webappState: "running",
+            piWebappVersion: "0.1.68",
+            embeddedSupported: true,
+            snapshot: {
+              protocolVersion: 1,
+              piWebappVersion: "0.1.68",
+              embeddedStageSupported: true,
+              hostname: "mac-mini",
+              workspaces: [{ id: "ws-1", path: "/Users/me/proj", title: "proj" }],
+              sessions: [
+                {
+                  id: "s-1",
+                  workspaceId: "ws-1",
+                  path: "/Users/me/proj",
+                  name: "Main",
+                  modified: "2026-12-25T00:59:00Z",
+                  idle: true,
+                  pendingApprovalCount: 0,
+                },
+              ],
+              pendingApprovals: [],
+              workflowJobs: [],
+              installedPlugins: [],
+            },
+          },
+          {
+            nodeId: "peer_offline",
+            machineId: "peer_offline",
+            name: "Studio",
+            online: false,
+            tags: [],
+            webappState: "unreachable",
+            embeddedSupported: false,
+            // Rust omits snapshot when None; client must normalize to null.
+          },
+        ],
+      }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/peer-adapter/stage-open") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (stageResponseMode === "bad-url") {
+        res.end(JSON.stringify({
+          url: "https://evil.example/?embedded=1",
+          origin: "http://127.0.0.1:49001",
+          linkType: "direct",
+          rttMs: 4,
+          targetMachineName: "Mac mini",
+          embeddedSupported: true,
+        }));
+        return;
+      }
+      if (stageResponseMode === "bad-origin") {
+        res.end(JSON.stringify({
+          url: "http://127.0.0.1:49001/?embedded=1",
+          origin: "https://evil.example",
+          linkType: "direct",
+          rttMs: 4,
+          targetMachineName: "Mac mini",
+          embeddedSupported: true,
+        }));
+        return;
+      }
+      res.end(JSON.stringify({
+        url: "http://127.0.0.1:49001/?embedded=1&parentOrigin=http%3A%2F%2F127.0.0.1%3A4321&workspaceId=ws-1&sessionId=s-1#tok",
+        origin: "http://127.0.0.1:49001",
+        linkType: "direct",
+        rttMs: 4,
+        targetMachineName: "Mac mini",
+        embeddedSupported: true,
+      }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "fleet-secret" }));
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath });
+
+    const fleet = await adapter.fetchFleet({ includeOffline: true });
+    assert.equal(fleet.syncedAt, "2026-12-25T01:00:00Z");
+    assert.equal(fleet.machines.length, 2);
+    assert.equal(fleet.machines[0]?.name, "Mac mini");
+    assert.equal(fleet.machines[0]?.snapshot?.hostname, "mac-mini");
+    assert.equal(fleet.machines[1]?.snapshot, null);
+
+    const stage = await adapter.openStage({
+      peerId: "peer_mac_mini",
+      parentOrigin: "http://127.0.0.1:4321",
+      workspaceId: "ws-1",
+      sessionId: "s-1",
+    });
+    assert.equal(stage.origin, "http://127.0.0.1:49001");
+    assert.equal(stage.targetMachineName, "Mac mini");
+    assert.equal(stage.embeddedSupported, true);
+    assert.deepEqual(seenRequests[0], {
+      method: "GET",
+      url: "/peer-adapter/fleet?includeOffline=true",
+      auth: "Bearer fleet-secret",
+      body: undefined,
+    });
+    assert.deepEqual(seenRequests[1], {
+      method: "POST",
+      url: "/peer-adapter/stage-open",
+      auth: "Bearer fleet-secret",
+      body: {
+        peerId: "peer_mac_mini",
+        parentOrigin: "http://127.0.0.1:4321",
+        workspaceId: "ws-1",
+        sessionId: "s-1",
+      },
+    });
+
+    stageResponseMode = "bad-url";
+    await assert.rejects(
+      () => adapter.openStage({ peerId: "peer_mac_mini", parentOrigin: "http://127.0.0.1:4321" }),
+      (err: unknown) => err instanceof Error && (err as { code?: string }).code === "peer_request_failed",
+    );
+
+    stageResponseMode = "bad-origin";
+    await assert.rejects(
+      () => adapter.openStage({ peerId: "peer_mac_mini", parentOrigin: "http://127.0.0.1:4321" }),
+      (err: unknown) => err instanceof Error && (err as { code?: string }).code === "peer_request_failed",
+    );
   } finally {
     server.close();
     await rm(cwd, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import type { PluginEntry, WebInteraction } from "@chengzhiyi/pi-web-protocol";
+import type { FleetSnapshotView } from "./fleet.ts";
 import type { ErrorCorrelation } from "./telemetry.ts";
 
 /** Wire DTOs only: no Pi runtime objects, Node values or browser-owned File state. */
@@ -222,4 +223,5 @@ export type BridgeEvent =
   | { type: "side_chat_stream"; sideChatId: string; parentSessionId: string; message: ViewMessage | null }
   | { type: "side_chat_closed"; sideChatId: string; parentSessionId: string }
   | { type: "workspaces"; value: WorkspaceListView }
+  | { type: "fleet"; snapshot: FleetSnapshotView }
   | ({ type: "error"; message: string; errorCode?: string; errorReported?: boolean; /** The failed assistant message already shows this error in the transcript. */ inTranscript?: boolean } & ErrorCorrelation);

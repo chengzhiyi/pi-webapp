@@ -3,6 +3,12 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  PeerFleetMachineView,
+  PeerFleetResponse,
+  PeerStageOpenInput,
+  PeerStageOpenResult,
+} from "#contracts/fleet.ts";
+import type {
   PeerAdapterBlobFetchInput,
   PeerAdapterContract,
   PeerAdapterJobDispatchInput,
@@ -32,6 +38,7 @@ function isLoopbackUrl(raw: string): string | null {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
     const host = parsed.hostname.toLowerCase();
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") return null;
     return parsed.origin;
@@ -168,5 +175,47 @@ export class PeerAdapterClient implements PeerAdapterContract {
       body: JSON.stringify(input),
     });
     return (await res.json()) as PeerAdapterRemoteOpenResult;
+  }
+
+  async fetchFleet(options?: { includeOffline?: boolean }): Promise<PeerFleetResponse> {
+    if (!(await this.isConfigured())) {
+      return { machines: [], syncedAt: null };
+    }
+    const query = options?.includeOffline === undefined
+      ? ""
+      : `?includeOffline=${options.includeOffline ? "true" : "false"}`;
+    const res = await this.request(`/peer-adapter/fleet${query}`, { method: "GET" });
+    const body = (await res.json()) as { machines?: PeerFleetMachineView[]; syncedAt?: unknown };
+    const machines = Array.isArray(body?.machines)
+      ? body.machines.map(machine => ({
+          ...machine,
+          snapshot: machine.snapshot ?? null,
+        }))
+      : [];
+    return {
+      machines,
+      syncedAt: typeof body?.syncedAt === "string" ? body.syncedAt : null,
+    };
+  }
+
+  async openStage(input: PeerStageOpenInput): Promise<PeerStageOpenResult> {
+    const res = await this.request("/peer-adapter/stage-open", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    const result = (await res.json()) as PeerStageOpenResult;
+    if (
+      typeof result?.origin !== "string"
+      || typeof result?.url !== "string"
+      || !isLoopbackUrl(result.origin)
+      || !isLoopbackUrl(result.url)
+    ) {
+      throw new HostedPluginError(
+        "peer_request_failed",
+        "Peer adapter stage-open returned a non-loopback URL or origin",
+        { status: 502 },
+      );
+    }
+    return result;
   }
 }
