@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FleetSnapshotView, PeerFleetMachineView, PeerStageOpenResult } from "../../contracts/fleet.ts";
 import { textFor, useLocale } from "#ui/locale/preference.ts";
 import { useThemePreference } from "#ui/theme/preference.ts";
@@ -6,6 +6,7 @@ import { parseChildMessage, type PiStageParentMessage } from "./embedded-stage.t
 import {
   markStageLegacy,
   markStageReady,
+  orderStagesForMount,
   pruneUnavailableStages,
   updateStageState,
   upsertWarmStage,
@@ -420,6 +421,14 @@ export function RemoteStageHost({
   ]);
 
   const activeEntry = activePeerId ? entries.find((entry) => entry.peerId === activePeerId) : undefined;
+  const mountOrderRef = useRef<string[]>([]);
+  const mountedEntries = useMemo(
+    () => orderStagesForMount(entries, mountOrderRef.current),
+    [entries],
+  );
+  useLayoutEffect(() => {
+    mountOrderRef.current = mountedEntries.map((entry) => entry.peerId);
+  }, [mountedEntries]);
   const activeError = activePeerId ? openErrors[activePeerId] : undefined;
   const bannerMachineName = activeMachine?.name ?? activeEntry?.machineName ?? activePeerId ?? "";
   const bannerLinkLabel = formatLinkLabel(activeMachine?.linkType ?? activeEntry?.linkType);
@@ -489,7 +498,7 @@ export function RemoteStageHost({
       )}
 
       <div className={styles.stageViewport}>
-        {entries.map((entry) => {
+        {mountedEntries.map((entry) => {
           const isActive = activeTarget?.peerId === entry.peerId && activeAvailable;
           return (
             <iframe

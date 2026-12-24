@@ -5,6 +5,7 @@ import {
   MAX_WARM_REMOTE_STAGES,
   markStageLegacy,
   markStageReady,
+  orderStagesForMount,
   pruneUnavailableStages,
   upsertWarmStage,
   type RemoteStageEntry,
@@ -190,4 +191,47 @@ test("markStageReady marks ready, clears legacyFallback, and updates session met
   assert.equal(ready[0]?.title, "Remote Demo");
   assert.equal(ready[0]?.idle, false);
   assert.equal(markStageReady(ready, "peer-missing"), ready);
+});
+
+test("orderStagesForMount keeps existing warm iframes in stable DOM order across LRU promotion and eviction", () => {
+  let entries: RemoteStageEntry[] = [];
+  let mountOrder: string[] = [];
+
+  // Open A -> [A]
+  entries = upsertWarmStage(entries, makeEntry("peer-a"), 100);
+  let mounted = orderStagesForMount(entries, mountOrder);
+  mountOrder = mounted.map((entry) => entry.peerId);
+  assert.deepEqual(mountOrder, ["peer-a"]);
+
+  // Open B -> [A, B]
+  entries = upsertWarmStage(entries, makeEntry("peer-b"), 200);
+  mounted = orderStagesForMount(entries, mountOrder);
+  mountOrder = mounted.map((entry) => entry.peerId);
+  assert.deepEqual(mountOrder, ["peer-a", "peer-b"]);
+
+  // Touch A -> LRU order flips to [B, A], but DOM mount order MUST stay [A, B]
+  entries = upsertWarmStage(entries, makeEntry("peer-a"), 300);
+  assert.deepEqual(
+    entries.map((entry) => entry.peerId),
+    ["peer-b", "peer-a"],
+  );
+  mounted = orderStagesForMount(entries, mountOrder);
+  mountOrder = mounted.map((entry) => entry.peerId);
+  assert.deepEqual(mountOrder, ["peer-a", "peer-b"]);
+
+  // Open C (evicts B) -> A remains ahead of C without moving ahead of B during touch
+  entries = upsertWarmStage(entries, makeEntry("peer-c"), 400);
+  assert.deepEqual(
+    entries.map((entry) => entry.peerId),
+    ["peer-a", "peer-c"],
+  );
+  mounted = orderStagesForMount(entries, mountOrder);
+  mountOrder = mounted.map((entry) => entry.peerId);
+  assert.deepEqual(mountOrder, ["peer-a", "peer-c"]);
+
+  // Duplicate ids in previousOrder are deduplicated safely.
+  assert.deepEqual(
+    orderStagesForMount(entries, ["peer-a", "peer-a", "peer-removed"]).map((entry) => entry.peerId),
+    ["peer-a", "peer-c"],
+  );
 });

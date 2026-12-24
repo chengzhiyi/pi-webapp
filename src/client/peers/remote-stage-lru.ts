@@ -180,3 +180,27 @@ export function pruneUnavailableStages(
   const next = entries.filter((entry) => available.has(entry.peerId));
   return next.length === entries.length ? (entries as RemoteStageEntry[]) : next;
 }
+
+/**
+ * Preserve DOM mount order for warm iframes so LRU promotion never reparents
+ * an existing iframe (which would destroy its browsing context and reload it).
+ * Existing warm peers remain in `previousOrder`; dropped peers are removed and
+ * newly opened peers are appended at the tail.
+ */
+export function orderStagesForMount(
+  entries: readonly RemoteStageEntry[],
+  previousOrder: readonly string[],
+): RemoteStageEntry[] {
+  const remaining = new Map(entries.map((entry) => [entry.peerId, entry]));
+  const ordered: RemoteStageEntry[] = [];
+  for (const peerId of previousOrder) {
+    const entry = remaining.get(peerId);
+    if (!entry) continue;
+    remaining.delete(peerId);
+    ordered.push(entry);
+  }
+  for (const entry of remaining.values()) {
+    ordered.push(entry);
+  }
+  return ordered;
+}
