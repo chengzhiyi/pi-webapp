@@ -38,10 +38,10 @@
 侧边栏在展开态与 `56px` 折叠态切换时，必须保证**颜色连贯、无撞线、无跳动**：
 
 - **展开态（默认宽度）**
-  - 侧边栏顶部的 `44px` 区域与主顶栏齐平：macOS 桌面端左侧留给红黄绿交通灯，紧邻交通灯右侧（`left: 80px`）由 `AppFrame` 固定渲染侧边栏折叠按钮；Web/Windows 端则在侧边栏顶栏右侧放置折叠按钮。下方直接开始「新会话」等高频操作。
+  - 侧边栏顶部的 `44px` 区域与主顶栏齐平：macOS 桌面端窗口模式左侧留给红黄绿交通灯，紧邻交通灯右侧（`left: 80px`）由 `AppFrame` 固定渲染侧边栏折叠按钮；进入 macOS 原生全屏后交通灯收进系统菜单栏，按钮平滑前移至 `left: 14px` 与下方「新会话」左边缘对齐。Web/Windows 端则在侧边栏顶栏右侧放置折叠按钮。下方直接开始「新会话」等高频操作。
 - **折叠态（`56px` Rail）**
   - **颜色一致**：`56px` 窄栏背景色保持与顶部外壳完全一致（`var(--dsw-specific-sidebar-fill)`），**不要切为纯白，也不要加右侧竖线**，让侧边与顶部连成完整的 L 型浅灰外壳。
-  - **交通灯与固定按钮避让**：由于 macOS 红黄绿交通灯与固定在 `left: 80px` 的展开按钮（右边缘 `108px`）宽于 `56px` Rail，折叠态及窄屏抽屉态下按钮保持原地不动，并由 `AppFrame` 为主顶栏动态补充左侧 `padding-left` 安全距（平滑过渡 `200ms`），彻底避免控件重叠与按钮跳动。
+  - **交通灯与固定按钮避让**：窗口模式下，由于 macOS 红黄绿交通灯与固定在 `left: 80px` 的展开按钮（右边缘 `108px`）宽于 `56px` Rail，折叠态及窄屏抽屉态下按钮保持原地不动，并由 `AppFrame` 为主顶栏动态补充左侧 `padding-left` 安全距（平滑过渡 `200ms`），彻底避免控件重叠与按钮跳动；进入 macOS 原生全屏后按钮前移至 `left: 14px`（正好水平居中落在 `56px` Rail 内），折叠态不再额外追加主顶栏与右侧全屏 Tab 条的左侧安全距，窄屏零宽态仅保留 `38px` 避让按钮本身。
   - **图标轻量化**：折叠态下的快捷图标（新会话、插件、搜索等）均采用无描边极简图标按钮，悬停时呈现柔和圆角底色。
 
 ---
@@ -62,8 +62,8 @@
 
 实施或维护本规范时，重点关注以下文件：
 
-- Electron 窗口配置：[desktop/main.mjs](../../../desktop/main.mjs)（`new BrowserWindow` 与 `PiDesktop/` UA 注入）
-- 桌面端环境识别：[web/src/ui/settings/desktop-client.ts](../../../web/src/ui/settings/desktop-client.ts)
-- 三栏主框架布局：[web/src/ui/layout/AppFrame.tsx](../../../web/src/ui/layout/AppFrame.tsx)、[web/src/ui/layout/AppFrame.module.css](../../../web/src/ui/layout/AppFrame.module.css)
-- 侧边栏壳体与折叠态：[web/src/ui/sidebar/SidebarRoot.tsx](../../../web/src/ui/sidebar/SidebarRoot.tsx)、[web/src/ui/sidebar/SidebarRoot.module.css](../../../web/src/ui/sidebar/SidebarRoot.module.css)
-- 主题语义色板：[web/src/ui/theme/design-platform.css](../../../web/src/ui/theme/design-platform.css)
+- Electron 窗口配置与全屏态同步：[desktop/src/main.mjs](../../../desktop/src/main.mjs)、[desktop/src/app/window-state.mjs](../../../desktop/src/app/window-state.mjs)、[desktop/src/preview/web-preview-preload.cjs](../../../desktop/src/preview/web-preview-preload.cjs)（`new BrowserWindow`、`PiDesktop/` UA 注入与 `piDesktopWindow` 全屏状态桥接）
+- 桌面端环境识别与全屏订阅：[src/ui/layout/desktop-client.ts](../../../src/ui/layout/desktop-client.ts)
+- 三栏主框架布局：[src/ui/layout/AppFrame.tsx](../../../src/ui/layout/AppFrame.tsx)、[src/ui/layout/AppFrame.module.css](../../../src/ui/layout/AppFrame.module.css)
+- 侧边栏壳体与折叠态：[src/client/workspace/sidebar/SidebarRoot.tsx](../../../src/client/workspace/sidebar/SidebarRoot.tsx)、[src/client/workspace/sidebar/SidebarRoot.module.css](../../../src/client/workspace/sidebar/SidebarRoot.module.css)
+- 主题语义色板：[src/ui/shared/design-platform.css](../../../src/ui/shared/design-platform.css)

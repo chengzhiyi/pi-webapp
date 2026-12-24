@@ -1,15 +1,38 @@
 import { compareVersions, isAlphaVersion, isStableVersion, parseVersion } from "../../shared/release/release-version.mjs";
 
-/** Repository version is the intended release base; npm tags allocate published numbers. */
-export function planRelease(sourceVersion, tags, channel) {
+function nextPatch(coreVersion) {
+  const parts = parseVersion(coreVersion).core;
+  if (parts[2] === Number.MAX_SAFE_INTEGER) throw new Error("Patch version overflow");
+  return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
+
+function validVersions(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(v => typeof v === "string" && (isStableVersion(v) || isAlphaVersion(v)));
+}
+
+/** Repository version is the intended release base; npm tags and known versions allocate unused numbers. */
+export function planRelease(sourceVersion, tags, channel, options = {}) {
   if (channel !== "stable" && channel !== "alpha") throw new Error("Release channel must be stable or alpha");
   if (!isStableVersion(tags.latest)) throw new Error("npm latest must be a stable version");
   if (!isStableVersion(sourceVersion) && !isAlphaVersion(sourceVersion)) throw new Error("Source version must be stable or alpha");
+  const published = validVersions(options?.publishedVersions);
+  const recorded = validVersions(options?.recordedVersions);
+  const taken = new Set([...published, ...recorded]);
+
   const source = parseVersion(sourceVersion).core.join(".");
-  const latest = parseVersion(tags.latest).core;
-  if (latest[2] === Number.MAX_SAFE_INTEGER) throw new Error("Patch version overflow");
-  let base = compareVersions(source, tags.latest) > 0 ? source : `${latest[0]}.${latest[1]}.${latest[2] + 1}`;
-  if (channel === "stable") return { version: base, tag: "latest", channel };
+  let effectiveLatest = tags.latest;
+  for (const version of taken) {
+    if (isStableVersion(version) && compareVersions(version, effectiveLatest) > 0) {
+      effectiveLatest = version;
+    }
+  }
+  let base = compareVersions(source, effectiveLatest) > 0 ? source : nextPatch(effectiveLatest);
+  if (channel === "stable") {
+    while (taken.has(base)) base = nextPatch(base);
+    return { version: base, tag: "latest", channel };
+  }
+
   let sequence = 1;
   if (tags.alpha !== undefined) {
     if (!isAlphaVersion(tags.alpha)) throw new Error("npm alpha must be an alpha version");
@@ -17,12 +40,39 @@ export function planRelease(sourceVersion, tags, channel) {
     if (compareVersions(alphaBase, base) > 0) base = alphaBase;
     if (alphaBase === base) sequence = Number(tags.alpha.split(".").at(-1)) + 1;
   }
+  for (const version of recorded) {
+    if (!isAlphaVersion(version)) continue;
+    const alphaBase = parseVersion(version).core.join(".");
+    const alphaSeq = Number(version.split(".").at(-1));
+    if (compareVersions(alphaBase, base) > 0) {
+      base = alphaBase;
+      sequence = alphaSeq + 1;
+    } else if (alphaBase === base && alphaSeq >= sequence) {
+      sequence = alphaSeq + 1;
+    }
+  }
+  for (const version of taken) {
+    if (!isAlphaVersion(version)) continue;
+    const alphaBase = parseVersion(version).core.join(".");
+    const alphaSeq = Number(version.split(".").at(-1));
+    if (alphaBase === base && alphaSeq >= sequence) {
+      sequence = alphaSeq + 1;
+    }
+  }
   if (!Number.isSafeInteger(sequence)) throw new Error("Alpha version overflow");
   return { version: `${base}-alpha.${sequence}`, tag: "alpha", channel };
 }
 
-/** Desktop bundles the next unreleased base so older npm selections cannot outrank its newer code. */
-export function planDesktopVersion(sourceVersion, tags) {
+/** Desktop bundles the next unreleased base, or reuses npm latest when runtime code is unchanged. */
+export function planDesktopVersion(sourceVersion, tags, options = {}) {
+  if (options?.runtimeChanged === false) {
+    if (!isStableVersion(tags?.latest)) throw new Error("npm latest must be a stable version");
+    if (!isStableVersion(sourceVersion) && !isAlphaVersion(sourceVersion)) {
+      throw new Error("Source version must be stable or alpha");
+    }
+    const source = parseVersion(sourceVersion).core.join(".");
+    return compareVersions(source, tags.latest) > 0 ? source : tags.latest;
+  }
   return parseVersion(planRelease(sourceVersion, tags, "alpha").version).core.join(".");
 }
 

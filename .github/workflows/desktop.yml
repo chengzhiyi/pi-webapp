@@ -6,6 +6,11 @@ on:
 permissions:
   contents: read
 
+env:
+  NPM_CONFIG_AUDIT: 'false'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
 jobs:
   package:
     strategy:
@@ -13,6 +18,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       PI_WEB_SENTRY_ENABLED: "false"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -24,8 +30,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm run test:desktop
       - run: npm run desktop:prepare
+      - run: npm run test:desktop
       - run: npm run desktop:package
       - uses: actions/upload-artifact@v7
         with:

@@ -136,3 +136,52 @@ test("ownership databases reject symlinks and multiple hard links without follow
     assert.equal(await readFile(target, "utf8"), "retained");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("same-process withStorageLock queues fairly past 2s without false storage_busy while preserving cross-process protection", { timeout: 15000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "hosted-local-fifo-"));
+  try {
+    const order: number[] = [];
+    let enteredFirst!: () => void;
+    const firstEntered = new Promise<void>(resolve => { enteredFirst = resolve; });
+
+    // Hold the lock for 2200ms (> default 2000ms cross-process timeout) inside the SAME process.
+    const first = withStorageLock(root, async () => {
+      order.push(0);
+      enteredFirst();
+      await new Promise(resolve => setTimeout(resolve, 2200));
+    });
+    await firstEntered;
+
+    // Concurrent same-process callers using default timeout must wait in FIFO order and succeed.
+    const waiters = [1, 2, 3, 4].map(id => withStorageLock(root, async () => {
+      order.push(id);
+      return id;
+    }));
+    const values = await Promise.all([first, ...waiters]);
+    assert.deepEqual(values.slice(1), [1, 2, 3, 4]);
+    assert.deepEqual(order, [0, 1, 2, 3, 4], "same-process waiters must execute in strict FIFO order");
+
+    // Cross-process contention must STILL fail promptly with storage_busy for all concurrent local callers.
+    const external = await holder(root, "transaction");
+    try {
+      assert.equal(external.message.owned, true);
+      const started = Date.now();
+      const results = await Promise.allSettled([
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+        withStorageLock(root, async () => assert.fail("must not enter while external host owns lock")),
+      ]);
+      const elapsed = Date.now() - started;
+      for (const r of results) {
+        assert.equal(r.status, "rejected");
+        assert.equal((r.reason as { code?: string }).code, "storage_busy");
+      }
+      assert.ok(elapsed < 4500, `concurrent local waiters under external contention should share timeout window, took ${elapsed}ms`);
+    } finally {
+      external.child.kill("SIGKILL");
+      await external.closed;
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

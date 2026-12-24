@@ -61,15 +61,22 @@ test("resolveDefaultFileHandler opens default formats in enabled plugins and fal
     { extensions: [".pisheet", ".xlsx"], mode: "default", kind: "hosted:@chengzhiyi/pi-sheets:editor", label: "Sheets" },
     { extensions: [".csv"], mode: "option", kind: "hosted:@chengzhiyi/pi-sheets:editor", label: "Sheets" },
   ]);
+  const stage3d = pluginWithHandlers("@chengzhiyi/pi-3d", "3D Stage", [
+    { extensions: [".pi3d", ".glb"], mode: "default", kind: "hosted:@chengzhiyi/pi-3d:editor", label: "3D Stage" },
+  ]);
   const storage = fakeStorage();
 
   // Plugin not installed / not enabled -> falls back to built-in Files viewer (null).
   assert.equal(resolveDefaultFileHandler([docs], "episodes/ep01/02-storyboard.excalidraw", storage), null);
+  assert.equal(resolveDefaultFileHandler([docs], "assets/characters/amo/amo-head.glb", storage), null);
 
   // Enabled default handler matches case-insensitively.
-  const matched = resolveDefaultFileHandler([excalidraw, docs, sheets], "episodes/ep01/02-storyboard.EXCALIDRAW", storage);
+  const matched = resolveDefaultFileHandler([excalidraw, docs, sheets, stage3d], "episodes/ep01/02-storyboard.EXCALIDRAW", storage);
   assert.equal(matched?.pluginId, "@chengzhiyi/pi-excalidraw");
   assert.equal(matched?.kind, "hosted:@chengzhiyi/pi-excalidraw:editor");
+  const matchedGlb = resolveDefaultFileHandler([excalidraw, docs, sheets, stage3d], "assets/characters/amo/amo-head.GLB", storage);
+  assert.equal(matchedGlb?.pluginId, "@chengzhiyi/pi-3d");
+  assert.equal(matchedGlb?.kind, "hosted:@chengzhiyi/pi-3d:editor");
 
   // Option-only formats (.md, .csv) stay in built-in Files viewer by default, while appearing in matchingFileHandlers.
   assert.equal(resolveDefaultFileHandler([excalidraw, docs, sheets], "episodes/ep01/01-beat.md", storage), null);

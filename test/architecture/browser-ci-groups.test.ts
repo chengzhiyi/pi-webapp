@@ -43,7 +43,7 @@ test("new files, nested paths and Windows separators cannot fall between groups"
 
 test("CI reuses hosted evidence, aggregates fail-closed, and only cancels obsolete PR checks", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.match(workflow, /'\["general","workspace","hosted","hosted-ui"\]' \|\| '\["general","workspace","hosted","hosted-ui","stress"\]'/);
+  assert.match(workflow, /needs\.changes\.outputs\.publish_intent == 'true' && '\["general","workspace","hosted","hosted-ui","stress"\]' \|\| '\["general","workspace","hosted","hosted-ui"\]'/);
   assert.match(workflow, /fail-fast: false/);
   assert.match(workflow, /PLAYWRIGHT_JSON_OUTPUT_NAME: \.ci\/browser\/report\.json/);
   assert.match(workflow, /playwright test --config=playwright\.ci\.config\.ts --reporter=line,json/);
@@ -103,8 +103,8 @@ test("publish avoids apt installs but keeps Chrome and exact tarball verificatio
   assert.match(publish, /PI_WEB_TEST_CHROME: 'true'/);
   assert.match(publish, /ref: \$\{\{ github.sha \}\}/);
   assert.doesNotMatch(publish, /npm run build:sentry|npm run verify:sentry|SENTRY_VERIFY_AUTH_TOKEN/);
-  assert.match(browser, /scripts\/verify\/verify-sentry-release\.mjs --telemetry-disabled/);
-  const stages = ["npm run build", "npm pack --ignore-scripts", "npm run verify:package", "node scripts/verify/verify-ci-chrome.mjs", "node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json", "node scripts/release/publish-verified-release.mjs"];
+  assert.match(browser, /scripts\/verify\/verify-package-release\.mjs --telemetry-disabled/);
+  const stages = ["npm run build", "npm pack --ignore-scripts", "npm run verify:package", "node scripts/verify/verify-ci-chrome.mjs", "node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json", "node scripts/release/publish-verified-release.mjs"];
   let previous = -1;
   for (const stage of stages) {
     const index = publish.indexOf(stage);

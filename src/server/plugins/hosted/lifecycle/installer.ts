@@ -70,11 +70,12 @@ export class HostedPluginInstaller {
     return { entry, release };
   }
   private async index(): Promise<InstallationIndex> {
-    const index = await readJson<InstallationIndex>(join(this.root, "installed.json"));
-    if (!index) {
-      if (await boundedRead(join(this.root, "installed.json"), 2 * 1024 * 1024)) throw new HostedPluginError("invalid_storage", "Null installation index; restore metadata before cleanup");
-      return { schema: 1, revision: 0, versions: {} };
-    }
+    const bytes = await boundedRead(join(this.root, "installed.json"), 2 * 1024 * 1024);
+    if (bytes === null) return { schema: 1, revision: 0, versions: {} };
+    let index: InstallationIndex | null;
+    try { index = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as InstallationIndex | null; }
+    catch { throw new HostedPluginError("invalid_storage", "Invalid JSON storage record; original bytes preserved"); }
+    if (!index) throw new HostedPluginError("invalid_storage", "Null installation index; restore metadata before cleanup");
     if (index.schema !== 1 || !Number.isSafeInteger(index.revision) || index.revision < 0 || !index.versions || typeof index.versions !== "object" || Array.isArray(index.versions)) throw new HostedPluginError("invalid_storage", "Invalid plugin installation index");
     for (const [id, versions] of Object.entries(index.versions)) {
       // Another host sharing this store (e.g. a dev host) may have installed a plugin this host's catalog
@@ -151,7 +152,12 @@ export class HostedPluginInstaller {
     await atomicJson(join(this.root, "installed.json"), index);
     await this.recoverCollection(index);
   }
-  async inventory(): Promise<{ revision: number; versions: Record<string, InstalledHostedVersion[]> }> {
+  async inventory(options?: { recover?: boolean }): Promise<{ revision: number; versions: Record<string, InstalledHostedVersion[]> }> {
+    if (options?.recover === false) {
+      // Lock-free atomic snapshot read of installed.json for read-only status polls (e.g. GET /api/hosted-plugins).
+      const index = await this.index();
+      return { revision: index.revision, versions: structuredClone(index.versions) };
+    }
     return withStorageLock(this.root, async () => { const index = await this.recoverLocked(); return { revision: index.revision, versions: structuredClone(index.versions) }; });
   }
   private trustedUrl(value: string, plugin: OfficialPlugin): URL {
@@ -224,7 +230,7 @@ export class HostedPluginInstaller {
         if (pkg.version !== expectedVersion || !isHostedPluginManifest(pkg.manifest) || !satisfiesHost(this.hostVersion, pkg.manifest.hostRange) || !plugin.requiredCapabilities.every(c => pkg.manifest.capabilities.includes(c))) throw new HostedPluginError("incompatible_plugin", "Archive version/capabilities differ from selected release");
         return await this.commitStaged(id, index, staging, pkg, integrity, signal);
       } finally { await rm(staging, { recursive: true, force: true }); }
-    }, 10_000);
+    });
   }
   /** Move a validated staging directory into the immutable store and index it. Caller holds the storage lock. */
   private async commitStaged(id: string, index: InstallationIndex, staging: string, pkg: HostedPackage, integrity: string, signal?: AbortSignal): Promise<HostedPackage> {
@@ -303,7 +309,7 @@ export class HostedPluginInstaller {
         sources[id] = { contentHash, version, versions: [...history] }; await atomicJson(sourcesPath, sources);
         return committed;
       } finally { await rm(staging, { recursive: true, force: true }); }
-    }, 10_000);
+    });
   }
   /** Versions minted locally by `installDevDirectory` (synthetic timestamp patches that must not block switching back to npm releases). */
   async devVersions(id: string): Promise<Set<string>> {
@@ -329,7 +335,7 @@ export class HostedPluginInstaller {
       if (history.size) sources[id] = { versions: [...history] };
       else delete sources[id];
       await atomicJson(sourcesPath, sources);
-    }, 10_000);
+    });
   }
   async load(id: string, version: string): Promise<HostedPackage> {
     const plugin = officialPlugin(id, this.catalog);

@@ -68,7 +68,15 @@ Disabling removes the module from the enabled browser catalog and rejects both i
 External Pi Web plugins appear with their runtime ownership described. Their switches are read-only: the current external Pi protocol does not expose independently safe runtime teardown. Use Packages & extensions to add/remove those Pi packages and reload resources. Hiding their browser entry must not masquerade as disabling their tools or background runtime. This page does not manage ordinary Pi extensions that have no Web manifest.
 
 Hosted protocol-v2 packages have a separate, explicit worker/state lifecycle and
-can be independently installed, updated, disabled and uninstalled. Compatible
+can be independently installed, updated, disabled and uninstalled. Hosted agent
+tools default to Pi SDK `deferred` exposure rather than declaring every installed
+plugin's full schema upfront: `HostedAgentAdapter` activates `tool_search`,
+publishes plugin catalog metadata as `ToolNamespace` for BM25 discovery, injects a
+compact `<hosted_plugins>` directory into `before_agent_start` for unloaded
+plugins, and eagerly activates a plugin's deferred tools for a session when the
+user opens a visible view (`workspace`/`editor`/`tool`, excluding background
+`controller` mounts) while keeping nested-call denial and detached
+read-only session restrictions intact). Compatible
 plugins do not follow every host patch release. Only actual protocol/data
 conflicts participate in host pair selection. A host update owns a reversible
 worker handoff lease, while the plugin broker continues to own data. Cancellation

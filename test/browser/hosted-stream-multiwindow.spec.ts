@@ -19,6 +19,7 @@ test("ORI-39 A05/A21: real SDK long stream and pending batch drain on old schema
     // Create the retained background session before mounting browser realms; switching a
     // mounted session is a separate view-close lifecycle, not part of this stream gate.
     await h.sessions.open(h.root, "new"); const second = h.sessions.session!;
+    h.integration.adapter.activatePluginTools(second.sessionManager.getSessionId(), pluginId);
     await h.sessions.open(h.root, { sessionId: h.sessionId });
     await page.goto(h.bridge.url); await h.open();
     const peer = await context.newPage(); await peer.goto(h.bridge.url); await h.open(peer);

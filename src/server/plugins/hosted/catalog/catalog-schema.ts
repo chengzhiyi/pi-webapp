@@ -9,7 +9,7 @@ import { stableVersion } from "./versions.ts";
 export interface CatalogEntry extends OfficialPlugin { policy: HostedPluginPolicy }
 
 /** Artwork keys the host ships. Anything else would be plugin-supplied markup, which the catalog never carries. */
-export const CATALOG_ICONS = ["drawing", "design", "video"] as const;
+export const CATALOG_ICONS = ["drawing", "design", "video", "spreadsheet", "stage3d", "document"] as const;
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const CAPABILITY = /^[a-z][a-z0-9.-]{0,79}$/;
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
@@ -148,7 +148,7 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
   r.subset(contributes.toolViews, toolNames, `${path}.contribution.toolViews`, "tools");
   const policy: HostedPluginPolicy = { tools: tools as Record<string, string>, readonlyActions, actions, checkpointActions, contribution: contributes };
   if (p.browser !== undefined) {
-    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "media", "frames", "allow"] : ["wasm", "media"], []);
+    const browser = r.object(p.browser, `${path}.browser`, reviewed ? ["wasm", "media", "frames", "allow"] : ["wasm", "media", "allow"], []);
     if (browser.wasm !== undefined && typeof browser.wasm !== "boolean") r.fail(`${path}.browser.wasm`, "must be a boolean");
     if (browser.media !== undefined && typeof browser.media !== "boolean") r.fail(`${path}.browser.media`, "must be a boolean");
     policy.browser = {

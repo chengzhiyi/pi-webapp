@@ -56,10 +56,47 @@ export function VideoArtwork() {
   </svg>;
 }
 
+export function SpreadsheetArtwork() {
+  return <svg viewBox="0 0 174 88" width="174" height="88" aria-hidden="true" fill="none">
+    <DraftGrid />
+    <path d="M36 18h112a6 6 0 0 1 6 6v46a6 6 0 0 1-6 6H36Z" fill="currentColor" fillOpacity=".1" />
+    <rect x="20" y="12" width="122" height="58" rx="6" fill="var(--guide-paper)" />
+    <rect x="20.5" y="12.5" width="121" height="57" rx="5.5" stroke="currentColor" strokeOpacity=".36" />
+    <path d="M21 26h120M21 41h120M21 56h120M56 26v44M98 26v44" stroke="currentColor" strokeOpacity=".26" />
+    <rect x="28" y="17" width="32" height="4" rx="2" fill="currentColor" fillOpacity=".35" />
+    <rect x="62" y="31" width="28" height="5" rx="2" fill="currentColor" fillOpacity=".18" />
+    <rect x="104" y="46" width="26" height="5" rx="2" fill="currentColor" fillOpacity=".24" />
+  </svg>;
+}
+
+export function Stage3dArtwork() {
+  return <svg viewBox="0 0 174 88" width="174" height="88" aria-hidden="true" fill="none">
+    <DraftGrid />
+    <ellipse cx="87" cy="68" rx="44" ry="8" fill="currentColor" fillOpacity=".1" />
+    <path d="M87 16 121 35v28L87 80 53 63V35l34-19Z" fill="var(--guide-paper)" stroke="currentColor" strokeWidth="1.4" strokeOpacity=".58" strokeLinejoin="round" />
+    <path d="M87 80V53m34-18-34 18-34-18" stroke="currentColor" strokeWidth="1.3" strokeOpacity=".48" strokeLinejoin="round" />
+    <path d="M87 16 121 35 87 53 53 35 87 16Z" fill="currentColor" fillOpacity=".1" />
+  </svg>;
+}
+
+export function DocumentArtwork() {
+  return <svg viewBox="0 0 174 88" width="174" height="88" aria-hidden="true" fill="none">
+    <DraftGrid />
+    <path d="M44 17h94a6 6 0 0 1 6 6v47a6 6 0 0 1-6 6H44Z" fill="currentColor" fillOpacity=".1" />
+    <rect x="30" y="11" width="104" height="62" rx="6" fill="var(--guide-paper)" />
+    <rect x="30.5" y="11.5" width="103" height="61" rx="5.5" stroke="currentColor" strokeOpacity=".36" />
+    <rect x="42" y="21" width="40" height="5" rx="2.5" fill="currentColor" fillOpacity=".4" />
+    <path d="M42 35h78M42 44h70M42 53h74M42 62h48" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeOpacity=".42" />
+  </svg>;
+}
+
 export const LAUNCHER_ARTWORK = {
   drawing: DrawingArtwork,
   design: DesignArtwork,
   video: VideoArtwork,
+  spreadsheet: SpreadsheetArtwork,
+  stage3d: Stage3dArtwork,
+  document: DocumentArtwork,
 } satisfies Record<NonNullable<HostedPluginCard["icon"]>, ComponentType>;
 
 /** Prefers plugin-owned verified SVG artwork; falls back to legacy host artwork keys for older packages. */

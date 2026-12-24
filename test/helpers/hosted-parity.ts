@@ -107,6 +107,9 @@ export async function hostedParity(page: Page, options: { width?: number; locale
   host.models = () => [{ provider: model.provider, id: model.id, name: model.name }];
   let invocation = 0;
   const tool = async (name: string, args: Record<string, any>, expectError = false) => {
+    if (!expectError && retained.getAllTools().find(t => t.name === name)?.exposure === "deferred" && !retained.getActiveToolNames().includes(name)) {
+      integration.adapter.activatePluginTools(sessionId, pluginId);
+    }
     const callId = `parity-${++invocation}`; let stage = 0;
     retained.agent.streamFunction = async model => {
       const first = stage++ === 0;

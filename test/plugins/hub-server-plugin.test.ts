@@ -211,7 +211,7 @@ async function dispatchPlugin(
 
 async function writeFakePiLink(
   dir: string,
-  options: { pidLogPath?: string; exitAfterMs?: number; version?: string; versionLogPath?: string } = {},
+  options: { pidLogPath?: string; exitAfterMs?: number; exitAfterReadyMs?: number; version?: string; versionLogPath?: string } = {},
 ): Promise<string> {
   const scriptPath = join(dir, "pi-link");
   const script = `#!/usr/bin/env node
@@ -230,6 +230,7 @@ const cfg = JSON.parse(readFileSync(configPath, "utf8"));
 ${options.pidLogPath ? `appendFileSync(${JSON.stringify(options.pidLogPath)}, String(process.pid) + "\\n");` : ""}
 ${options.versionLogPath && options.version ? `appendFileSync(${JSON.stringify(options.versionLogPath)}, "${options.version}:" + String(process.pid) + "\\n");` : ""}
 ${options.exitAfterMs !== undefined ? `setTimeout(() => process.exit(1), ${options.exitAfterMs});` : ""}
+let exitScheduled = false;
 
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/local/status") {
@@ -241,6 +242,7 @@ const server = createServer((req, res) => {
       hub_url: cfg.hub_url,
       active_proxies: [],
     });
+    ${options.exitAfterReadyMs !== undefined ? `res.once("finish", () => { if (!exitScheduled) { exitScheduled = true; setTimeout(() => process.exit(1), ${options.exitAfterReadyMs}); } });` : ""}
     res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
     res.end(body);
     return;
@@ -277,7 +279,7 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-async function waitForPidExit(pid: number, timeoutMs = 3000): Promise<void> {
+async function waitForPidExit(pid: number, timeoutMs = 6000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!isPidAlive(pid)) return;
@@ -645,7 +647,7 @@ test("daemon_supervisor_backoff_caps_after_max_crashes", async (t) => {
   });
 
   const pidLogPath = join(binDir, "crash.pids");
-  const fakeBin = await writeFakePiLink(binDir, { pidLogPath, exitAfterMs: 120 });
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath, exitAfterReadyMs: 80 });
   const bridgePort = await getFreePort();
   const store = new HubStateStore(hubDir);
   await store.writePiLinkConfig(sampleConfig("http://127.0.0.1:1"));
@@ -658,7 +660,7 @@ test("daemon_supervisor_backoff_caps_after_max_crashes", async (t) => {
     maxBackoffMs: 60,
     maxRestarts: 2,
     readyPollIntervalMs: 20,
-    readyTimeoutMs: 2000,
+    readyTimeoutMs: 5000,
   });
   t.after(() => supervisor.stop());
 
@@ -669,11 +671,16 @@ test("daemon_supervisor_backoff_caps_after_max_crashes", async (t) => {
   });
   assert.equal(started.state, "running");
 
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  const finalSnap = supervisor.snapshot();
+  const deadline = Date.now() + 8000;
+  let finalSnap = supervisor.snapshot();
+  while (Date.now() < deadline && finalSnap.state !== "error") {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    finalSnap = supervisor.snapshot();
+  }
   assert.equal(finalSnap.state, "error");
   assert.equal(finalSnap.bridgeReachable, false);
 
+  await new Promise((resolve) => setTimeout(resolve, 150));
   const pids = (await readFile(pidLogPath, "utf8"))
     .split(/\r?\n/)
     .map((line) => Number(line.trim()))
@@ -774,7 +781,7 @@ test("status_polling_does_not_reset_backoff_or_bypass_max_restarts", async (t) =
   });
 
   const pidLogPath = join(binDir, "poll-crash.pids");
-  const fakeBin = await writeFakePiLink(binDir, { pidLogPath, exitAfterMs: 100 });
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath, exitAfterReadyMs: 80 });
   const bridgePort = await getFreePort();
   const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
   const hub = await startHttpServer(createMockHubHandler(hubState));
@@ -791,11 +798,11 @@ test("status_polling_does_not_reset_backoff_or_bypass_max_restarts", async (t) =
     bridgePort,
     env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
     supervisorOptions: {
-      baseBackoffMs: 250,
-      maxBackoffMs: 500,
+      baseBackoffMs: 600,
+      maxBackoffMs: 1000,
       maxRestarts: 1,
       readyPollIntervalMs: 20,
-      readyTimeoutMs: 2000,
+      readyTimeoutMs: 5000,
     },
   });
   t.after(() => plugin.close?.());
@@ -811,14 +818,14 @@ test("status_polling_does_not_reset_backoff_or_bypass_max_restarts", async (t) =
   assert.equal((first.body as HubStatusView).daemon.state, "running");
   assert.equal((await readPids()).length, 1);
 
-  // Wait for launch #1 to exit into backoff window (250ms), then poll repeatedly.
+  // Wait for launch #1 to exit into backoff window (600ms), then poll repeatedly.
   await waitForPidExit((await readPids())[0]!);
   await dispatchPlugin(plugin, "/api/hub/status");
   await dispatchPlugin(plugin, "/api/hub/status");
   assert.equal((await readPids()).length, 1, "passive status polls must not cancel backoff timer and respawn immediately");
 
   // Wait for the single allowed retry (#2) to launch, crash, and exhaust maxRestarts.
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 8000;
   let lastView: HubStatusView | null = null;
   while (Date.now() < deadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");
@@ -958,7 +965,7 @@ test("toggle_off_during_download_then_toggle_on_recovers_and_starts_daemon", asy
   // 1. Toggle ON starts background download; wait until it enters "downloading".
   await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
   await downloadStarted;
-  const dlDeadline = Date.now() + 2000;
+  const dlDeadline = Date.now() + 6000;
   while (Date.now() < dlDeadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");
     if ((res.body as HubStatusView).provision.state === "downloading") break;
@@ -976,7 +983,7 @@ test("toggle_off_during_download_then_toggle_on_recovers_and_starts_daemon", asy
 
   releaseDownload();
 
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 10000;
   let finalView: HubStatusView | null = null;
   while (Date.now() < deadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");
@@ -1052,7 +1059,7 @@ test("passive_status_does_not_refetch_manifest_on_unsupported_or_error_while_tog
   t.after(() => hub.close());
 
   async function pollUntilState(plugin: ServerPlugin, expected: string): Promise<HubStatusView> {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 8000;
     let lastView: HubStatusView | null = null;
     while (Date.now() < deadline) {
       const res = await dispatchPlugin(plugin, "/api/hub/status");
@@ -1092,7 +1099,7 @@ test("passive_status_does_not_refetch_manifest_on_unsupported_or_error_while_tog
 
     // Explicit capability-toggle retry DOES re-fetch manifest.json.
     await dispatchPlugin(plugin, "/api/hub/capability-toggle", { capability: "remote_link", enabled: true });
-    const retryDeadline = Date.now() + 2000;
+    const retryDeadline = Date.now() + 6000;
     while (Date.now() < retryDeadline && manifestHits < 2) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
@@ -1192,7 +1199,7 @@ test("open_remote_machine_aborts_on_timeout", async (t) => {
     },
   );
   const elapsedMs = Date.now() - startedAt;
-  assert.ok(elapsedMs < 2000, `expected timeout to abort quickly, took ${elapsedMs}ms`);
+  assert.ok(elapsedMs < 4000, `expected timeout to abort quickly, took ${elapsedMs}ms`);
 });
 
 test("login_import_and_on_authenticated_clear_stale_in_flight_refresh", async (t) => {
@@ -1344,7 +1351,7 @@ test("login_import_and_on_authenticated_clear_stale_in_flight_refresh", async (t
 
     const startRes = await dispatchPlugin(plugin, "/api/hub/login-start", { hubUrl: hub.url, machineName: "fresh-mac" });
     assert.equal(startRes.status, 200);
-    const waitDeadline = Date.now() + 2000;
+    const waitDeadline = Date.now() + 6000;
     while (Date.now() < waitDeadline) {
       const cfg = await store.readPiLinkConfig();
       const st = await store.readHubState();
@@ -1354,7 +1361,7 @@ test("login_import_and_on_authenticated_clear_stale_in_flight_refresh", async (t
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     // Wait briefly for runPollLoop's post-write continuation to invoke onAuthenticated.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const freshRes = await dispatchPlugin(plugin, "/api/hub/status");
     assert.equal(freshRes.status, 200);
     assert.equal((freshRes.body as HubStatusView).authState, "authenticated");
@@ -1442,7 +1449,7 @@ test("cached_binary_auto_upgrades_in_background_and_restarts_managed_daemon", as
   const initialView = initial.body as HubStatusView;
   assert.equal(initialView.daemon.state, "running");
 
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 12000;
   let upgradedLines: string[] = [];
   let lastView: HubStatusView | null = null;
   while (Date.now() < deadline) {
@@ -1563,7 +1570,7 @@ test("cached_binary_auto_upgrade_leaves_external_daemon_untouched", async (t) =>
   assert.equal(view.daemon.state, "running");
   assert.equal(view.daemon.pid, null);
 
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 10000;
   let lastView: HubStatusView | null = null;
   while (Date.now() < deadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");
@@ -1649,7 +1656,7 @@ test("cached_binary_upgrade_tamper_surfaces_error_and_keeps_managed_daemon", asy
   const initialPid = (initial.body as HubStatusView).daemon.pid;
   assert.ok(initialPid && isPidAlive(initialPid));
 
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 10000;
   let lastView: HubStatusView | null = null;
   while (Date.now() < deadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");

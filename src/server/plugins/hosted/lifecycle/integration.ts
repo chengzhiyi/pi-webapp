@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
+import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
@@ -78,7 +78,13 @@ export class HostedPluginIntegration {
         // Bindings are created by trusted SDK/TUI factories, including during construction
         // before a candidate is retained. Actual execution always revalidates retained scope.
         const policy = options.policy?.(id, scope);
-        return { ...policy, enabled: !this.recovery.has(id) && this.manager.tools.some(t => t.pluginId === id) && policy?.enabled !== false };
+        return { ...policy, exposure: policy?.exposure ?? "deferred", enabled: !this.recovery.has(id) && this.manager.tools.some(t => t.pluginId === id) && policy?.enabled !== false };
+      },
+      namespace: id => {
+        const entry = this.manager?.installer.catalog.find(plugin => plugin.id === id);
+        if (!entry) return { name: id };
+        const description = entry.description.en?.trim() || entry.description.zh?.trim();
+        return description ? { name: entry.name, description } : { name: entry.name };
       },
       invoke: async (id, request, signal) => {
         signal?.throwIfAborted();
@@ -113,12 +119,13 @@ export class HostedPluginIntegration {
           if (!descriptors) throw new Error("Committed runtime descriptors missing");
           this.verifyTools(id, descriptors);
           if (active.enabled) {
-            const pkg = await this.manager.installer.load(id, active.version);
-            const declarative = isDeclarativeFrontend(pkg.manifest.frontend);
+            const manifest = (this.manager.servedManifest(id) as HostedPluginManifest | null)
+              ?? (await this.manager.installer.load(id, active.version)).manifest;
+            const declarative = isDeclarativeFrontend(manifest.frontend);
             this.documents.set(id, {
               mode: declarative ? "declarative" : "iframe",
-              ...(!declarative && "document" in pkg.manifest.frontend ? { document: pkg.manifest.frontend.document.replace(/^\.\//, ""), controller: pkg.manifest.frontend.controller.replace(/^\.\//, "") } : {}),
-              secrets: declaredSecrets(pkg.manifest),
+              ...(!declarative && "document" in manifest.frontend ? { document: manifest.frontend.document.replace(/^\.\//, ""), controller: manifest.frontend.controller.replace(/^\.\//, "") } : {}),
+              secrets: declaredSecrets(manifest),
             });
           } else this.documents.delete(id);
           this.adapter.change(id, descriptors);
@@ -174,6 +181,9 @@ export class HostedPluginIntegration {
         if (input.operation === "register") this.generation(input.pluginId, input.generation);
         const coordinator = this.coordinator(input.pluginId);
         const reply = await coordinator.handle(input, this.viewScope(scope));
+        if (input.operation === "register" && input.kind !== "controller") {
+          this.adapter.activatePluginTools(scope.sessionId, input.pluginId);
+        }
         if (["discard", "close", "recover", "cancel-initialization"].includes(input.operation)) {
           const unblocked = !coordinator.hasActiveViews() && (this.devWatcher?.invalidateIfBlocked(input.pluginId) ?? false);
           if (unblocked || input.operation === "discard" || input.operation === "recover") this.options.changed?.();

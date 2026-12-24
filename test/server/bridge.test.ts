@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
+import { WorkspaceRegistry } from "../../src/server/workspaces/workspaces.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { Event } from "@sentry/core";
+import type { DiagnosticEventPayload } from "../../src/contracts/telemetry.ts";
 
 const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 
@@ -127,19 +130,24 @@ test('resume is an authenticated control action that never calls the user-messag
   } finally { await bridge.close(); }
 });
 
-test("telemetry config is authenticated; unexpected request errors preserve status and carry correlated Sentry IDs", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("telemetry config is authenticated; CSP stays self-only; unexpected request errors carry correlated IDs and browser reports are forwarded", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() { throw new Error("send failed token=private"); }, abort() {}, async newSession() {} }, webRoot, telemetry);
   try {
     const url = new URL(bridge.url);
-    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin, "X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Operation-ID": "550e8400-e29b-41d4-a716-446655440001" };
     assert.equal((await fetch(`${url.origin}/api/telemetry/config`)).status, 401);
     const config = await fetch(`${url.origin}/api/telemetry/config`, { headers });
-    assert.equal((await config.json()).dsn, "https://public@example.com/12");
-    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self' https:\/\/example.com;/);
+    const configJson = await config.json();
+    assert.equal(configJson.enabled, true);
+    assert.equal(configJson.dsn, undefined);
+    assert.match(config.headers.get("content-security-policy")!, /connect-src 'self';/);
     const response = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "private prompt" }) });
     assert.equal(response.status, 400);
     const error = await response.json();
@@ -149,17 +157,36 @@ test("telemetry config is authenticated; unexpected request errors preserve stat
     assert.equal(error.errorCode, "unexpected_error");
     const invalid = await fetch(`${url.origin}/api/message`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", text: "" }) });
     assert.equal((await invalid.json()).errorCode, "validation_error");
+    const reportResp = await fetch(`${url.origin}/api/telemetry/report`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        error_name: "TypeError",
+        error_message: "boom at /Users/alice/secret.ts",
+        stage: "global",
+        diagnostic: { prompt: "must-strip", route: "/api/session" },
+      }),
+    });
+    assert.equal(reportResp.status, 202);
+    assert.equal((await reportResp.json()).accepted, true);
     assert.equal((await fetch(`${url.origin}/assets/app.js.map`)).status, 404);
+    await telemetry.flush();
   } finally { await bridge.close(); }
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events.length, 2);
+  assert.equal(events[0]?.diagnostic.operationId, "550e8400-e29b-41d4-a716-446655440001");
+  assert.equal(events[1]?.side, "browser");
   assert.ok(!JSON.stringify(events).includes("private prompt"));
+  assert.ok(!JSON.stringify(events).includes("/Users/alice"));
+  assert.ok(!JSON.stringify(events).includes("must-strip"));
 });
 
-test("directory validation returns validation_error without Sentry events; filesystem failures remain reported", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+test("directory validation returns validation_error without diagnostic events; filesystem failures remain reported", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const directory = await mkdtemp(join(tmpdir(), "pi-directory-validation-"));
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, webRoot, telemetry);
@@ -186,15 +213,69 @@ test("directory validation returns validation_error without Sentry events; files
     const error = await failure.json();
     assert.equal(error.errorCode, "unexpected_error");
     assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
   assert.equal(events.length, 1);
-  assert.equal(events[0]?.contexts?.diagnostic?.route, "/api/directory/list");
+  assert.equal(events[0]?.diagnostic.route, "/api/directory/list");
+});
+
+test("workspace add path validation returns validation_error without diagnostic events; filesystem failures remain reported", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
+  });
+  const directory = await mkdtemp(join(tmpdir(), "pi-workspace-validation-"));
+  const filePath = join(directory, "not-a-directory.txt");
+  await writeFile(filePath, "plain file");
+  const registry = new WorkspaceRegistry(join(directory, "workspaces.json"));
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    async addWorkspace(path, create) { await registry.add(path, create); },
+  }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const request = (body: object) => fetch(`${url.origin}/api/workspace/add`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a", ...body }) });
+    for (const [body, message] of [
+      [{ path: ".", create: false }, "请输入完整的目录路径"],
+      [{ path: "relative/workspace", create: false }, "请输入完整的目录路径"],
+      [{ path: `${directory}\0invalid`, create: false }, "请输入完整的目录路径"],
+      [{ path: filePath, create: false }, "路径不是目录"],
+    ] as const) {
+      const response = await request(body);
+      assert.equal(response.status, 400);
+      const error = await response.json();
+      assert.equal(error.error, message);
+      assert.equal(error.errorCode, "validation_error");
+      assert.equal(error.errorId, undefined);
+    }
+    await telemetry.flush();
+    assert.equal(events.length, 0);
+    const failure = await request({ path: join(directory, "missing"), create: false });
+    assert.equal(failure.status, 400);
+    const error = await failure.json();
+    assert.equal(error.errorCode, "unexpected_error");
+    assert.match(error.errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
+  } finally { await bridge.close(); await rm(directory, { recursive: true, force: true }); }
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.diagnostic.route, "/api/workspace/add");
 });
 
 test("plugin execution errors never upload unquoted user input", async () => {
-  const events: Event[] = [];
-  const telemetry = new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "true", PI_WEB_SENTRY_DSN: "https://public@example.com/12" }, monitor: false,
-    transport: () => ({ send: async (envelope) => { for (const [h, e] of envelope[1]) if (h.type === "event") events.push(e as Event); return { statusCode: 200 }; }, flush: async () => true }),
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
   });
   const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {},
     async invokePluginAction(_sessionId, _pluginId, _action, input) { throw new Error(`Cannot process ${(input as { text: string }).text}`); },
@@ -207,6 +288,7 @@ test("plugin execution errors never upload unquoted user input", async () => {
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).errorId, /^[a-f0-9]{32}$/);
+    await telemetry.flush();
   } finally { await bridge.close(); }
   assert.equal(events.length, 1);
   assert.ok(!JSON.stringify(events).includes("my private unquoted draft"));
@@ -929,4 +1011,400 @@ test("proxied/remote directory requests fall back to web browse and reject host-
     assert.deepEqual(await quickChat.json(), { accepted: true, sessionId: "scratch-session-1" });
     assert.equal(quickChats, 1);
   } finally { await bridge.close(); }
+});
+
+test("workspace-assets blobs and workflow-jobs routes enforce Origin, Content-Type, restart barrier, and safe URI decoding", async () => {
+  const payload = Buffer.from("verified-blob-bytes", "utf8");
+  const hash = createHash("sha256").update(payload).digest("hex");
+  let releaseRestart: (() => void) | undefined;
+  let restartEnteredResolve: (() => void) | undefined;
+  const restartEntered = new Promise<void>(resolve => { restartEnteredResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async putWorkspaceBlob(sha, _sessionId, bytes) {
+        return { ok: true, sha256: sha, bytes: bytes.length };
+      },
+      async workflowJobDispatch(input) {
+        return { jobId: "wfjob_ok", input };
+      },
+      async workflowJobStatus(jobId) {
+        return { jobId, state: "running" };
+      },
+      async workflowJobCancel(jobId) {
+        return { jobId, state: "cancelled" };
+      },
+    },
+    selfUpdate: {
+      async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true }; },
+      async runningVersion() { return "0.1.0"; },
+      async prepare() { return { version: "0.2.0", launcher: "/validated/launcher.mjs" }; },
+      async requestRestart() {
+        restartEnteredResolve?.();
+        await new Promise<void>(resolve => { releaseRestart = resolve; });
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const auth = { Authorization: `Bearer ${url.hash.slice(1)}` };
+    const sameOriginJson = { ...auth, "Content-Type": "application/json", Origin: url.origin };
+
+    // 1. Foreign Origin is rejected with 403 on all 3 POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: "https://evil.example", "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...sameOriginJson, Origin: "https://evil.example" },
+      body: JSON.stringify({}),
+    })).status, 403);
+
+    // 2. Non-JSON Content-Type is rejected with 415 on JSON workflow-jobs POST endpoints
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 415);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "text/plain" },
+      body: "{}",
+    })).status, 415);
+
+    // 3. Valid requests succeed (binary blob upload + JSON workflow-jobs)
+    const blobOk = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    });
+    assert.equal(blobOk.status, 200);
+    assert.deepEqual(await blobOk.json(), { ok: true, sha256: hash, bytes: payload.length });
+
+    const dispatchOk = await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    });
+    assert.equal(dispatchOk.status, 200);
+
+    const cancelOk = await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(cancelOk.status, 200);
+
+    // 4. Malformed percent-encoding returns 400 (never 500)
+    const badStatus = await fetch(`${url.origin}/api/workflow-jobs/%E0%A4%A`, { headers: auth });
+    assert.equal(badStatus.status, 400);
+    const badCancel = await fetch(`${url.origin}/api/workflow-jobs/%ZZ/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    });
+    assert.equal(badCancel.status, 400);
+
+    // 5. Restart draining barrier returns 409 on all 3 POST endpoints
+    const updatePromise = fetch(`${url.origin}/api/update`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ sessionId: "session-a" }),
+    });
+    await restartEntered;
+
+    assert.equal((await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      method: "POST",
+      headers: { ...auth, Origin: url.origin, "Content-Type": "application/octet-stream" },
+      body: payload,
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/dispatch`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({ pluginId: "@example/a", action: "run" }),
+    })).status, 409);
+    assert.equal((await fetch(`${url.origin}/api/workflow-jobs/wfjob_1/cancel`, {
+      method: "POST",
+      headers: sameOriginJson,
+      body: JSON.stringify({}),
+    })).status, 409);
+
+    releaseRestart?.();
+    assert.equal((await updatePromise).status, 202);
+  } finally {
+    releaseRestart?.();
+    await bridge.close();
+  }
+});
+
+test("GET /api/workspace-assets/blobs/:hash destroys stream and closes FileHandle when client aborts mid-download", async () => {
+  const hash = "a".repeat(64);
+  let streamDestroyed = false;
+  let handleClosed = false;
+  let handleClosedResolve: (() => void) | undefined;
+  const handleClosedPromise = new Promise<void>(resolve => { handleClosedResolve = resolve; });
+
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      async inventory() { return {}; },
+      async manage() { return {}; },
+      async action() { return {}; },
+      async views() { return {}; },
+      async asset() { return null; },
+      async openWorkspaceBlob() {
+        let pushedFirst = false;
+        const stream = new Readable({
+          read() {
+            if (!pushedFirst) {
+              pushedFirst = true;
+              this.push(Buffer.alloc(1024, 0x41));
+            }
+            // Hold open to simulate an in-flight large blob download
+          },
+          destroy(_err, cb) {
+            streamDestroyed = true;
+            cb(null);
+          },
+        });
+        const fakeHandle = {
+          createReadStream: () => stream,
+          close: async () => {
+            handleClosed = true;
+            handleClosedResolve?.();
+          },
+        };
+        return {
+          handle: fakeHandle as never,
+          size: 1024 * 1024,
+          mime: "application/octet-stream",
+        };
+      },
+    },
+  }, webRoot);
+
+  try {
+    const url = new URL(bridge.url);
+    const controller = new AbortController();
+    const res = await fetch(`${url.origin}/api/workspace-assets/blobs/${hash}`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    const firstChunk = await reader.read();
+    assert.equal(firstChunk.done, false);
+
+    // Abort mid-download
+    controller.abort();
+    await reader.cancel().catch(() => {});
+
+    await Promise.race([
+      handleClosedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for FileHandle.close()")), 2000)),
+    ]);
+    assert.equal(streamDestroyed, true, "read stream must be destroyed on client abort");
+    assert.equal(handleClosed, true, "FileHandle must be closed on client abort");
+  } finally {
+    await bridge.close();
+  }
+});
+
+async function writeFakeWebBuild(
+  dir: string,
+  options: {
+    chunks: Record<string, string>;
+    manifestFiles?: string[];
+    extraFiles?: Record<string, string>;
+    html?: string;
+  },
+): Promise<void> {
+  await mkdir(join(dir, "assets"), { recursive: true });
+  await mkdir(join(dir, ".vite"), { recursive: true });
+  await writeFile(join(dir, "index.html"), options.html ?? "<!doctype html><html><head></head><body><div id=\"root\"></div></body></html>");
+  await writeFile(join(dir, "assets/app.js"), "console.log('app');");
+  const manifest: Record<string, { file: string }> = {};
+  for (const [name, content] of Object.entries(options.chunks)) {
+    const rel = `assets/${name}`;
+    const full = join(dir, rel);
+    await mkdir(join(full, ".."), { recursive: true });
+    await writeFile(full, content);
+    if (!options.manifestFiles || options.manifestFiles.includes(rel)) {
+      manifest[rel] = { file: rel };
+    }
+  }
+  for (const [rel, content] of Object.entries(options.extraFiles ?? {})) {
+    const full = join(dir, rel);
+    await mkdir(join(full, ".."), { recursive: true });
+    await writeFile(full, content);
+  }
+  await writeFile(join(dir, ".vite/manifest.json"), JSON.stringify(manifest));
+}
+
+async function swapWebDir(staging: string, target: string): Promise<void> {
+  const backup = `${target}.prev-${Date.now()}`;
+  await rename(target, backup);
+  await rename(staging, target);
+  await rm(backup, { recursive: true, force: true });
+}
+
+test("bridge refreshes static asset inventory after webRoot is atomically swapped by a rebuild", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-web-rebuild-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  await writeFakeWebBuild(distDir, {
+    html: "<!doctype html><html><head><link rel=\"modulepreload\" href=\"/assets/preload-helper-OLD12345.js\"></head><body></body></html>",
+    chunks: {
+      "preload-helper-OLD12345.js": "export const v = 1;",
+      "nested/logo.png": "png-v1",
+    },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir);
+  try {
+    const url = new URL(bridge.url);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-OLD12345.js`)).status, 200);
+    assert.equal((await fetch(`${url.origin}/assets/nested/logo.png`)).status, 200);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-NEW67890.js`)).status, 404);
+
+    await writeFakeWebBuild(stagingDir, {
+      html: "<!doctype html><html><head><link rel=\"modulepreload\" href=\"/assets/preload-helper-NEW67890.js\"></head><body></body></html>",
+      chunks: {
+        "preload-helper-NEW67890.js": "export const v = 2;",
+        "bootstrap-NEW11111.js": "export const boot = 2;",
+        "bootstrap.css": "body { color: #111; }",
+        "nested/logo-v2.svg": "<svg/>",
+      },
+      extraFiles: {
+        "assets/preload-helper-NEW67890.js.map": "{\"version\":3}",
+        "secret.js": "secret",
+      },
+    });
+    await swapWebDir(stagingDir, distDir);
+
+    const htmlRes = await fetch(`${url.origin}/`);
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /preload-helper-NEW67890\.js/);
+
+    const preloadRes = await fetch(`${url.origin}/assets/preload-helper-NEW67890.js`);
+    assert.equal(preloadRes.status, 200);
+    assert.equal(await preloadRes.text(), "export const v = 2;");
+    assert.equal(preloadRes.headers.get("cache-control"), "private, max-age=31536000, immutable");
+
+    const bootRes = await fetch(`${url.origin}/assets/bootstrap-NEW11111.js`);
+    assert.equal(bootRes.status, 200);
+    assert.equal(await bootRes.text(), "export const boot = 2;");
+
+    const cssRes = await fetch(`${url.origin}/assets/bootstrap.css`);
+    assert.equal(cssRes.status, 200);
+    assert.equal(cssRes.headers.get("cache-control"), "no-store");
+
+    const svgRes = await fetch(`${url.origin}/assets/nested/logo-v2.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers.get("content-type") ?? "", /image\/svg\+xml/);
+
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-OLD12345.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/preload-helper-NEW67890.js.map`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
+    assert.equal((await fetch(`${url.origin}/assets/../secret.js`)).status, 404);
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("bridge returns 404 without diagnostic errors when a removed old-build chunk is requested first after rebuild", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { events.push(...batch); return true; },
+  });
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-stale-chunk-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  await writeFakeWebBuild(distDir, {
+    chunks: { "old-chunk-AAA11111.js": "export const old = 1;" },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    await writeFakeWebBuild(stagingDir, {
+      chunks: { "new-chunk-BBB22222.js": "export const fresh = 2;" },
+    });
+    await swapWebDir(stagingDir, distDir);
+
+    // Hit the now-deleted old chunk BEFORE any new-chunk miss has refreshed the cache.
+    const staleRes = await fetch(`${url.origin}/assets/old-chunk-AAA11111.js`);
+    assert.equal(staleRes.status, 404);
+
+    const freshRes = await fetch(`${url.origin}/assets/new-chunk-BBB22222.js`);
+    assert.equal(freshRes.status, 200);
+    assert.equal(await freshRes.text(), "export const fresh = 2;");
+
+    await telemetry.flush();
+    assert.equal(events.length, 0, "removed old-build asset must return 404 without reporting a 500 diagnostic");
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("bridge survives transient ENOENT gap during atomic webRoot swap without 500 or cache poisoning", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-bridge-swap-gap-"));
+  const distDir = join(root, "dist");
+  const stagingDir = join(root, "staging");
+  const backupDir = join(root, "backup");
+  await writeFakeWebBuild(distDir, {
+    html: "<!doctype html><html><head></head><body>v1</body></html>",
+    chunks: { "chunk-AAA11111.js": "export const v = 1;" },
+  });
+  await writeFakeWebBuild(stagingDir, {
+    html: "<!doctype html><html><head></head><body>v2</body></html>",
+    chunks: { "chunk-BBB22222.js": "export const v = 2;" },
+  });
+  const bridge = await startBridge({ ...capabilities, snapshot: fixture, send() {}, abort() {}, async newSession() {} }, distDir);
+  try {
+    const url = new URL(bridge.url);
+    await rename(distDir, backupDir);
+    const finishSwap = new Promise<void>((resolve, reject) => {
+      setTimeout(() => {
+        rename(stagingDir, distDir).then(resolve, reject);
+      }, 20);
+    });
+    const [rootRes, chunkRes] = await Promise.all([
+      fetch(`${url.origin}/`),
+      fetch(`${url.origin}/assets/chunk-BBB22222.js`),
+      finishSwap,
+    ]);
+    assert.equal(rootRes.status, 200);
+    assert.match(await rootRes.text(), /v2/);
+    assert.equal(chunkRes.status, 200);
+    assert.equal(await chunkRes.text(), "export const v = 2;");
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

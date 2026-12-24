@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { refreshBrowserTelemetry } from "#client/app/telemetry/telemetry.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import type { SettingsSectionProps } from "#contracts/workbench.ts";
 import { textFor } from "#ui/locale/preference.ts";
@@ -99,6 +100,7 @@ export interface HubSettingsViewProps {
   onReopenAuth: (url: string) => void;
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
+  onToggleDiagnostics?: (enabled: boolean) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
@@ -118,6 +120,7 @@ export function HubSettingsView({
   onReopenAuth,
   onLogout,
   onToggleRemoteLink,
+  onToggleDiagnostics,
   onOpenMachine,
 }: HubSettingsViewProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
@@ -307,6 +310,7 @@ export function HubSettingsView({
           onRefresh={onRefresh}
           onLogout={onLogout}
           onToggleRemoteLink={onToggleRemoteLink}
+          onToggleDiagnostics={onToggleDiagnostics}
           onOpenMachine={onOpenMachine}
         />
       )}
@@ -323,6 +327,7 @@ interface AuthenticatedSectionsProps {
   onRefresh: () => void;
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
+  onToggleDiagnostics?: (enabled: boolean) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
@@ -335,12 +340,14 @@ function AuthenticatedSections({
   onRefresh,
   onLogout,
   onToggleRemoteLink,
+  onToggleDiagnostics,
   onOpenMachine,
 }: AuthenticatedSectionsProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const user = status.user!;
   const remoteLinkAllowed = Boolean(status.capabilities?.remoteLink.enabled);
   const remoteLinkActive = remoteLinkAllowed && status.daemon.exposure !== "disabled";
+  const diagnosticsActive = status.diagnosticsEnabled !== false;
   const modelGatewayEnabled = Boolean(status.capabilities?.modelGateway.enabled);
   const provisioning = isProvisionActive(status.provision.state);
   const progressValue = typeof status.provision.progressPercent === "number"
@@ -500,6 +507,38 @@ function AuthenticatedSections({
                 )}
               </div>
             )}
+          </li>
+
+          <li className="pi-hub-item-card">
+            <div className="pi-hub-item-row">
+              <div className="pi-hub-item-main">
+                <div className="pi-hub-item-title">
+                  <span>{t("匿名错误诊断", "Anonymous Diagnostics")}</span>
+                  <span className={diagnosticsActive ? "pi-hub-badge pi-hub-badge-online" : "pi-hub-badge"}>
+                    {diagnosticsActive ? t("已开启", "On") : t("已关闭", "Off")}
+                  </span>
+                </div>
+                <p className="pi-hub-item-desc">
+                  {t(
+                    "仅在登录 Pi Hub 时上报脱敏后的崩溃栈与运行错误，绝不采集提示词、代码内容、文件路径或密钥，可随时关闭。",
+                    "Sends scrubbed crash stacks and runtime errors only while signed in to Pi Hub. Never collects prompts, code, file paths, or secrets.",
+                  )}
+                </p>
+              </div>
+              <div className="pi-hub-item-actions">
+                <button
+                  className="pi-hub-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={diagnosticsActive}
+                  aria-label={t("切换匿名错误诊断", "Toggle Anonymous Diagnostics")}
+                  disabled={busy || !onToggleDiagnostics}
+                  onClick={() => onToggleDiagnostics?.(!diagnosticsActive)}
+                >
+                  <span className="pi-hub-switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
           </li>
 
           <li className="pi-hub-item-card">
@@ -853,6 +892,30 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
     }
   }, [applyStatus]);
 
+  const handleToggleDiagnostics = useCallback(async (enabled: boolean) => {
+    mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
+    setBusyAction("diagnostics-toggle");
+    setActionError(null);
+    try {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "capability-toggle", {
+        capability: "diagnostics",
+        enabled,
+      }) as HubStatusView;
+      if (aliveRef.current) {
+        setPollError(null);
+        applyStatus(next);
+      }
+      void refreshBrowserTelemetry();
+    } catch (error) {
+      if (aliveRef.current) {
+        setActionError(errorText(error, textFor(localeRef.current, "切换匿名错误诊断失败", "Failed to toggle Anonymous Diagnostics")));
+      }
+    } finally {
+      if (aliveRef.current) setBusyAction(null);
+    }
+  }, [applyStatus]);
+
   const handleOpenMachine = useCallback(async (targetMachineId: string) => {
     setOpeningMachineId(targetMachineId);
     setActionError(null);
@@ -889,6 +952,7 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       onReopenAuth={handleReopenAuth}
       onLogout={() => { void handleLogout(); }}
       onToggleRemoteLink={(enabled) => { void handleToggleRemoteLink(enabled); }}
+      onToggleDiagnostics={(enabled) => { void handleToggleDiagnostics(enabled); }}
       onOpenMachine={(machineId) => { void handleOpenMachine(machineId); }}
     />
   );

@@ -1,5 +1,8 @@
+import type { HostedPalette, HostedSafeAreaInsets } from "@chengzhiyi/pi-web-protocol";
 import type { WorkbenchEntryCategory } from "./workbench.ts";
 
+export type { HostedPalette, HostedSafeAreaInsets };
+export type HostedCatalogIcon = "drawing" | "design" | "video" | "spreadsheet" | "stage3d" | "document";
 export type HostedFileHandlerMode = "default" | "option";
 export interface HostedFileHandler {
   /** Lowercase extensions including leading dot, e.g. `[".excalidraw"]`. */
@@ -21,7 +24,7 @@ export interface HostedPluginCard {
   /** True when registered by the user as an external/third-party hosted plugin (removable without modifying host code). */
   external?: boolean;
   /** Reviewed host artwork key (legacy fallback for packages without self-declared SVG assets). */
-  icon?: "drawing" | "design" | "video";
+  icon?: HostedCatalogIcon;
   /** Plugin-owned static SVG icon URL verified by resourcesManifest SHA-256. */
   iconUrl?: string;
   /** `"mask"` tints a monochrome SVG with host `currentColor`; `"image"` renders full-color artwork. */
@@ -78,14 +81,6 @@ export interface HostedActionInput {
   sessionId: string; pluginId: string; generation: number; action: string; input?: unknown;
   /** Host adapter attaches these, never the iframe. Used ONLY for bounded flush-action admission. */
   viewToken?: string; mountId?: string;
-}
-export interface HostedPalette {
-  background: string; surface: string; text: string; muted: string; border: string;
-  hover: string; accent: string; accentText: string; danger: string;
-}
-/** Overlay clearances (in CSS px) reserved by host chrome such as the floating composer. */
-export interface HostedSafeAreaInsets {
-  top: number; right: number; bottom: number; left: number;
 }
 export interface HostedMount {
   kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;

@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -29,7 +28,7 @@ import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
 import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
 
-import { readAssetManifest } from "./web-assets.ts";
+import { WebAssetStore } from "./web-assets.ts";
 import { EventSubscribers } from "./event-subscribers.ts";
 import { desktopProtocolVersion } from "#shared/release/managed-release.mjs";
 import { matchesLocalFileGrant } from "#shared/security/local-file-grant.mjs";
@@ -108,11 +107,6 @@ export interface Bridge {
   breadcrumb(category: string, context?: DiagnosticFields): void;
   close(options?: { reconnect?: boolean }): Promise<void>;
 }
-
-const files: Record<string, { path: string; type: string }> = {
-  "/": { path: "index.html", type: "text/html; charset=utf-8" },
-  "/assets/app.js": { path: "assets/app.js", type: "text/javascript; charset=utf-8" },
-};
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   if (typeof body === "object" && body !== null && "error" in body) body = {
@@ -347,15 +341,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   let origin = "";
   let restarting = false;
   let preparingUpdate = false;
-  // DSH Markdown loads language grammars and KaTeX fonts lazily. Only files
-  // inventoried from the compiled assets directory can be served here.
-  const assets = { ...files, ...await readAssetManifest(webRoot) };
-  for (const name of await readdir(join(webRoot, "assets")).catch(() => [])) {
-    const match = /^[\w.-]+\.(js|css|woff2?|ttf)$/.exec(name);
-    if (!match) continue;
-    const mime: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf" };
-    assets[`/assets/${name}`] = { path: `assets/${name}`, type: mime[match[1]!]! };
-  }
+  const webAssets = await WebAssetStore.create(webRoot);
   const server = createServer(async (req, res) => {
     const styleNonce = randomBytes(18).toString("base64");
     const validId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
@@ -380,17 +366,23 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       const originMatches = req.headers.origin === undefined || req.headers.origin === browserOrigin;
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'${telemetry.config.browser.dsn ? ` ${new URL(telemetry.config.browser.dsn).origin}` : ""}; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
       try {
         path = new URL(req.url ?? "/", origin).pathname;
       } catch {
         json(res, 400, { error: "请求地址无效" });
         return;
       }
-      const asset = assets[path];
-      if (req.method === "GET" && asset) {
+      if (req.method === "GET" && (path === "/" || path.startsWith("/assets/"))) {
+        let loaded: Awaited<ReturnType<WebAssetStore["read"]>>;
         try {
-          const bytes = await readFile(join(webRoot, asset.path));
+          loaded = await webAssets.read(path);
+        } catch (cause) {
+          fail(cause, 500, "页面文件不可用");
+          return;
+        }
+        if (loaded) {
+          const { asset, bytes } = loaded;
           // Vite content-hashed static bundles under /assets/ are immutable; HTML (fresh per-request CSP nonce) and unhashed files stay no-store.
           const immutableAsset = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)$/.test(path);
           const headers: Record<string, string> = {
@@ -406,10 +398,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           }
           res.writeHead(200, headers);
           res.end(path === "/" ? bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`) : bytes);
-        } catch (cause) {
-          fail(cause, 500, "页面文件不可用");
+          return;
         }
-        return;
       }
       if (req.method === "GET" && path === HTML_SANDBOX_PATH) {
         res.setHeader("Content-Security-Policy", HTML_SANDBOX_CSP);
@@ -488,30 +478,62 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         if (!/^[a-f0-9]{64}$/.test(hash)) { json(res, 400, { error: "无效的 sha256 哈希" }); return; }
         const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
         if (req.method === "GET") {
+          let opened: HostedWorkspaceAssetStream | null | undefined;
           try {
-            const opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
+            opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
             if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
-            res.writeHead(200, {
+            const responseHeaders = {
               "Content-Type": opened.mime,
               "Content-Length": String(opened.size),
               "Cache-Control": "private, max-age=31536000, immutable",
               "X-Content-Type-Options": "nosniff",
+            };
+            if (opened.size === 0) {
+              await opened.handle.close().catch(() => {});
+              res.writeHead(200, responseHeaders);
+              res.end();
+              return;
+            }
+            const stream = opened.handle.createReadStream({ autoClose: true });
+            const handle = opened.handle;
+            res.writeHead(200, responseHeaders);
+            let cleaned = false;
+            const cleanup = () => {
+              if (cleaned) return;
+              cleaned = true;
+              stream.destroy();
+              void handle.close().catch(() => {});
+            };
+            res.once("close", () => {
+              if (!res.writableEnded) cleanup();
             });
-            const stream = opened.handle.createReadStream();
-            stream.on("error", () => { void opened.handle.close().catch(() => {}); if (!res.writableEnded) res.end(); });
-            stream.on("end", () => { void opened.handle.close().catch(() => {}); });
+            stream.once("end", () => {
+              void handle.close().catch(() => {});
+            });
+            stream.once("error", () => {
+              cleanup();
+              if (!res.destroyed) res.destroy();
+            });
             stream.pipe(res);
           } catch (error) {
+            if (opened && !res.headersSent) void opened.handle.close().catch(() => {});
             const result = hostedHttpFailure(error);
-            json(res, result.status, result.body);
+            if (!res.headersSent) json(res, result.status, result.body);
+            else if (!res.destroyed) res.destroy();
           }
           return;
         }
         if (req.method === "POST") {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
           try {
             const chunks: Buffer[] = [];
             let total = 0;
             const MAX_BLOB_UPLOAD = 128 * 1024 * 1024;
+            if (Number(req.headers["content-length"] ?? 0) > MAX_BLOB_UPLOAD) {
+              json(res, 413, { error: "资产对象超过大小限制" });
+              return;
+            }
             for await (const chunk of req) {
               const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               total += buf.length;
@@ -529,11 +551,18 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
       }
       if (path === "/api/workflow-jobs/dispatch" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
         let body: unknown;
         try { body = await readJson(req, 2 * 1024 * 1024); }
-        catch { json(res, 400, { error: "工作流任务请求无效" }); return; }
+        catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, { error: "工作流任务请求无效" }); return; }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) {
+          json(res, 400, { error: "工作流任务请求无效" });
+          return;
+        }
         try {
-          const result = await host.hosted?.workflowJobDispatch?.((body ?? {}) as Record<string, unknown>);
+          const result = await host.hosted?.workflowJobDispatch?.(body as Record<string, unknown>);
           if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
           json(res, 200, result);
         } catch (error) {
@@ -546,7 +575,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const rest = path.slice("/api/workflow-jobs/".length);
         const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
         if (req.method === "POST" && rest.endsWith("/cancel")) {
-          const jobId = decodeURIComponent(rest.slice(0, -"/cancel".length));
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
+          const rawJobId = rest.slice(0, -"/cancel".length);
+          let jobId: string;
+          try { jobId = decodeURIComponent(rawJobId); }
+          catch { json(res, 400, { error: "工作流任务 ID 编码无效" }); return; }
+          if (!jobId || jobId.includes("/")) { json(res, 400, { error: "工作流任务 ID 无效" }); return; }
           try {
             const result = await host.hosted?.workflowJobCancel?.(jobId, sessionId);
             if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
@@ -558,7 +594,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           return;
         }
         if (req.method === "GET" && rest && !rest.includes("/")) {
-          const jobId = decodeURIComponent(rest);
+          let jobId: string;
+          try { jobId = decodeURIComponent(rest); }
+          catch { json(res, 400, { error: "工作流任务 ID 编码无效" }); return; }
+          if (!jobId) { json(res, 400, { error: "工作流任务 ID 无效" }); return; }
           try {
             const result = await host.hosted?.workflowJobStatus?.(jobId, sessionId);
             if (!result) { json(res, 503, { error: "工作流任务服务不可用" }); return; }
@@ -594,7 +633,17 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         return;
       }
       if (req.method === "GET" && path === "/api/telemetry/config") {
-        json(res, 200, telemetry.config.browser); return;
+        json(res, 200, telemetry.browserConfig()); return;
+      }
+      if (req.method === "POST" && path === "/api/telemetry/report") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        let body: unknown;
+        try { body = await readJson(req, 64 * 1024); }
+        catch { json(res, 400, { error: "诊断请求无效" }); return; }
+        const eventId = telemetry.captureBrowserReport(body);
+        json(res, 202, { accepted: Boolean(eventId), ...(eventId ? { eventId } : {}) });
+        return;
       }
       if (req.method === "GET" && path === "/api/runtime/activity") {
         json(res, 200, runtimeActivity()); return;

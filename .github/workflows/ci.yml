@@ -11,38 +11,135 @@ on:
       - 'website/**'
       - 'docs/**'
       - '.github/workflows/docs.yml'
+  schedule:
+    # Daily alpha Nightly publish check at 18:17 UTC (02:17 CST), offset from :00.
+    # Runs on the default branch (alpha) and skips in seconds when runtime code is unchanged.
+    - cron: '17 18 * * *'
   workflow_dispatch:
+    inputs:
+      force_publish:
+        description: 'Force npm publish even if runtime package fingerprint is unchanged'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  # Prevent npm 11 post-install audit/fund/update-notifier network hooks from
+  # hanging `npm ci` after packages are installed on CI runners.
+  NPM_CONFIG_AUDIT: 'false'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
 jobs:
-  # PRs that only touch the docs site skip the suites; verify still reports a
-  # result. Push runs already ignore docs-only changes through paths-ignore.
+  # Classify PR docs-only skips and determine whether this run should publish to npm.
+  # Routine pushes to alpha verify integration without publishing; alpha packages batch via
+  # daily schedule or explicit workflow_dispatch, and main publishes only when runtime code changes.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      code: ${{ steps.decide.outputs.code }}
+      publish_intent: ${{ steps.decide.outputs.publish_intent }}
+      force_publish: ${{ steps.decide.outputs.force_publish }}
     steps:
-      - name: Detect docs-only pull requests
+      - name: Classify trigger and docs-only pull requests
         id: diff
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request ]; then echo code=true >> "$GITHUB_OUTPUT"; exit 0; fi
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '^(website/|docs/|\.github/workflows/docs\.yml$)' > /dev/null; then
-            echo code=false >> "$GITHUB_OUTPUT"
-          else
-            echo code=true >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '^(website/|docs/|\.github/workflows/docs\.yml$)' > /dev/null; then
+              echo code=false >> "$GITHUB_OUTPUT"
+            else
+              echo code=true >> "$GITHUB_OUTPUT"
+            fi
+            echo needs_fingerprint=false >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/alpha ]; then
+            {
+              echo "code=true"
+              echo "needs_fingerprint=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$REF" != refs/heads/main ] && [ "$REF" != refs/heads/alpha ]; then
+            {
+              echo "code=true"
+              echo "needs_fingerprint=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "code=true"
+            echo "needs_fingerprint=true"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.diff.outputs.needs_fingerprint == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: steps.diff.outputs.needs_fingerprint == 'true'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Restore recent published-version floor for preflight
+        if: steps.diff.outputs.needs_fingerprint == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci/release-state
+          key: pi-webapp-npm-published-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pi-webapp-npm-published-
+      - name: Check runtime package fingerprint against npm
+        id: fp
+        if: steps.diff.outputs.needs_fingerprint == 'true'
+        env:
+          PI_RELEASE_FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_publish && 'true' || 'false' }}
+        run: node scripts/release/check-npm-publish.mjs
+      - name: Decide verification and publish intent
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DIFF_CODE: ${{ steps.diff.outputs.code }}
+          NEEDS_FP: ${{ steps.diff.outputs.needs_fingerprint }}
+          FP_PUBLISH: ${{ steps.fp.outputs.publish }}
+          FORCE_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_publish && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$NEEDS_FP" != true ]; then
+            {
+              echo "code=$DIFF_CODE"
+              echo "publish_intent=false"
+              echo "force_publish=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = schedule ]; then
+            {
+              echo "code=$FP_PUBLISH"
+              echo "publish_intent=$FP_PUBLISH"
+              echo "force_publish=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "code=true"
+            echo "publish_intent=$FP_PUBLISH"
+            echo "force_publish=$FORCE_PUBLISH"
+          } >> "$GITHUB_OUTPUT"
 
   verify-core:
     needs: changes
@@ -112,9 +209,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The ~3 minute stress measurement gates main/alpha pushes (and therefore
-        # every publish), not each PR iteration.
-        group: ${{ fromJSON(github.event_name == 'pull_request' && '["general","workspace","hosted","hosted-ui"]' || '["general","workspace","hosted","hosted-ui","stress"]') }}
+        # The ~3 minute stress measurement gates every publish-eligible run
+        # (main runtime releases, alpha Nightly, and manual publish runs), not routine PR/alpha pushes.
+        group: ${{ fromJSON(needs.changes.outputs.publish_intent == 'true' && '["general","workspace","hosted","hosted-ui","stress"]' || '["general","workspace","hosted","hosted-ui"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -182,12 +279,12 @@ jobs:
         env:
           HOSTED_NPM_UPGRADE_FROM: '0.1.0'
         run: npx playwright test hosted-npm --reporter=line
-      - name: Verify disabled telemetry in the exact package (no Sentry access)
+      - name: Verify disabled telemetry in the exact package (logged-out default)
         if: matrix.group == 'general'
         run: |
           mkdir -p .ci/release
           npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
-          node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+          node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -206,6 +303,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       protocol_published: ${{ needs.verify-core.outputs.protocol_published }}
+      publish_intent: ${{ needs.changes.outputs.publish_intent }}
+      force_publish: ${{ needs.changes.outputs.force_publish }}
     steps:
       - name: Require every verification group to succeed
         env:
@@ -258,7 +357,7 @@ jobs:
       - run: node --experimental-strip-types --test test/hosted/hosted-ownership.test.ts
 
   publish:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/alpha') && needs.verify.outputs.protocol_published == 'true'
+    if: github.event_name != 'pull_request' && needs.verify.outputs.publish_intent == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/alpha') && needs.verify.outputs.protocol_published == 'true'
     needs: [verify, platform-smoke, ownership-minimum]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -278,36 +377,79 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm install --global npm@11
+      - name: Check whether release commit is still branch head (preflight)
+        id: head_preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-release-head.mjs
+      - name: Restore recent published-version floor
+        if: steps.head_preflight.outputs.publish == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci/release-state
+          key: pi-webapp-npm-published-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pi-webapp-npm-published-
+      - name: Confirm runtime package fingerprint still requires publish
+        id: fingerprint_preflight
+        if: steps.head_preflight.outputs.publish == 'true'
+        env:
+          PI_RELEASE_FORCE: ${{ needs.verify.outputs.force_publish }}
+        run: node scripts/release/check-npm-publish.mjs
+      - if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        run: npm install --global npm@11
       - name: Resolve the published protocol dependency
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         run: node scripts/release/sync-protocol-dependency.mjs
       - name: Fetch integrity-pinned published plugin fixtures
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         timeout-minutes: 3
         run: node scripts/smoke/prepare-hosted-ci-fixtures.mjs
-      - run: npm ci
+      - if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        run: npm ci
         timeout-minutes: 5
       - name: Choose the next version and npm distribution tag
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         run: node scripts/release/prepare-release.mjs
-      - run: npm run check
+      - if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        run: npm run check
       # The integration tests serve web/dist; this local build does not upload.
-      - run: npm run build
-      - run: npm test
-      # Sentry reporting is disabled by default. Keep local private maps and
-      # exact-package validation, but do not upload or require external ingestion.
+      - if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        run: npm run build
+      - if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        run: npm test
+      # Diagnostics are disabled by default when signed out of Pi Hub. Keep local
+      # private source maps and exact-package validation without external uploads.
       - name: Pack verified local artifacts without rebuilding
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         run: |
           mkdir -p .ci/release
           npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
           npm run verify:package -- --pack-manifest .ci/release/pack.json
-      # Use the preinstalled release browser without restoring Sentry access.
       - name: Verify the runner Chrome used by release probes
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         timeout-minutes: 1
         run: node scripts/verify/verify-ci-chrome.mjs
-      - name: Verify packaged Node and browser telemetry stay disabled
+      - name: Verify packaged Node and browser telemetry stay disabled when signed out
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
         env:
           PI_WEB_TEST_CHROME: 'true'
-        run: node scripts/verify/verify-sentry-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+        run: node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+      - name: Check whether release commit is still branch head before publish
+        id: head_final
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-release-head.mjs
       # Version changes belong only to this verified artifact. Do not race branch
       # pushes or create version-only merge conflicts between alpha and main.
       - name: Publish the verified tarball without lifecycle rebuilds
+        id: publish_release
+        if: steps.head_preflight.outputs.publish == 'true' && steps.fingerprint_preflight.outputs.publish == 'true' && steps.head_final.outputs.publish == 'true'
         run: node scripts/release/publish-verified-release.mjs
+      - name: Save published-version floor
+        if: success() && steps.publish_release.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: .ci/release-state
+          key: pi-webapp-npm-published-${{ github.run_id }}-${{ github.run_attempt }}

@@ -4,6 +4,22 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## pi 0.1.70 · 2026-12-23 {#v0-1-70}
+
+Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.
+
+### Highlights
+
+- **Lazy-loaded hosted plugin tools (`tool_search`).** Hosted plugin tool schemas are now exposed on demand via deferred loading and `tool_search`, reducing prompt token overhead while keeping background plugin controllers deferred until opened.
+- **Direct `.glb` file handler in 3D Stage.** Clicking a `.glb` file in the workspace file tree now opens directly in **3D Stage** (`@chengzhiyi/pi-3d@0.1.11`) with automatic camera framing.
+- **Official plugin catalog synced to latest releases.** Updated recommended catalog baselines to `@chengzhiyi/pi-docs@0.1.0` (now published on npm), `@chengzhiyi/pi-3d@0.1.11`, `@chengzhiyi/pi-excalidraw@0.1.15`, `@chengzhiyi/pi-pencil@0.0.10`, `@chengzhiyi/pi-video@0.1.4`, and `@chengzhiyi/pi-sheets@0.1.4`.
+
+### Improvements and fixes
+
+- **macOS fullscreen sidebar toggle & opt-in diagnostics.** Unified macOS fullscreen sidebar toggle behavior, Pi Hub anonymous opt-in diagnostics, and hosted plugin audit fixes.
+- **Static web asset inventory refresh.** Server static asset inventory now refreshes automatically after atomic `web/dist` rebuilds, eliminating stale bundle references.
+- **Release reliability & documentation cover refresh.** Guarded npm release verification against async registry indexing races and refreshed the capability matrix and Midnight Desk 3D Stage cover artwork.
+
 ## pi 0.1.69 · 2026-12-22 {#v0-1-69}
 
 Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.

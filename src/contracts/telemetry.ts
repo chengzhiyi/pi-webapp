@@ -1,43 +1,238 @@
-import type { BaseTransportOptions, Breadcrumb, Client, Event, EventHint, StackFrame } from "@sentry/core";
+export interface TelemetryConfig {
+  enabled: boolean;
+  environment: string;
+  release: string;
+  buildId: string;
+}
 
-export interface TelemetryConfig { enabled: boolean; dsn?: string; environment: string; release: string; buildId: string }
-export interface ErrorCorrelation { errorId?: string; requestId?: string; operationId?: string }
-export type ToolFailureKind = "cancelled" | "blocked" | "validation" | "not_found" | "permission" | "timeout" | "process_exit" | "unknown";
+export interface ErrorCorrelation {
+  errorId?: string;
+  requestId?: string;
+  operationId?: string;
+}
+
+export type ToolFailureKind =
+  | "cancelled"
+  | "blocked"
+  | "validation"
+  | "not_found"
+  | "permission"
+  | "timeout"
+  | "process_exit"
+  | "unknown";
+
 export const builtinToolNames = new Set(["bash", "powershell", "read", "write", "edit", "grep", "find", "ls"]);
-const failureKinds = new Set<ToolFailureKind>(["cancelled", "blocked", "validation", "not_found", "permission", "timeout", "process_exit", "unknown"]);
+const failureKinds = new Set<ToolFailureKind>([
+  "cancelled",
+  "blocked",
+  "validation",
+  "not_found",
+  "permission",
+  "timeout",
+  "process_exit",
+  "unknown",
+]);
+
 export interface DiagnosticFields extends Record<string, unknown> {
-  requestId?: string; operationId?: string; errorId?: string;
+  requestId?: string;
+  operationId?: string;
+  errorId?: string;
+  pluginId?: string;
 }
+
 export interface ToolDiagnosticFields extends DiagnosticFields {
-  toolName: string; toolId?: string; toolCallId: string; failureKind?: ToolFailureKind;
-  errorCode?: string; exitCode?: number; timeoutMs?: number; durationMs?: number;
+  toolName: string;
+  toolId?: string;
+  toolCallId: string;
+  failureKind?: ToolFailureKind;
+  errorCode?: string;
+  exitCode?: number;
+  timeoutMs?: number;
+  durationMs?: number;
   diagnosticSource?: "tool_execution_end" | "message_end";
-  originalStackAvailable?: boolean; errorSummary?: string; summaryOmitted?: boolean;
-  summaryOmittedReason?: string; level?: "warning" | "error";
+  originalStackAvailable?: boolean;
+  errorSummary?: string;
+  summaryOmitted?: boolean;
+  summaryOmittedReason?: string;
+  level?: "warning" | "error";
 }
-export const privateDataCollection = { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false, genAI: { inputs: false, outputs: false }, graphQL: { document: false, variables: false }, databaseQueryData: false, queues: false, stackFrameVariables: false, frameContextLines: 0 } as const;
-const fields = new Set(["stage", "route", "method", "status", "durationMs", "connection", "idle", "model", "thinkingLevel", "messageCount", "attachmentCount", "session", "requestId", "operationId", "errorId", "repeats", "dropped", "componentStack", "eventType", "sequence", "nodeVersion", "piVersion", "platform", "browser", "buildId", "code", "toolName", "toolId", "toolCallId", "failureKind", "errorCode", "exitCode", "timeoutMs", "diagnosticSource", "originalStackAvailable", "errorSummary", "summaryOmitted", "summaryOmittedReason", "level", "networkKind", "networkStage", "causeCodes"]);
+
+export interface DiagnosticBreadcrumb {
+  timestamp: number;
+  category: string;
+  data: DiagnosticFields;
+}
+
+export interface DiagnosticEventPayload {
+  event_id: string;
+  fingerprint: string;
+  side: "browser" | "node";
+  level: "error" | "warning";
+  stage?: string;
+  plugin_id?: string;
+  release: string;
+  build_id: string;
+  error_name: string;
+  error_code?: string;
+  error_message: string;
+  stack?: string;
+  diagnostic: DiagnosticFields;
+  breadcrumbs: DiagnosticBreadcrumb[];
+  repeats: number;
+  occurred_at: string;
+}
+
+export const privateDataCollection = {
+  userInfo: false,
+  cookies: false,
+  httpHeaders: false,
+  httpBodies: [],
+  urlQueryParams: false,
+  genAI: { inputs: false, outputs: false },
+  graphQL: { document: false, variables: false },
+  databaseQueryData: false,
+  queues: false,
+  stackFrameVariables: false,
+  frameContextLines: 0,
+} as const;
+
+const fields = new Set([
+  "stage",
+  "route",
+  "method",
+  "status",
+  "durationMs",
+  "connection",
+  "idle",
+  "model",
+  "thinkingLevel",
+  "messageCount",
+  "attachmentCount",
+  "session",
+  "requestId",
+  "operationId",
+  "errorId",
+  "pluginId",
+  "repeats",
+  "dropped",
+  "componentStack",
+  "eventType",
+  "sequence",
+  "nodeVersion",
+  "piVersion",
+  "platform",
+  "browser",
+  "buildId",
+  "code",
+  "toolName",
+  "toolId",
+  "toolCallId",
+  "failureKind",
+  "errorCode",
+  "exitCode",
+  "timeoutMs",
+  "diagnosticSource",
+  "originalStackAvailable",
+  "errorSummary",
+  "summaryOmitted",
+  "summaryOmittedReason",
+  "level",
+  "networkKind",
+  "networkStage",
+  "causeCodes",
+]);
+
 const routes = new Set([
-  "/api/workspace/git/control", "/api/workspace/git/write", "/api/workspace/git/status", "/api/workspace/git/diff",
-  "/api/workspace/git/history", "/api/workspace/git/commit-detail", "/api/workspace/git/commit-diff",
-  "/api/workspace/files/list", "/api/workspace/files/preview", "/api/workspace/files/raw", "/api/workspace/files/write", "/api/workspace/files/status", "/api/workspace/files/search",
-  "/api/plugins", "/api/plugin-action", "/api/plugin-interaction", "/api/resume", "/api/update", "/api/update/version", "/api/update/channel", "/api/runtime/activity", "/api/provider/models", "/api/provider/logout", "/api/provider/login/active",
-  "/api/telemetry/config", "/api/image", "/api/attachment", "/api/attachment/remove", "/api/session", "/api/providers", "/api/models", "/api/config", "/api/workspaces", "/api/commands", "/api/events", "/api/message", "/api/prompt-queue", "/api/abort", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level",
-  "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/directory/capability", "/api/directory/list", "/api/directory/create", "/api/directory/pick",
+  "/api/workspace/git/control",
+  "/api/workspace/git/write",
+  "/api/workspace/git/status",
+  "/api/workspace/git/diff",
+  "/api/workspace/git/history",
+  "/api/workspace/git/commit-detail",
+  "/api/workspace/git/commit-diff",
+  "/api/workspace/files/list",
+  "/api/workspace/files/preview",
+  "/api/workspace/files/raw",
+  "/api/workspace/files/write",
+  "/api/workspace/files/status",
+  "/api/workspace/files/search",
+  "/api/plugins",
+  "/api/plugin-action",
+  "/api/plugin-interaction",
+  "/api/resume",
+  "/api/update",
+  "/api/update/version",
+  "/api/update/channel",
+  "/api/runtime/activity",
+  "/api/provider/models",
+  "/api/provider/logout",
+  "/api/provider/login/active",
+  "/api/telemetry/config",
+  "/api/telemetry/report",
+  "/api/image",
+  "/api/attachment",
+  "/api/attachment/remove",
+  "/api/session",
+  "/api/providers",
+  "/api/models",
+  "/api/config",
+  "/api/workspaces",
+  "/api/commands",
+  "/api/events",
+  "/api/message",
+  "/api/prompt-queue",
+  "/api/abort",
+  "/api/compact",
+  "/api/new-session",
+  "/api/model",
+  "/api/thinking-level",
+  "/api/provider/login",
+  "/api/provider/login/respond",
+  "/api/provider/login/cancel",
+  "/api/provider/custom",
+  "/api/workspace/add",
+  "/api/workspace/quick-chat",
+  "/api/workspace/select",
+  "/api/workspace/new-session",
+  "/api/workspace/remove",
+  "/api/session/select",
+  "/api/directory/capability",
+  "/api/directory/list",
+  "/api/directory/create",
+  "/api/directory/pick",
 ]);
 
 /** These handlers may throw errors that contain conversations, plugin input or credentials. */
 export function isContentOperation(route: string): boolean {
-  return route === "/api/message" || route === "/api/prompt-queue" || route.startsWith("/api/provider/") || route.startsWith("/api/workspace/files/") || route.startsWith("/api/workspace/git/")
-    || ["/api/plugin-action", "/api/plugin-interaction", "/api/resume", "/api/compact"].includes(route);
+  return (
+    route === "/api/message" ||
+    route === "/api/prompt-queue" ||
+    route.startsWith("/api/provider/") ||
+    route.startsWith("/api/workspace/files/") ||
+    route.startsWith("/api/workspace/git/") ||
+    ["/api/plugin-action", "/api/plugin-interaction", "/api/resume", "/api/compact"].includes(route)
+  );
+}
+
+export function createEventId(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let hex = "";
+  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
+  return hex;
 }
 
 export function scrub(value: string): string {
-  return value.slice(0, 8192)
+  return value
+    .slice(0, 8192)
     .replace(/-----BEGIN [^-\n]+-----[\s\S]*?(?:-----END [^-\n]+-----|$)/g, "[redacted]")
     .replace(/(["'`])[\s\S]*?\1/g, "[quoted]")
-    .replace(/(?:Bearer\s+\S+|(?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*\S+)/gi, "[redacted]")
-    .replace(/\b(?:sk-|sntrys_|eyJ)[A-Za-z0-9_.-]+/g, "[redacted]")
+    .replace(/(?:(?:Bearer|Device)\s+\S+|(?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*\S+)/gi, "[redacted]")
+    .replace(/\b(?:sk-|ghp_|gho_|ghu_|ghs_|xox[bp]-|sntrys_|eyJ)[A-Za-z0-9_.-]+/g, "[redacted]")
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
     .replace(/https?:\/\/[^\s)]+/gi, "[url]")
     .replace(/(?:file:\/\/)?(?:\/[\w.~-]+){2,}(?::\d+(?::\d+)?)?/g, "[path]")
@@ -53,16 +248,34 @@ export function safeFields(input: DiagnosticFields): DiagnosticFields {
   const output: DiagnosticFields = {};
   for (const key of fields) {
     const value = input[key];
-    if (key === "toolName") { if (typeof value === "string" && (builtinToolNames.has(value) || value === "custom")) output[key] = value; }
-    else if (key === "failureKind") { if (failureKinds.has(value as ToolFailureKind)) output[key] = value; }
-    else if (key === "level") { if (value === "warning" || value === "error") output[key] = value; }
-    else if (key === "diagnosticSource") { if (value === "tool_execution_end" || value === "message_end") output[key] = value; }
-    else if (key === "errorCode") { if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|unknown)$/.test(value)) output[key] = value; }
-    else if (key === "toolId") { if (typeof value === "string" && /^[a-f0-9]{16}$/.test(value)) output[key] = value; }
-    else if (key === "route" && typeof value === "string") output[key] = routes.has(value.split("?")[0]!) ? value.split("?")[0] : "[route]";
-    else if (key === "model" && typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value)) output[key] = value.split("/").map(scrub).join("/");
-    else if (typeof value === "string") output[key] = ["requestId", "operationId", "errorId", "session", "buildId", "toolId", "toolCallId"].includes(key) && /^[\w-]{1,80}$/.test(value) ? value : scrub(value).slice(0, key === "errorSummary" ? 512 : 1024);
-    else if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) || value === null) output[key] = value;
+    if (key === "toolName") {
+      if (typeof value === "string" && (builtinToolNames.has(value) || value === "custom")) output[key] = value;
+    } else if (key === "failureKind") {
+      if (failureKinds.has(value as ToolFailureKind)) output[key] = value;
+    } else if (key === "level") {
+      if (value === "warning" || value === "error") output[key] = value;
+    } else if (key === "diagnosticSource") {
+      if (value === "tool_execution_end" || value === "message_end") output[key] = value;
+    } else if (key === "errorCode") {
+      if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|unknown)$/.test(value)) {
+        output[key] = value;
+      }
+    } else if (key === "toolId") {
+      if (typeof value === "string" && /^[a-f0-9]{16}$/.test(value)) output[key] = value;
+    } else if (key === "pluginId") {
+      if (typeof value === "string" && /^[@\w./-]{1,100}$/.test(value)) output[key] = value;
+    } else if (key === "route" && typeof value === "string") {
+      output[key] = routes.has(value.split("?")[0]!) ? value.split("?")[0] : "[route]";
+    } else if (key === "model" && typeof value === "string" && /^[\w.-]+\/[\w.-]+$/.test(value)) {
+      output[key] = value.split("/").map(scrub).join("/");
+    } else if (typeof value === "string") {
+      output[key] =
+        ["requestId", "operationId", "errorId", "session", "buildId", "toolId", "toolCallId"].includes(key) && /^[\w-]{1,80}$/.test(value)
+          ? value
+          : scrub(value).slice(0, key === "errorSummary" ? 512 : 1024);
+    } else if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) || value === null) {
+      output[key] = value;
+    }
   }
   return output;
 }
@@ -71,26 +284,41 @@ export function safeFields(input: DiagnosticFields): DiagnosticFields {
 export function safeFilename(filename: string): string {
   const path = filename.replace(/\\/g, "/").split(/[?#]/)[0]!;
   if (path.startsWith("node:")) return path.slice(0, 150);
-  const suffix = path.match(/(?:^|\/)((?:web\/src|extension|shared|dist|assets)\/[^\s:)]+)$/)?.[1]
-    ?? path.split("/").pop() ?? "unknown";
+  const suffix =
+    path.match(/(?:^|\/)((?:web\/src|src|extension|shared|dist|assets)\/[^\s:)]+)$/)?.[1] ??
+    path.split("/").pop() ??
+    "unknown";
   return `app:///${suffix.replace(/[^\w./-]/g, "_").slice(-200)}`;
+}
+
+export function sanitizeStack(rawStack: string | undefined): string | undefined {
+  if (!rawStack) return undefined;
+  const lines = rawStack.split("\n");
+  const head = scrub(lines[0] ?? "");
+  const frames = lines.slice(1, 31).map((line) => {
+    const location = line.match(/((?:file:\/\/|https?:\/\/|app:\/\/\/|node:|\/|[A-Za-z]:\\)[^\s()]+):(\d+):(\d+)(\)?)$/);
+    if (location) {
+      const prefix = scrub(line.slice(0, location.index));
+      const cleanPath = safeFilename(location[1]!);
+      return `${prefix}${cleanPath}:${location[2]}:${location[3]}${location[4]}`;
+    }
+    return scrub(line);
+  });
+  return [head, ...frames].join("\n").slice(0, 4000);
 }
 
 export function sanitizeError(cause: unknown, depth = 0): Error {
   const original = cause instanceof Error ? cause : new Error(typeof cause === "string" ? cause : "Non-Error rejection");
   const error = new Error(scrub(original.message));
-  error.name = scrub(original.name).slice(0, 100);
+  error.name = scrub(original.name).slice(0, 100) || "Error";
   if (original.stack) {
-    const frames = original.stack.split("\n").slice(1, 31).map((line) => {
-      // V8 locations retain line/column and the sanitized filename for source-map matching.
-      const location = line.match(/((?:file:\/\/|https?:\/\/|\/|[A-Za-z]:\\)[^\s()]+):(\d+):(\d+)(\)?)$/);
-      // Keep filenames locally until the SDK associates build debug IDs; beforeSend strips paths.
-      if (location) return `${scrub(line.slice(0, location.index))}${location[1]}:${location[2]}:${location[3]}${location[4]}`;
-      return scrub(line);
-    });
-    error.stack = `${error.name}: ${error.message}\n${frames.join("\n")}`;
-  } else error.stack = undefined;
-  if (depth < 3 && original.cause !== undefined) error.cause = sanitizeError(original.cause, depth + 1);
+    error.stack = sanitizeStack(`${error.name}: ${error.message}\n${original.stack.split("\n").slice(1).join("\n")}`);
+  } else {
+    error.stack = undefined;
+  }
+  if (depth < 3 && original.cause !== undefined) {
+    error.cause = sanitizeError(original.cause, depth + 1);
+  }
   return error;
 }
 
@@ -103,61 +331,176 @@ export function opaqueError(cause: unknown, label: string): Error {
   return error;
 }
 
-function safeFrame(frame: StackFrame): StackFrame {
+/** Result-only errors have no failure stack; group by stable, allowlisted diagnostic identity. */
+export function toolFingerprint(context: DiagnosticFields): string[] | undefined {
+  if (context.stage !== "tool" || context.originalStackAvailable !== false || !context.toolName || !context.failureKind) return;
+  return [
+    "pi-webapp-tool-result",
+    String(context.toolName),
+    String(context.toolId ?? "builtin"),
+    String(context.failureKind),
+    String(context.errorCode ?? "unknown"),
+  ];
+}
+
+function stableHash(input: string): string {
+  // Deterministic 64-bit FNV-1a pair (browser + Node zero-dependency).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function formatErrorStackWithCauses(error: Error): string | undefined {
+  const parts: string[] = [];
+  let current: unknown = error;
+  let depth = 0;
+  while (current instanceof Error && depth < 4) {
+    if (current.stack) {
+      parts.push(depth === 0 ? current.stack : `Caused by: ${current.stack}`);
+    } else if (depth > 0) {
+      parts.push(`Caused by: ${current.name}: ${current.message}`);
+    }
+    current = current.cause;
+    depth++;
+  }
+  const combined = parts.join("\n").trim();
+  return combined ? combined.slice(0, 4000) : undefined;
+}
+
+function extractTopFrame(stack: string | undefined): string {
+  if (!stack) return "";
+  for (const line of stack.split("\n").slice(1)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("at ") || trimmed.includes("app:///")) return trimmed.slice(0, 200);
+  }
+  return "";
+}
+
+export function computeDiagnosticFingerprint(params: {
+  side: "browser" | "node";
+  stage?: string;
+  pluginId?: string;
+  errorName: string;
+  errorCode?: string;
+  topFrame?: string;
+  errorMessage: string;
+  diagnostic: DiagnosticFields;
+}): string {
+  const toolGroup = toolFingerprint(params.diagnostic);
+  if (toolGroup) {
+    return `tool:${toolGroup.slice(1).join(":")}`;
+  }
+  const key = [
+    params.side,
+    params.stage ?? "-",
+    params.pluginId ?? "-",
+    params.errorName,
+    params.errorCode ?? "-",
+    params.topFrame || params.errorMessage.slice(0, 120),
+  ].join("|");
+  return `fp_${stableHash(key)}`;
+}
+
+/** Rebuild a diagnostic payload strictly from allowlisted fields. No arbitrary user/body/path context can escape. */
+export function sanitizeDiagnosticEvent(
+  raw: unknown,
+  defaults: { side: "browser" | "node"; release: string; buildId: string },
+): DiagnosticEventPayload | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const diagnostic = safeFields((typeof record.diagnostic === "object" && record.diagnostic !== null ? record.diagnostic : {}) as DiagnosticFields);
+  const errorName = scrub(typeof record.error_name === "string" ? record.error_name : "Error").slice(0, 100) || "Error";
+  const errorMessage = scrub(typeof record.error_message === "string" ? record.error_message : "").slice(0, 400);
+  if (!errorMessage && !record.stack) return undefined;
+
+  const stack = typeof record.stack === "string" ? sanitizeStack(record.stack) : undefined;
+  const stage = typeof record.stage === "string" ? scrub(record.stage).slice(0, 80) : typeof diagnostic.stage === "string" ? diagnostic.stage : undefined;
+  const pluginId =
+    typeof record.plugin_id === "string" && /^[@\w./-]{1,100}$/.test(record.plugin_id)
+      ? record.plugin_id
+      : typeof diagnostic.pluginId === "string"
+        ? diagnostic.pluginId
+        : undefined;
+  const errorCode =
+    typeof record.error_code === "string" && /^[\w.-]{1,64}$/.test(record.error_code)
+      ? record.error_code
+      : typeof diagnostic.errorCode === "string"
+        ? diagnostic.errorCode
+        : typeof diagnostic.code === "string"
+          ? diagnostic.code
+          : undefined;
+  const level: "error" | "warning" = record.level === "warning" || diagnostic.level === "warning" ? "warning" : "error";
+  const repeats = typeof record.repeats === "number" && Number.isFinite(record.repeats) ? Math.max(1, Math.min(1000, Math.round(record.repeats))) : 1;
+  const eventId = typeof record.event_id === "string" && /^[a-f0-9]{32}$/.test(record.event_id) ? record.event_id : createEventId();
+  const occurredAt =
+    typeof record.occurred_at === "string" && !Number.isNaN(Date.parse(record.occurred_at))
+      ? new Date(record.occurred_at).toISOString()
+      : new Date().toISOString();
+
+  const breadcrumbs: DiagnosticBreadcrumb[] = Array.isArray(record.breadcrumbs)
+    ? record.breadcrumbs.slice(-30).flatMap((entry): DiagnosticBreadcrumb[] => {
+        if (typeof entry !== "object" || entry === null) return [];
+        const b = entry as Record<string, unknown>;
+        return [
+          {
+            timestamp: typeof b.timestamp === "number" && Number.isFinite(b.timestamp) ? b.timestamp : Date.now() / 1000,
+            category: scrub(typeof b.category === "string" ? b.category : "app").slice(0, 64),
+            data: safeFields((typeof b.data === "object" && b.data !== null ? b.data : {}) as DiagnosticFields),
+          },
+        ];
+      })
+    : [];
+
+  const fingerprint = computeDiagnosticFingerprint({
+    side: defaults.side,
+    stage,
+    pluginId,
+    errorName,
+    errorCode,
+    topFrame: extractTopFrame(stack),
+    errorMessage,
+    diagnostic,
+  });
+
   return {
-    ...(frame.filename ? { filename: safeFilename(frame.filename) } : {}),
-    ...(frame.abs_path ? { abs_path: safeFilename(frame.abs_path) } : {}),
-    ...(frame.function ? { function: scrub(frame.function) } : {}),
-    lineno: frame.lineno, colno: frame.colno, in_app: frame.in_app,
+    event_id: eventId,
+    fingerprint,
+    side: defaults.side,
+    level,
+    ...(stage ? { stage } : {}),
+    ...(pluginId ? { plugin_id: pluginId } : {}),
+    release: typeof record.release === "string" && /^[\w@.+/-]{1,120}$/.test(record.release) ? record.release : defaults.release,
+    build_id: typeof record.build_id === "string" && /^[\w-]{1,80}$/.test(record.build_id) ? record.build_id : defaults.buildId,
+    error_name: errorName,
+    ...(errorCode ? { error_code: errorCode } : {}),
+    error_message: errorMessage || errorName,
+    ...(stack ? { stack } : {}),
+    diagnostic,
+    breadcrumbs,
+    repeats,
+    occurred_at: occurredAt,
   };
 }
 
-/** Rebuild rather than redact arbitrary SDK fields. No request/user/body/source context can escape. */
-export function sanitizeEvent<T extends Event>(event: T): T {
-  const diagnostic = safeFields(event.contexts?.diagnostic ?? {});
-  const fingerprint = toolFingerprint(diagnostic);
-  return {
-    event_id: event.event_id, timestamp: event.timestamp, platform: event.platform, level: event.level,
-    release: event.release, dist: event.dist, environment: scrub(event.environment ?? "production"),
-    ...(event.message ? { message: scrub(event.message) } : {}),
-    exception: event.exception ? { values: event.exception.values?.slice(0, 4).map((value) => ({
-      type: scrub(value.type ?? "Error"), value: scrub(value.value ?? ""),
-      ...(value.stacktrace ? { stacktrace: { frames: value.stacktrace.frames?.slice(-30).map(safeFrame) } } : {}),
-      ...(value.mechanism ? { mechanism: { type: value.mechanism.type, handled: value.mechanism.handled } } : {}),
-    })) } : undefined,
-    tags: { side: event.tags?.side, buildId: event.tags?.buildId, ...(diagnostic.toolName ? { toolName: diagnostic.toolName } : {}), ...(diagnostic.failureKind ? { failureKind: diagnostic.failureKind } : {}), ...(diagnostic.errorCode ? { errorCode: diagnostic.errorCode } : {}) },
-    ...(fingerprint ? { fingerprint } : {}),
-    contexts: { diagnostic },
-    breadcrumbs: event.breadcrumbs?.slice(-100).map((item) => ({ timestamp: item.timestamp, category: scrub(item.category ?? "app"), data: safeFields(item.data ?? {}) })),
-    debug_meta: event.debug_meta ? { images: event.debug_meta.images?.slice(0, 10).map((image) => ({
-      type: image.type, debug_id: image.debug_id, ...(image.code_file ? { code_file: safeFilename(image.code_file) } : {}),
-    })) } : undefined,
-  } as unknown as T;
-}
-
-/** Result-only errors have no failure stack; group by stable, allowlisted diagnostic identity. */
-function toolFingerprint(context: DiagnosticFields): string[] | undefined {
-  if (context.stage !== "tool" || context.originalStackAvailable !== false || !context.toolName || !context.failureKind) return;
-  return ["pi-webapp-tool-result", String(context.toolName), String(context.toolId ?? "builtin"), String(context.failureKind), String(context.errorCode ?? "unknown")];
-}
-
-export function privateBeforeSend<T extends Event>(event: T, hint: EventHint): T {
-  // Shared SDK scopes may contain host attachments; these live outside the event payload.
-  hint.attachments = [];
-  return sanitizeEvent(event);
-}
-
 export class BreadcrumbBuffer {
-  private items: Array<{ item: Breadcrumb; size: number }> = [];
+  private items: Array<{ item: DiagnosticBreadcrumb; size: number }> = [];
   private bytes = 0;
   private encoder = new TextEncoder();
   add(category: string, data: DiagnosticFields = {}): void {
-    const item = { timestamp: Date.now() / 1000, category: scrub(category), data: safeFields(data) };
+    const item: DiagnosticBreadcrumb = { timestamp: Date.now() / 1000, category: scrub(category), data: safeFields(data) };
     const size = this.encoder.encode(JSON.stringify(item)).byteLength + 1;
-    this.items.push({ item, size }); this.bytes += size;
+    this.items.push({ item, size });
+    this.bytes += size;
     while (this.items.length > 100 || this.bytes > 64 * 1024 - 2) this.bytes -= this.items.shift()!.size;
   }
-  snapshot(): Breadcrumb[] { return this.items.map(({ item }) => item); }
+  snapshot(): DiagnosticBreadcrumb[] {
+    return this.items.map(({ item }) => item);
+  }
 }
 
 export class ErrorBudget {
@@ -165,9 +508,15 @@ export class ErrorBudget {
   private total = 0;
   private seen = new Map<string, { at: number; repeats: number }>();
   take(fingerprint: string, now = Date.now()): { repeats: number } | undefined {
-    if (this.windowAt < 0 || now - this.windowAt >= 60_000) { this.windowAt = now; this.total = 0; }
+    if (this.windowAt < 0 || now - this.windowAt >= 60_000) {
+      this.windowAt = now;
+      this.total = 0;
+    }
     const previous = this.seen.get(fingerprint);
-    if (previous && now - previous.at < 60_000) { previous.repeats++; return; }
+    if (previous && now - previous.at < 60_000) {
+      previous.repeats++;
+      return;
+    }
     if (this.total >= 20) return;
     this.total++;
     if (this.seen.size >= 64 && !previous) this.seen.delete(this.seen.keys().next().value!);
@@ -177,14 +526,41 @@ export class ErrorBudget {
 }
 
 const expectedMessages = new Set([
-  "目录路径必须是绝对路径", "父目录路径必须是绝对路径", "文件夹名称无效",
+  "目录路径必须是绝对路径",
+  "父目录路径必须是绝对路径",
+  "文件夹名称无效",
+  "请输入完整的目录路径",
+  "路径不是目录",
   "工作区目录不可用，请恢复目录或从列表移除后重新添加",
-  "会话已切换", "Pi 正在运行，请等待当前回复结束", "请等待当前回复结束", "请等待当前回复结束再切换工作区", "请等待当前回复结束再切换会话",
-  "请先切换到其他工作区", "新会话已取消", "已有登录正在进行", "模型不可用", "模型提供方未配置认证", "当前模型不支持此推理强度",
-  "其他提供方的登录正在进行，请先完成或取消当前登录", "当前会话没有暂停的任务", "请先完成当前交互或审批", "请先选择模型", "请先连接当前模型", "插件未启用", "会话运行实例已切换",
-  "提供方已存在", "文件超过 20 MB", "请求内容过大", "会话不属于该工作区", "推理强度无效",
-  "会话名称过长", "会话不存在", "插件会话不能重命名或删除", "该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除",
+  "会话已切换",
+  "Pi 正在运行，请等待当前回复结束",
+  "请等待当前回复结束",
+  "请等待当前回复结束再切换工作区",
+  "请等待当前回复结束再切换会话",
+  "请先切换到其他工作区",
+  "新会话已取消",
+  "已有登录正在进行",
+  "模型不可用",
+  "模型提供方未配置认证",
+  "当前模型不支持此推理强度",
+  "其他提供方的登录正在进行，请先完成或取消当前登录",
+  "当前会话没有暂停的任务",
+  "请先完成当前交互或审批",
+  "请先选择模型",
+  "请先连接当前模型",
+  "插件未启用",
+  "会话运行实例已切换",
+  "提供方已存在",
+  "文件超过 20 MB",
+  "请求内容过大",
+  "会话不属于该工作区",
+  "推理强度无效",
+  "会话名称过长",
+  "会话不存在",
+  "插件会话不能重命名或删除",
+  "该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除",
 ]);
+
 export function isExpectedError(cause: unknown): boolean {
   return cause instanceof Error && (cause.name === "AbortError" || expectedMessages.has(cause.message));
 }
@@ -192,18 +568,31 @@ export function isExpectedError(cause: unknown): boolean {
 export class ErrorReporter {
   private readonly budget = new ErrorBudget();
   readonly breadcrumbs: BreadcrumbBuffer;
-  private readonly scopeClass: typeof import("@sentry/core").Scope;
   private readonly seen = new WeakSet<object>();
   private state: DiagnosticFields = {};
-  private readonly client: Client;
   private readonly side: "browser" | "node";
+  private readonly release: string;
   private readonly buildId: string;
-  constructor(client: Client, side: "browser" | "node", buildId: string, sdk: Pick<typeof import("@sentry/core"), "Scope" | "linkedErrorsIntegration">, breadcrumbs = new BreadcrumbBuffer()) {
-    this.client = client; this.side = side; this.buildId = buildId;
-    this.scopeClass = sdk.Scope; this.breadcrumbs = breadcrumbs;
-    client.addIntegration(sdk.linkedErrorsIntegration({ limit: 4 }));
+  private readonly onEvent: (event: DiagnosticEventPayload) => void;
+
+  constructor(
+    side: "browser" | "node",
+    release: string,
+    buildId: string,
+    onEvent: (event: DiagnosticEventPayload) => void,
+    breadcrumbs = new BreadcrumbBuffer(),
+  ) {
+    this.side = side;
+    this.release = release;
+    this.buildId = buildId;
+    this.onEvent = onEvent;
+    this.breadcrumbs = breadcrumbs;
   }
-  setState(state: DiagnosticFields): void { this.state = safeFields(state); }
+
+  setState(state: DiagnosticFields): void {
+    this.state = safeFields(state);
+  }
+
   capture(cause: unknown, context: DiagnosticFields = {}, eventId?: string): string | undefined {
     try {
       if (isExpectedError(cause)) return;
@@ -213,30 +602,54 @@ export class ErrorReporter {
       }
       const error = sanitizeError(cause);
       const diagnostic = safeFields({ ...this.state, ...context });
-      const grouping = toolFingerprint(diagnostic);
-      const fingerprint = grouping ? JSON.stringify(grouping) : `${error.name}:${error.message}:${error.stack?.split("\n")[1] ?? ""}:${context.stage ?? ""}`;
+      const stack = formatErrorStackWithCauses(error);
+      const stage = typeof diagnostic.stage === "string" ? diagnostic.stage : undefined;
+      const pluginId = typeof diagnostic.pluginId === "string" ? diagnostic.pluginId : undefined;
+      const errorCode =
+        typeof diagnostic.errorCode === "string"
+          ? diagnostic.errorCode
+          : typeof diagnostic.code === "string"
+            ? diagnostic.code
+            : undefined;
+      const fingerprint = computeDiagnosticFingerprint({
+        side: this.side,
+        stage,
+        pluginId,
+        errorName: error.name,
+        errorCode,
+        topFrame: extractTopFrame(stack),
+        errorMessage: error.message,
+        diagnostic,
+      });
       const allowed = this.budget.take(fingerprint);
       if (!allowed) return;
-      const scope = new this.scopeClass();
-      scope.setClient(this.client);
-      scope.setTags({ side: this.side, buildId: this.buildId });
-      if (diagnostic.level === "warning") scope.setLevel("warning");
-      if (grouping) scope.setFingerprint(grouping);
-      scope.setContext("diagnostic", { ...diagnostic, repeats: allowed.repeats });
-      for (const item of this.breadcrumbs.snapshot()) scope.addBreadcrumb(item, 100);
-      return scope.captureException(error, eventId ? { event_id: eventId } : undefined);
-    } catch { return; }
+      const id = eventId && /^[a-f0-9]{32}$/.test(eventId) ? eventId : createEventId();
+      const payload: DiagnosticEventPayload = {
+        event_id: id,
+        fingerprint,
+        side: this.side,
+        level: diagnostic.level === "warning" ? "warning" : "error",
+        ...(stage ? { stage } : {}),
+        ...(pluginId ? { plugin_id: pluginId } : {}),
+        release: this.release,
+        build_id: this.buildId,
+        error_name: error.name,
+        ...(errorCode ? { error_code: errorCode } : {}),
+        error_message: error.message || error.name,
+        ...(stack ? { stack } : {}),
+        diagnostic: { ...diagnostic, repeats: allowed.repeats },
+        breadcrumbs: this.breadcrumbs.snapshot().slice(-30),
+        repeats: allowed.repeats + 1,
+        occurred_at: new Date().toISOString(),
+      };
+      this.onEvent(payload);
+      return id;
+    } catch {
+      return;
+    }
   }
-  ignore(cause: object): void { this.seen.add(cause); }
-}
 
-export function boundedFetchTransport(createTransport: typeof import("@sentry/core").createTransport, options: BaseTransportOptions) {
-  return createTransport({ ...options, bufferSize: 20 }, async ({ body }) => {
-    const response = await fetch(options.url, {
-      method: "POST", body: body as BodyInit, signal: AbortSignal.timeout(3000),
-      credentials: "omit", referrerPolicy: "no-referrer", redirect: "error",
-      headers: { "Content-Type": "application/x-sentry-envelope" },
-    });
-    return { statusCode: response.status, headers: { "x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"), "retry-after": response.headers.get("retry-after") } };
-  });
+  ignore(cause: object): void {
+    this.seen.add(cause);
+  }
 }

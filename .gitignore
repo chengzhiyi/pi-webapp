@@ -3,6 +3,7 @@ node_modules/
 .DS_Store
 coverage/
 /website/.vitepress/cache/
+.diagnostics-maps/
 .sentry-artifacts/
 playwright-report/
 test-results/

@@ -70,7 +70,11 @@ test("pi-pencil through the real host: install, CSP, agent tools with images, ap
   const wasmName = /canvaskit-[\w-]+\.wasm/.exec(await js.text() + await (async () => { const chunks = [...html.matchAll(/href="([^"]+\.js)"/g)].map(m => m[1]); let s = ""; for (const c of chunks) s += await (await fetch(new URL(c!, base))).text(); return s; })())?.[0];
   if (wasmName) { const w = await fetch(new URL(`assets/${wasmName}`, base)); assert.equal(w.status, 200); assert.equal(w.headers.get("content-type"), "application/wasm"); }
 
-  // Agent: read_me → apply (scripted model stream; tool execution is real).
+  // Agent: deferred by default → activated on demand → read_me → apply (scripted model stream; tool execution is real).
+  assert.equal(session.getAllTools().find(tool => tool.name === "pencil_apply_changes")?.exposure, "deferred");
+  assert.ok(!session.getActiveToolNames().includes("pencil_apply_changes"));
+  assert.ok(session.getActiveToolNames().includes("tool_search"));
+  assert.equal(integration.adapter.activatePluginTools(sessionId, ID), true);
   assert.ok(session.getActiveToolNames().includes("pencil_apply_changes"));
   const model = session.modelRuntime.getModels("openai")[0]!;
   await session.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await session.setModel(model);

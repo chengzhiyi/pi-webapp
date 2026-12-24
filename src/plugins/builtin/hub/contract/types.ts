@@ -83,6 +83,7 @@ export interface HubStatusView {
   provision: HubProvisionStatus;
   daemon: HubDaemonStatus;
   relayUrls: string[];
+  diagnosticsEnabled?: boolean;
   error: string | null;
   lastSyncedAt: string | null;
 }

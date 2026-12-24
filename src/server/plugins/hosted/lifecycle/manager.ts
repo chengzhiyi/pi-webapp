@@ -179,11 +179,12 @@ export class HostedPluginManager {
     return this.options.lifecycle ? this.options.lifecycle(id, operation, shutdown) : operation();
   }
   private async policies(): Promise<Record<string, Policy>> {
-    const value = await readJson<Record<string, Policy>>(join(this.options.root, "policies", "policies.json"));
-    if (!value) {
-      if (await boundedRead(join(this.options.root, "policies", "policies.json"), 2 * 1024 * 1024)) throw new HostedPluginError("invalid_storage", "Null plugin policies; restore pin/disable choices before cleanup");
-      return {};
-    }
+    const bytes = await boundedRead(join(this.options.root, "policies", "policies.json"), 2 * 1024 * 1024);
+    if (bytes === null) return {};
+    let value: Record<string, Policy> | null;
+    try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Record<string, Policy> | null; }
+    catch { throw new HostedPluginError("invalid_storage", "Invalid JSON storage record; original bytes preserved"); }
+    if (!value) throw new HostedPluginError("invalid_storage", "Null plugin policies; restore pin/disable choices before cleanup");
     for (const [id, p] of Object.entries(value)) {
       if (!this.installer.catalog.some(known => known.id === id)) continue; // Retained for the host that owns it.
       if (!p || !["notify", "automatic", "pinned"].includes(p.updatePolicy) || p.updatePolicy === "pinned" && !p.pinnedVersion || p.pinnedVersion && !/^\d+\.\d+\.\d+$/.test(p.pinnedVersion)) throw new HostedPluginError("invalid_storage", "Invalid plugin update policy");
@@ -325,7 +326,7 @@ export class HostedPluginManager {
   }
   inventory(): Promise<{ plugins: ManagedHostedPlugin[]; errors: string[] }> {
     return this.trackRead(async () => {
-    const installed = await this.installer.inventory(), policies = await this.policies(), diagnostics = await this.diagnostics();
+    const installed = await this.installer.inventory({ recover: false }), policies = await this.policies(), diagnostics = await this.diagnostics();
     const plugins = await Promise.all(this.installer.catalog.map(async plugin => {
       const s = this.supervisor(plugin.id), active = await s.broker.active(), pkg = this.packages.get(plugin.id);
       const versions = (installed.versions[plugin.id] ?? []).map(v => v.version).sort((a, b) => compareVersions(b, a));
@@ -627,7 +628,7 @@ export class HostedPluginManager {
   /** Advisory local selection check for enabled plugins. No registry, download or activation. */
   async hostUpdateWarnings(hostVersion: string): Promise<Array<{ pluginId: string; message: string }>> {
     const target = new HostedPluginInstaller({ root: this.installer.root, hostVersion, catalog: this.installer.catalog });
-    const inventory = await this.installer.inventory(), warnings: Array<{ pluginId: string; message: string }> = [];
+    const inventory = await this.installer.inventory({ recover: false }), warnings: Array<{ pluginId: string; message: string }> = [];
     for (const plugin of this.installer.catalog) {
       try {
         const active = await this.supervisor(plugin.id).broker.active();

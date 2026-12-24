@@ -3,10 +3,10 @@ import type { UpdateStatus, UpdateChannel, UpdateRequest } from "#client/bridge/
 import { HttpError } from "#client/bridge/http-error.ts";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { updateErrorMessage } from "./update-error.ts";
-import { reportError } from "#client/app/telemetry/telemetry.ts";
+import { markPageUnloading, reportError } from "#client/app/telemetry/telemetry.ts";
 
 export interface AppUpdateActions {
-  getUpdate: () => Promise<UpdateStatus>;
+  getUpdate: (signal?: AbortSignal) => Promise<UpdateStatus>;
   getRunningVersion: (signal?: AbortSignal) => Promise<{ current: string | null }>;
   setUpdateChannel?: (channel: UpdateChannel) => Promise<{ channel: UpdateChannel }>;
   cancelUpdate?: () => Promise<void>;
@@ -27,35 +27,63 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
   const installLock = useRef(false);
   const cancelLock = useRef(false);
   const checkSequence = useRef(0);
+  const checkAbort = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      checkAbort.current?.abort();
+      checkAbort.current = null;
+    };
+  }, []);
 
   const clearError = () => { setError(""); setErrorKind(null); };
   const recordError = (message: string, kind: "check" | "install") => { setError(message); setErrorKind(kind); };
 
   const check = async () => {
     const sequence = ++checkSequence.current;
+    checkAbort.current?.abort();
+    const controller = new AbortController();
+    checkAbort.current = controller;
     setChecking(true);
     clearError();
-    try { const result = await getUpdate(); if (mounted.current && sequence === checkSequence.current) setStatus(result); }
-    catch (cause) { if (mounted.current && sequence === checkSequence.current) { setStatus(null); recordError(updateErrorMessage(cause, locale, "check"), "check"); } }
-    finally { if (mounted.current && sequence === checkSequence.current) setChecking(false); }
+    try {
+      const result = await getUpdate(controller.signal);
+      if (mounted.current && sequence === checkSequence.current) setStatus(result);
+    } catch (cause) {
+      if (mounted.current && sequence === checkSequence.current && !controller.signal.aborted) {
+        setStatus(null);
+        recordError(updateErrorMessage(cause, locale, "check"), "check");
+      }
+    } finally {
+      if (checkAbort.current === controller) checkAbort.current = null;
+      if (mounted.current && sequence === checkSequence.current) setChecking(false);
+    }
   };
   useEffect(() => {
     if (!enabled) {
       ++checkSequence.current;
+      checkAbort.current?.abort();
+      checkAbort.current = null;
       setChecking(false);
       return;
     }
     void check();
     const refresh = () => { void check(); };
     window.addEventListener("pi-update-channel", refresh);
-    return () => { window.removeEventListener("pi-update-channel", refresh); };
+    return () => {
+      window.removeEventListener("pi-update-channel", refresh);
+      checkAbort.current?.abort();
+      checkAbort.current = null;
+    };
   }, [enabled]);
 
   const changeChannel = async (channel: UpdateChannel) => {
     if (!setUpdateChannel || checking || installing || targetVersion) return;
     ++checkSequence.current;
+    checkAbort.current?.abort();
+    checkAbort.current = null;
     setChecking(true); clearError();
     try {
       await setUpdateChannel(channel);
@@ -85,7 +113,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       try {
         const result = await getRunningVersion(controller.signal);
         if (cancelled) return;
-        if (result.current === targetVersion) { clearTimeout(timeout); location.reload(); return; }
+        if (result.current === targetVersion) { clearTimeout(timeout); markPageUnloading(); location.reload(); return; }
       } catch { /* The old service is shutting down. */ }
       if (!cancelled) timer = setTimeout(() => { void poll(); }, 1200);
     };
