@@ -183,6 +183,9 @@ test("checkReleaseHead skips cleanly only when superseded by a fast-forward code
   assert.equal(isDocsOnlyPath(".github/workflows/ci.yml"), false);
   assert.equal(isDocsOnlyPath("src/server/index.ts"), false);
   assert.equal(parseLsRemoteHead(`${shaA}\trefs/heads/alpha\n`), shaA);
+  assert.equal(parseLsRemoteHead(`${shaA}\trefs/tags/alpha\n${shaB}\trefs/heads/alpha\n`, "refs/heads/alpha"), shaB);
+  assert.throws(() => parseLsRemoteHead(`${shaA}\trefs/tags/alpha\n`, "refs/heads/alpha"), /Unable to find exact ref/);
+  assert.throws(() => parseLsRemoteHead(`${shaA}\trefs/tags/alpha\n${shaB}\trefs/heads/alpha\n`), /Ambiguous multi-ref/);
   assert.throws(() => parseLsRemoteHead(""), /Unable to parse branch head SHA/);
   assert.throws(() => parseLsRemoteHead("not-a-sha\trefs/heads/alpha"), /Unable to parse branch head SHA/);
 
@@ -216,6 +219,22 @@ test("checkReleaseHead skips cleanly only when superseded by a fast-forward code
   assert.equal(superseded.decision, "skip-superseded");
   assert.equal(superseded.head, shaB);
   assert.deepEqual(superseded.codeFiles, ["src/server/app.ts"]);
+
+  // 2b. Renaming a non-docs file into docs/ still touches code (previous_filename) and skips cleanly.
+  const renamedCodeToDocs = await checkReleaseHead({
+    ref: "refs/heads/alpha",
+    sourceCommit: shaA,
+    repository: "chengzhiyi/pi-webapp",
+    token: "test-token",
+    resolveHead: () => shaB,
+    fetchImpl: async () =>
+      Response.json({
+        status: "ahead",
+        files: [{ status: "renamed", filename: "docs/moved.md", previous_filename: "src/legacy.ts" }],
+      }),
+  });
+  assert.equal(renamedCodeToDocs.decision, "skip-superseded");
+  assert.deepEqual(renamedCodeToDocs.codeFiles, ["src/legacy.ts"]);
 
   // 3. Docs-only successor (ignored by push paths-ignore) must fail closed so code is never silently dropped.
   await assert.rejects(
@@ -380,4 +399,36 @@ test("CI disables hanging npm post-install hooks and guards superseded publish r
   assert.ok(finalHeadIdx > npmCiIdx && finalHeadIdx < publishScriptIdx, "head_final must run right before publish");
   assert.ok(publishScriptIdx < saveCacheIdx, "publish must precede cache save");
   assert.match(publish, /Save published-version floor\n\s+if: success\(\) && steps\.publish_release\.outcome == 'success'/);
+  assert.match(workflow, /previous_filename/, "changes job must inspect previous_filename on renamed files");
+
+  const desktopWorkflow = (await readFile(new URL("../../.github/workflows/desktop.yml", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  assert.match(desktopWorkflow, /timeout-minutes:\s*\d+/);
+  const prepareIdx = desktopWorkflow.indexOf("run: npm run desktop:prepare");
+  const testDesktopIdx = desktopWorkflow.indexOf("run: npm run test:desktop");
+  assert.ok(prepareIdx > 0 && testDesktopIdx > 0 && prepareIdx < testDesktopIdx, "desktop.yml must run desktop:prepare before test:desktop");
+
+  const aurWorkflow = (await readFile(new URL("../../.github/workflows/aur.yml", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  assert.match(aurWorkflow, /^permissions:\n\s+contents: read/m);
+});
+
+test("waitForPublishedVisibility guards non-positive/non-finite attempts and intervalMs safely", async () => {
+  let checks = 0;
+  const delays: number[] = [];
+  const res = await waitForPublishedVisibility({
+    name: "pi-webapp",
+    version: "0.1.70-alpha.9",
+    tag: "alpha",
+    attempts: -3,
+    intervalMs: -100,
+    fetchState: () => {
+      checks++;
+      return { distTags: { alpha: "0.1.70-alpha.9" }, versions: ["0.1.70-alpha.9"] };
+    },
+    wait: async ms => {
+      delays.push(ms);
+    },
+  });
+  assert.deepEqual(res, { visible: true, attempts: 1 });
+  assert.equal(checks, 1);
+  assert.deepEqual(delays, []);
 });

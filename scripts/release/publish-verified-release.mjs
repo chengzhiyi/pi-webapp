@@ -24,7 +24,7 @@ if (plan.channel !== channel || plan.sourceCommit !== process.env.GITHUB_SHA || 
     || !(channel === "alpha" ? isAlphaVersion(plan.version) : isStableVersion(plan.version))) throw new Error("Release plan does not match the verified package and source branch");
 // Verification jobs may finish out of order. Never let an older workflow
 // publish old code with a higher version after a newer workflow has completed.
-const head = execFileSync("git", ["ls-remote", "origin", process.env.GITHUB_REF], { encoding: "utf8" }).trim().split(/\s+/)[0];
+const head = execFileSync("git", ["ls-remote", "origin", process.env.GITHUB_REF], { encoding: "utf8", timeout: 30_000 }).trim().split(/\s+/)[0];
 if (head !== plan.sourceCommit) throw new Error("Release source is no longer the branch head; publish the newer verified workflow instead");
 
 execFileSync("npm", ["publish", tarball, "--tag", plan.tag, "--ignore-scripts"], { stdio: "inherit" });
@@ -42,8 +42,10 @@ if (!packageName) {
 }
 packageName ||= "pi-webapp";
 
-const attempts = Number(process.env.PI_RELEASE_VISIBILITY_ATTEMPTS) || 60;
-const intervalMs = Number(process.env.PI_RELEASE_VISIBILITY_INTERVAL_MS) || 15_000;
+const rawAttempts = Number(process.env.PI_RELEASE_VISIBILITY_ATTEMPTS);
+const attempts = Number.isFinite(rawAttempts) && rawAttempts >= 1 ? Math.floor(rawAttempts) : 60;
+const rawInterval = Number(process.env.PI_RELEASE_VISIBILITY_INTERVAL_MS);
+const intervalMs = Number.isFinite(rawInterval) && rawInterval >= 0 ? Math.floor(rawInterval) : 15_000;
 const visibility = await waitForPublishedVisibility({
   name: packageName,
   version: plan.version,
@@ -51,7 +53,7 @@ const visibility = await waitForPublishedVisibility({
   attempts,
   intervalMs,
   fetchState: name => parseReleaseStateJson(
-    execFileSync("npm", ["view", name, "dist-tags", "versions", "--json", "--prefer-online"], { encoding: "utf8" }),
+    execFileSync("npm", ["view", name, "dist-tags", "versions", "--json", "--prefer-online"], { encoding: "utf8", timeout: 30_000 }),
   ),
 });
 if (visibility.visible) {
