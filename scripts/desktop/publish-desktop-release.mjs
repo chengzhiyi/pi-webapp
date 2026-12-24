@@ -37,8 +37,8 @@ async function verifyRemoteFiles(run, repository, tag, directory, names) {
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-export async function publishRelease({ root, directory, sourceCommit, repository, privateKeyPem, run = runGh }) {
-  const manifest = await verifyBundle({ root, directory, sourceCommit, repository });
+export async function publishRelease({ root, directory, sourceCommit, repository, privateKeyPem, desktopShellFingerprint = undefined, fallbackNotes = undefined, run = runGh }) {
+  const manifest = await verifyBundle({ root, directory, sourceCommit, repository, desktopShellFingerprint, fallbackNotes });
   const signed = await signUpdateManifest({ root, directory, privateKeyPem });
   await ensureTag({ run, repository, tag: manifest.tag, commit: sourceCommit });
   const releasePath = `repos/${repository}/releases/tags/${encodeURIComponent(manifest.tag)}`;
@@ -71,8 +71,11 @@ export async function publishRelease({ root, directory, sourceCommit, repository
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const privateKeyPem = process.env.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY;
   delete process.env.PI_WEBAPP_DESKTOP_UPDATE_PRIVATE_KEY; // Do not pass the secret on to gh.
+  const desktopShellFingerprint = process.env.DESKTOP_SHELL_FINGERPRINT?.trim() || undefined;
+  const rawFallbackNotes = process.env.DESKTOP_FALLBACK_RELEASE_NOTES_B64?.trim();
+  const fallbackNotes = rawFallbackNotes ? Buffer.from(rawFallbackNotes, "base64").toString("utf8") : undefined;
   const receipt = await publishRelease({ root: process.cwd(), directory: resolve(".desktop/release-assets"),
-    sourceCommit: process.env.DESKTOP_SOURCE_COMMIT, repository: process.env.GITHUB_REPOSITORY, privateKeyPem });
+    sourceCommit: process.env.DESKTOP_SOURCE_COMMIT, repository: process.env.GITHUB_REPOSITORY, privateKeyPem, desktopShellFingerprint, fallbackNotes });
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `url=${receipt.url}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Desktop prerelease published\n\n${receipt.url}\n\nSource: ${receipt.sourceCommit}\n`);
   console.log(JSON.stringify(receipt));

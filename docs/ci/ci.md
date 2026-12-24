@@ -13,11 +13,22 @@ matrix has five disjoint filename groups on independent runners, each with
   `hosted-recovery-ui`, `hosted-view-recovery` and `hosted-viewport-parity-fix`
   (about 137 of the former ~250 hosted seconds);
 - `stress`: `hosted-stress.spec.ts`, retaining all 20 warmups, 50 measured cycles,
-  memory/lifecycle assertions and measurement attachments. It runs on pushes to
-  `main` / `alpha` (and so gates every publish) and on manual runs, not on PRs.
+  memory/lifecycle assertions and measurement attachments. It runs on every
+  publish-eligible run (`publish_intent == 'true'`: `main` runtime releases,
+  daily `alpha` Nightly runs with runtime changes, and manual publish dispatches),
+  not on routine PRs, routine `alpha` pushes, or non-runtime `main` pushes.
 
-PRs that change only `docs/**` or `.github/workflows/docs.yml` skip every suite:
-the `changes` job reads the PR file list and `verify` reports success directly.
+`changes` classifies each run up front:
+- PRs that change only `website/**`, `docs/**`, or `.github/workflows/docs.yml`
+  skip every suite (`code=false`) and `verify` reports success directly.
+- Routine `push` runs on `alpha` set `code=true` and `publish_intent=false` so
+  every merge gets fast 4-group verification without publishing per commit.
+- `schedule` (daily `alpha` Nightly at `18:17 UTC`), `push` on `main`, and
+  `workflow_dispatch` on `alpha`/`main` run `scripts/release/check-npm-publish.mjs`
+  against npm and the restored `.ci/release-state` cache. Unchanged Nightly runs
+  short-circuit with `code=false` in seconds; unchanged `main` runs still verify
+  `main` with 4 browser groups (`code=true`, `publish_intent=false`) so downstream
+  desktop `workflow_run` detection can safely proceed.
 A failed `changes` job fails `verify`.
 
 The group helper partitions by filename, including future/nested files and Windows
@@ -80,7 +91,9 @@ access, and publishes that same tarball. Those checks are not removed to save ti
 ## Acceptance, evidence and cancellation
 
 The matrix has `fail-fast: false`; `verify` requires successful core and **every**
-browser group in the run (four on PRs, five on pushes). Failed, skipped or cancelled jobs cannot turn the aggregate green.
+browser group in the run (four on PRs, routine `alpha` pushes, and non-runtime `main`
+pushes; all five including `stress` on every publish-eligible run). Failed, skipped or
+cancelled jobs cannot turn the aggregate green.
 Hosted, hosted-ui and stress reports must pass `verify-hosted-browser-results.mjs`:
 hosted requires both production viewport lifecycle cases and acknowledged shutdown;
 hosted-ui requires acknowledged shutdown and clean, unretried bodies;

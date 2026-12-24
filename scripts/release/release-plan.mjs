@@ -63,8 +63,16 @@ export function planRelease(sourceVersion, tags, channel, options = {}) {
   return { version: `${base}-alpha.${sequence}`, tag: "alpha", channel };
 }
 
-/** Desktop bundles the next unreleased base so older npm selections cannot outrank its newer code. */
-export function planDesktopVersion(sourceVersion, tags) {
+/** Desktop bundles the next unreleased base, or reuses npm latest when runtime code is unchanged. */
+export function planDesktopVersion(sourceVersion, tags, options = {}) {
+  if (options?.runtimeChanged === false) {
+    if (!isStableVersion(tags?.latest)) throw new Error("npm latest must be a stable version");
+    if (!isStableVersion(sourceVersion) && !isAlphaVersion(sourceVersion)) {
+      throw new Error("Source version must be stable or alpha");
+    }
+    const source = parseVersion(sourceVersion).core.join(".");
+    return compareVersions(source, tags.latest) > 0 ? source : tags.latest;
+  }
   return parseVersion(planRelease(sourceVersion, tags, "alpha").version).core.join(".");
 }
 

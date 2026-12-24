@@ -61,7 +61,7 @@ if (args[0] === "publish") {
       ? { telemetryMode: "sentry-live", nodeEventId: "a".repeat(32), browserEventId: "b".repeat(32) }
       : { telemetryMode: "disabled-by-default", nodeDisabled: true, browserDisabled: true }) }));
     await writeFile(join(directory, "pack.json"), JSON.stringify([{ filename: "package.tgz", version: scenario.version }]));
-    await writeFile(join(directory, "plan.json"), JSON.stringify({ ...scenario, sourceCommit: scenario.source ?? sha }));
+    await writeFile(join(directory, "plan.json"), JSON.stringify({ ...scenario, sourceCommit: scenario.source ?? sha, fingerprint: "f".repeat(64) }));
     const result = spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8", timeout: 10000,
       env: {
         ...process.env,
@@ -81,6 +81,7 @@ if (args[0] === "publish") {
       assert.deepEqual(JSON.parse(await readFile(record, "utf8")), ["publish", join(directory, "package.tgz"), "--tag", scenario.tag, "--ignore-scripts"]);
       assert.equal(Number(await readFile(views, "utf8")), 3, "must hold publish job until npm exposes the published version");
       assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).versions, [scenario.version]);
+      assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).fingerprints[scenario.tag], { version: scenario.version, fingerprint: "f".repeat(64) });
     } else {
       await assert.rejects(readFile(record), { code: "ENOENT" });
       await assert.rejects(readFile(statePath), { code: "ENOENT" });

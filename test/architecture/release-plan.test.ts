@@ -8,9 +8,11 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkReleaseHead, isDocsOnlyPath, parseLsRemoteHead } from "../../scripts/release/check-release-head.mjs";
+import { shouldPublishNpm } from "../../scripts/release/check-npm-publish.mjs";
 import { assertDesktopVersionCurrent, planDesktopVersion, planRelease, releaseChannel } from "../../scripts/release/release-plan.mjs";
 import {
   isVersionVisibleInRegistry,
+  readRecordedFingerprints,
   readRecordedVersions,
   recordPublishedVersion,
   waitForPublishedVisibility,
@@ -51,6 +53,9 @@ test("desktop bundles the next unreleased base without changing npm numbering", 
   assert.equal(planDesktopVersion("0.2.0", tags), "0.2.0");
   assert.equal(planDesktopVersion("0.1.39", { latest: "0.1.52", alpha: "0.1.52-alpha.7" }), "0.1.53");
   assert.equal(planDesktopVersion("0.1.39", { latest: "0.1.51" }), "0.1.52");
+  // When runtime code matches npm latest, desktop reuses latest instead of wasting a patch version.
+  assert.equal(planDesktopVersion("0.1.39", tags, { runtimeChanged: false }), "0.1.51");
+  assert.equal(planDesktopVersion("0.2.0", tags, { runtimeChanged: false }), "0.2.0");
   // Recording the desktop base in package.json leaves the next npm publishes where they were.
   assert.equal(planRelease("0.1.52", tags, "alpha").version, planRelease("0.1.39", tags, "alpha").version);
   assert.equal(planRelease("0.1.52", tags, "stable").version, planRelease("0.1.39", tags, "stable").version);
@@ -171,6 +176,95 @@ test("recorded published-version floor deduplicates valid versions and tolerates
   assert.deepEqual(readRecordedVersions(statePath), []);
   await writeFile(statePath, JSON.stringify({ versions: ["0.1.70-alpha.3", "garbage", 42, "0.1.70"] }));
   assert.deepEqual(readRecordedVersions(statePath), ["0.1.70-alpha.3", "0.1.70"]);
+
+  const fpA = "a".repeat(64);
+  const fpB = "b".repeat(64);
+  const fpC = "c".repeat(64);
+  recordPublishedVersion(statePath, "0.1.71-alpha.1", { channel: "alpha", fingerprint: fpA });
+  recordPublishedVersion(statePath, "0.1.71-alpha.2", { channel: "alpha", fingerprint: fpB });
+  recordPublishedVersion(statePath, "0.1.71", { channel: "stable", fingerprint: fpC });
+  assert.deepEqual(readRecordedFingerprints(statePath), {
+    alpha: { version: "0.1.71-alpha.2", fingerprint: fpB },
+    latest: { version: "0.1.71", fingerprint: fpC },
+  });
+});
+
+test("shouldPublishNpm skips unchanged fingerprints, publishes promotions and alpha reverts, and supports force", () => {
+  const f1 = "1".repeat(64);
+  const f2 = "2".repeat(64);
+  const f3 = "3".repeat(64);
+
+  // Stable unchanged -> skip.
+  const stableSame = shouldPublishNpm({
+    channel: "stable",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.70", alpha: "0.1.70-alpha.12" },
+    registryFingerprints: { latest: { version: "0.1.70", fingerprint: f2 }, alpha: { version: "0.1.70-alpha.12", fingerprint: f2 } },
+  });
+  assert.equal(stableSame.publish, false);
+  assert.equal(stableSame.reason, "unchanged-latest");
+
+  // Promoting alpha (f2) to stable while latest is still f1 -> MUST publish.
+  const promote = shouldPublishNpm({
+    channel: "stable",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.69", alpha: "0.1.70-alpha.1" },
+    registryFingerprints: { latest: { version: "0.1.69", fingerprint: f1 }, alpha: { version: "0.1.70-alpha.1", fingerprint: f2 } },
+  });
+  assert.equal(promote.publish, true);
+  assert.equal(promote.reason, "changed");
+
+  // Post-promotion alpha still matching newer latest (f2) -> skip.
+  const alphaAfterPromote = shouldPublishNpm({
+    channel: "alpha",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.70", alpha: "0.1.70-alpha.12" },
+    registryFingerprints: { latest: { version: "0.1.70", fingerprint: f2 }, alpha: { version: "0.1.70-alpha.12", fingerprint: f1 } },
+  });
+  assert.equal(alphaAfterPromote.publish, false);
+  assert.equal(alphaAfterPromote.reason, "unchanged-alpha");
+
+  // Alpha revert back to latest's fingerprint (f2) after publishing newer alpha (f3) -> MUST publish.
+  const alphaRevert = shouldPublishNpm({
+    channel: "alpha",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.70", alpha: "0.1.71-alpha.1" },
+    registryFingerprints: { latest: { version: "0.1.70", fingerprint: f2 }, alpha: { version: "0.1.71-alpha.1", fingerprint: f3 } },
+  });
+  assert.equal(alphaRevert.publish, true);
+  assert.equal(alphaRevert.reason, "changed");
+
+  // Recorded state guards against npm indexing lag on alpha.
+  const lagProtected = shouldPublishNpm({
+    channel: "alpha",
+    currentFingerprint: f3,
+    distTags: { latest: "0.1.70", alpha: "0.1.70-alpha.12" },
+    registryFingerprints: { latest: { version: "0.1.70", fingerprint: f2 }, alpha: { version: "0.1.70-alpha.12", fingerprint: f2 } },
+    recordedFingerprints: { alpha: { version: "0.1.71-alpha.1", fingerprint: f3 } },
+  });
+  assert.equal(lagProtected.publish, false);
+  assert.equal(lagProtected.reason, "unchanged-alpha");
+
+  // Cold start without piRelease metadata on registry publishes to establish baseline.
+  const coldStart = shouldPublishNpm({
+    channel: "stable",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.69" },
+    registryFingerprints: { latest: null, alpha: null },
+  });
+  assert.equal(coldStart.publish, true);
+  assert.equal(coldStart.reason, "no-baseline-fingerprint");
+
+  // Force flag overrides unchanged fingerprint.
+  const forced = shouldPublishNpm({
+    channel: "stable",
+    currentFingerprint: f2,
+    distTags: { latest: "0.1.70" },
+    registryFingerprints: { latest: { version: "0.1.70", fingerprint: f2 }, alpha: null },
+    force: true,
+  });
+  assert.equal(forced.publish, true);
+  assert.equal(forced.reason, "forced");
 });
 
 test("checkReleaseHead skips cleanly only when superseded by a fast-forward code commit and fails closed otherwise", async () => {
@@ -399,6 +493,11 @@ test("CI disables hanging npm post-install hooks and guards superseded publish r
   assert.ok(finalHeadIdx > npmCiIdx && finalHeadIdx < publishScriptIdx, "head_final must run right before publish");
   assert.ok(publishScriptIdx < saveCacheIdx, "publish must precede cache save");
   assert.match(publish, /Save published-version floor\n\s+if: success\(\) && steps\.publish_release\.outcome == 'success'/);
+  assert.match(workflow, /schedule:\n[\s\S]*cron: '17 18 \* \* \*'/);
+  assert.match(workflow, /force_publish:/);
+  assert.match(workflow, /publish_intent:/);
+  assert.match(workflow, /node scripts\/release\/check-npm-publish\.mjs/);
+  assert.match(publish, /id: fingerprint_preflight/);
   assert.match(workflow, /previous_filename/, "changes job must inspect previous_filename on renamed files");
 
   const desktopWorkflow = (await readFile(new URL("../../.github/workflows/desktop.yml", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
