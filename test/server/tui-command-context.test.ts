@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Terminal } from "@earendil-works/pi-tui";
 import piWeb from "../../src/server/bootstrap/pi-host.ts";
+import { WebPluginCatalog } from "../../src/server/plugins/registry/web-plugins.ts";
 
 const stateKey = Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`);
 
@@ -61,6 +62,8 @@ async function createRealTuiFixture(
     autoOpen?: boolean;
     extraExtensions?: InlineExtension[];
     onOpenPage?: (url: string) => Promise<boolean>;
+    setupAgentDir?: (agentDir: string) => Promise<void>;
+    onBeforeReload?: (attempt: number) => Promise<void>;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tui-cmd-ctx-")));
@@ -68,6 +71,7 @@ async function createRealTuiFixture(
   const agentDir = join(root, "agent");
   await mkdir(cwd, { recursive: true });
   await mkdir(agentDir, { recursive: true });
+  await options.setupAgentDir?.(agentDir);
 
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const previousAutoOpen = process.env.PI_WEBAPP_AUTO_OPEN;
@@ -138,6 +142,7 @@ async function createRealTuiFixture(
         switchSession: async (sessionPath, opts) => runtime.switchSession(sessionPath, opts),
         reload: async () => {
           reloadCount++;
+          await options.onBeforeReload?.(reloadCount);
           await session.reload();
         },
       },
@@ -726,4 +731,202 @@ test("real InteractiveMode TUI handles consecutive POST /api/config, terminal /r
   // Editor must retain focus (not left stuck on InteractiveMode's reloadBox)
   assert.equal(internals.ui.getFocusedComponent(), internals.editor);
   assert.equal(openedUrls.length, 1);
+});
+
+test("/api/commands hides aliased internal web commands, keeps foreign commands and prompt templates, tolerates stale pi, and resolves relative baseDir paths", { timeout: 30_000 }, async (t) => {
+  const foreignExtension: InlineExtension = {
+    name: "foreign-web-suite",
+    factory: (pi: ExtensionAPI) => {
+      pi.registerCommand("web", { description: "Foreign web command", handler: async () => {} });
+      pi.registerCommand("web-prepare-stop", { description: "Foreign stop command", handler: async () => {} });
+      pi.registerCommand("web-dev-reload", { description: "Foreign dev reload", handler: async () => {} });
+    },
+  };
+
+  const fixture = await createRealTuiFixture(t, {
+    extraExtensions: [foreignExtension],
+    setupAgentDir: async (agentDir) => {
+      await mkdir(join(agentDir, "prompts"), { recursive: true });
+      await writeFile(join(agentDir, "prompts", "web.md"), "---\ndescription: User web prompt\n---\nPrompt body\n", "utf8");
+    },
+  });
+  const { api } = await fixture.openBridge();
+
+  const commandsRes = await api("/api/commands");
+  assert.equal(commandsRes.status, 200);
+  const commands = commandsRes.data as unknown as Array<{ name: string; description?: string }>;
+  const names = commands.map((cmd) => cmd.name);
+
+  // Foreign aliased commands and the user's prompt template named "web" must remain visible.
+  assert.ok(names.includes("web:1"), `expected foreign web:1 in ${JSON.stringify(names)}`);
+  assert.ok(names.includes("web-prepare-stop:1"), `expected foreign web-prepare-stop:1 in ${JSON.stringify(names)}`);
+  assert.ok(names.includes("web-dev-reload:1"), `expected foreign web-dev-reload:1 in ${JSON.stringify(names)}`);
+  assert.ok(commands.some((cmd) => cmd.name === "web" && cmd.description === "User web prompt"), "user prompt template named web must not be hidden");
+
+  // pi-webapp's own aliased internal commands must remain hidden.
+  assert.ok(!names.includes("web:2"), `aliased internal web:2 leaked into /api/commands: ${JSON.stringify(names)}`);
+  assert.ok(!names.includes("web-prepare-stop:2"), `aliased internal web-prepare-stop:2 leaked into /api/commands: ${JSON.stringify(names)}`);
+  assert.ok(!names.includes("web-dev-reload:2"), `aliased internal web-dev-reload:2 leaked into /api/commands: ${JSON.stringify(names)}`);
+
+  // If shared.pi is stale, GET /api/commands degrades to [] instead of throwing HTTP 503.
+  const shared = (globalThis as Record<symbol, {
+    pi: ExtensionAPI | null;
+    commandContext: ExtensionCommandContext | null;
+  } | undefined>)[stateKey]!;
+  const oldPi = shared.pi!;
+  await fixture.runtime.session.reload();
+  const freshPi = shared.pi!;
+  shared.pi = oldPi;
+  try {
+    const staleCommands = await api("/api/commands");
+    assert.equal(staleCommands.status, 200);
+    assert.deepEqual(staleCommands.data, []);
+  } finally {
+    shared.pi = freshPi;
+  }
+
+  // Two copies sharing WEB_COMMAND_DESCRIPTION still disambiguate via sourceInfo.baseDir + relative/tilde path.
+  const origGetCommands = freshPi.getCommands;
+  freshPi.getCommands = () => [
+    {
+      name: "web:1",
+      description: "Open the current Pi session in a local web interface",
+      source: "extension",
+      sourceInfo: { path: "/other-install/dist/extension.js", baseDir: "/other-install/dist", source: "local", scope: "user", origin: "top-level" },
+    },
+    {
+      name: "web:2",
+      description: "Open the current Pi session in a local web interface",
+      source: "extension",
+      sourceInfo: { path: "~/repo/src/adapters/pi/extension.ts", baseDir: join(process.cwd(), "src/adapters/pi"), source: "local", scope: "user", origin: "top-level" },
+    },
+  ];
+  shared.commandContext = null;
+  try {
+    const sid = fixture.runtime.session.sessionId;
+    const tree = await api(`/api/session/tree?sessionId=${encodeURIComponent(sid)}`);
+    assert.equal(tree.status, 200);
+    assert.equal(tree.data.canNavigate, true, "relative/tilde sourceInfo.path with baseDir must resolve own /web alias");
+  } finally {
+    freshPi.getCommands = origGetCommands;
+  }
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("reload while PI_WEBAPP_AUTO_OPEN openWeb awaits catalog discovery before workspaces/bridge exist still sets activeWorkspaceId", { timeout: 30_000 }, async (t) => {
+  const originalDiscover = WebPluginCatalog.discover;
+  let discoverCalls = 0;
+  let markFirstDiscoverStarted!: () => void;
+  let releaseFirstDiscover!: () => void;
+  const firstDiscoverStarted = new Promise<void>((resolveReady) => { markFirstDiscoverStarted = resolveReady; });
+
+  WebPluginCatalog.discover = async (...args) => {
+    discoverCalls++;
+    if (discoverCalls === 1) {
+      markFirstDiscoverStarted();
+      await new Promise<void>((resolveWait) => { releaseFirstDiscover = resolveWait; });
+    }
+    return originalDiscover.apply(WebPluginCatalog, args);
+  };
+  t.after(() => {
+    WebPluginCatalog.discover = originalDiscover;
+  });
+
+  const fixture = await createRealTuiFixture(t, {
+    mode: "tui",
+    autoOpen: true,
+  });
+
+  await firstDiscoverStarted;
+  await fixture.runtime.session.reload();
+  releaseFirstDiscover();
+
+  const { api } = await fixture.openBridge();
+  const workspaces = await api("/api/workspaces");
+  assert.equal(workspaces.status, 200);
+  const items = workspaces.data.items as Array<{ id: string; path: string }>;
+  assert.ok(typeof workspaces.data.activeId === "string" && workspaces.data.activeId.length > 0, `expected non-null activeId, got ${JSON.stringify(workspaces.data)}`);
+  assert.ok(items.some((item) => item.id === workspaces.data.activeId && item.path === fixture.cwd));
+
+  const sid = fixture.runtime.session.sessionId;
+  const skillDir = await createTempSkill(fixture.root, "early-reload-skill");
+  const cfg = await api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  assert.equal(cfg.status, 200, JSON.stringify(cfg.data));
+  assert.equal(fixture.reloadCount, 1);
+  assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("/web-dev-reload queued behind POST /api/config refreshes stale commandContext before reloading", { timeout: 30_000 }, async (t) => {
+  const previousDevRoots = process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+  let markFirstReloadStarted!: () => void;
+  let releaseFirstReload!: () => void;
+  const firstReloadStarted = new Promise<void>((resolveReady) => { markFirstReloadStarted = resolveReady; });
+
+  const fixture = await createRealTuiFixture(t, {
+    onBeforeReload: async (attempt) => {
+      if (attempt === 1) {
+        markFirstReloadStarted();
+        await new Promise<void>((resolveWait) => { releaseFirstReload = resolveWait; });
+      }
+    },
+  });
+  process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = fixture.root;
+  t.after(() => {
+    if (previousDevRoots === undefined) delete process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+    else process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = previousDevRoots;
+  });
+
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "dev-reload-race-skill");
+  const sid = fixture.runtime.session.sessionId;
+
+  const configPromise = api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  await firstReloadStarted;
+
+  // /web-dev-reload captures Gen 1 ctx and queues behind changeConfig inside shared.lifecycle.
+  const devReloadPromise = fixture.runtime.session.prompt("/web-dev-reload");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  releaseFirstReload();
+
+  const [configRes] = await Promise.all([configPromise, devReloadPromise]);
+  assert.equal(configRes.status, 200, JSON.stringify(configRes.data));
+  assert.equal(fixture.reloadCount, 2, "both changeConfig reload and queued /web-dev-reload must complete");
+  assert.deepEqual(fixture.extensionErrors, [], `unexpected stale context error: ${JSON.stringify(fixture.extensionErrors)}`);
+});
+
+test("POST /api/config refreshes commandContext cleanly while AgentSession is inside agent_settled", { timeout: 30_000 }, async (t) => {
+  let markSettledStarted!: () => void;
+  let releaseSettled!: () => void;
+  const settledStarted = new Promise<void>((resolveReady) => { markSettledStarted = resolveReady; });
+
+  const slowSettledExtension: InlineExtension = {
+    name: "slow-settled-ext",
+    factory: (pi: ExtensionAPI) => {
+      pi.on("agent_settled", async () => {
+        markSettledStarted();
+        await new Promise<void>((resolveWait) => { releaseSettled = resolveWait; });
+      });
+    },
+  };
+
+  const fixture = await createRealTuiFixture(t, { extraExtensions: [slowSettledExtension] });
+  const { api } = await fixture.openBridge();
+  const skillDir = await createTempSkill(fixture.root, "settled-race-skill");
+  const sid = fixture.runtime.session.sessionId;
+  const shared = (globalThis as Record<symbol, { commandContext: ExtensionCommandContext | null } | undefined>)[stateKey]!;
+  shared.commandContext = null;
+
+  const sessionInternals = fixture.runtime.session as unknown as { _emitAgentSettled(): Promise<void> };
+  const settledPromise = sessionInternals._emitAgentSettled();
+  await settledStarted;
+
+  const cfgPromise = api("/api/config", { sessionId: sid, kind: "skills", scope: "global", action: "add", value: skillDir });
+  await new Promise((resolveWait) => setTimeout(resolveWait, 60));
+  releaseSettled();
+
+  const [cfgRes] = await Promise.all([cfgPromise, settledPromise]);
+  assert.equal(cfgRes.status, 200, JSON.stringify(cfgRes.data));
+  assert.equal(fixture.reloadCount, 1);
+  assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "settled-race-skill"), true);
+  assert.deepEqual(fixture.extensionErrors, []);
 });
