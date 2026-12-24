@@ -243,7 +243,10 @@ async function ensureCommandContext(): Promise<ExtensionCommandContext | null> {
     timer = setTimeout(() => finish(null), 2_000);
     timer.unref();
     try {
-      pi.sendUserMessage(`/${commandName} ${token}`, { expandPromptTemplates: true });
+      const result: unknown = pi.sendUserMessage(`/${commandName} ${token}`, { expandPromptTemplates: true });
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        void (result as Promise<unknown>).catch(() => finish(null));
+      }
     } catch {
       finish(null);
     }
@@ -1129,7 +1132,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
                 ...(workspace?.settingsManager.getEnableSkillCommands() ? workspace.resourceLoader.getSkills().skills : [])
                   .map(({ name, description }) => ({ name: `skill:${name}`, description })),
               ];
-              return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload")
+              return commands.filter(({ name }) => name !== "web" && name !== "web-dev-reload" && name !== "web-prepare-stop")
                 .map(({ name, description }) => ({ name, description }));
             },
             async compact(sessionId) {

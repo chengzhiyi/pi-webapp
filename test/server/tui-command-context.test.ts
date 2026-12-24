@@ -259,6 +259,7 @@ test("consecutive POST /api/config updates on initial TUI session refresh comman
   const firstCommandNames = (commandsAfterFirst.data as unknown as Array<{ name: string }>).map((cmd) => cmd.name);
   assert.ok(firstCommandNames.includes("skill:qa-tui-skill"), `expected skill:qa-tui-skill in ${JSON.stringify(firstCommandNames)}`);
   assert.ok(!firstCommandNames.some((name) => name.includes("refresh")), "internal refresh must not expose a slash command");
+  assert.ok(!firstCommandNames.includes("web-prepare-stop"), "internal launcher stop command must stay hidden from /api/commands");
 
   const treeAfterFirst = await api(`/api/session/tree?sessionId=${encodeURIComponent(sid)}`);
   assert.equal(treeAfterFirst.status, 200);

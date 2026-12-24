@@ -16,6 +16,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Prevent npm 11 post-install audit/fund/update-notifier network hooks from
+  # hanging `npm ci` after packages are installed on CI runners.
+  NPM_CONFIG_AUDIT: 'false'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
 jobs:
   # PRs that only touch the docs site skip the suites; verify still reports a
   # result. Push runs already ignore docs-only changes through paths-ignore.
@@ -278,15 +285,25 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm install --global npm@11
+      - name: Check whether release commit is still branch head (preflight)
+        id: head_preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-release-head.mjs
+      - if: steps.head_preflight.outputs.publish == 'true'
+        run: npm install --global npm@11
       - name: Resolve the published protocol dependency
+        if: steps.head_preflight.outputs.publish == 'true'
         run: node scripts/release/sync-protocol-dependency.mjs
       - name: Fetch integrity-pinned published plugin fixtures
+        if: steps.head_preflight.outputs.publish == 'true'
         timeout-minutes: 3
         run: node scripts/smoke/prepare-hosted-ci-fixtures.mjs
-      - run: npm ci
+      - if: steps.head_preflight.outputs.publish == 'true'
+        run: npm ci
         timeout-minutes: 5
       - name: Restore recent published-version floor
+        if: steps.head_preflight.outputs.publish == 'true'
         uses: actions/cache/restore@v6
         with:
           path: .ci/release-state
@@ -294,31 +311,46 @@ jobs:
           restore-keys: |
             pi-webapp-npm-published-
       - name: Choose the next version and npm distribution tag
+        if: steps.head_preflight.outputs.publish == 'true'
         run: node scripts/release/prepare-release.mjs
-      - run: npm run check
+      - if: steps.head_preflight.outputs.publish == 'true'
+        run: npm run check
       # The integration tests serve web/dist; this local build does not upload.
-      - run: npm run build
-      - run: npm test
+      - if: steps.head_preflight.outputs.publish == 'true'
+        run: npm run build
+      - if: steps.head_preflight.outputs.publish == 'true'
+        run: npm test
       # Diagnostics are disabled by default when signed out of Pi Hub. Keep local
       # private source maps and exact-package validation without external uploads.
       - name: Pack verified local artifacts without rebuilding
+        if: steps.head_preflight.outputs.publish == 'true'
         run: |
           mkdir -p .ci/release
           npm pack --ignore-scripts --json --pack-destination .ci/release > .ci/release/pack.json
           npm run verify:package -- --pack-manifest .ci/release/pack.json
       - name: Verify the runner Chrome used by release probes
+        if: steps.head_preflight.outputs.publish == 'true'
         timeout-minutes: 1
         run: node scripts/verify/verify-ci-chrome.mjs
       - name: Verify packaged Node and browser telemetry stay disabled when signed out
+        if: steps.head_preflight.outputs.publish == 'true'
         env:
           PI_WEB_TEST_CHROME: 'true'
         run: node scripts/verify/verify-package-release.mjs --telemetry-disabled --pack-manifest .ci/release/pack.json
+      - name: Check whether release commit is still branch head before publish
+        id: head_final
+        if: steps.head_preflight.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-release-head.mjs
       # Version changes belong only to this verified artifact. Do not race branch
       # pushes or create version-only merge conflicts between alpha and main.
       - name: Publish the verified tarball without lifecycle rebuilds
+        id: publish_release
+        if: steps.head_preflight.outputs.publish == 'true' && steps.head_final.outputs.publish == 'true'
         run: node scripts/release/publish-verified-release.mjs
       - name: Save published-version floor
-        if: success()
+        if: success() && steps.publish_release.outcome == 'success'
         uses: actions/cache/save@v6
         with:
           path: .ci/release-state

@@ -306,3 +306,134 @@ test("web keeps a fresh Pi sender after creating a session", async () => {
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test("consecutive POST /api/config updates on initial TUI session refresh commandContext across reloads", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "pi-web-config-reload-"));
+  const skillDir = join(temporary, "demo-skill");
+  await mkdir(skillDir, { recursive: true });
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(temporary, "agent");
+  let generation = 0;
+  let reloadCount = 0;
+  let pageUrl = "";
+  const staleError = "This extension ctx is stale after session replacement or reload.";
+
+  const makeGeneration = () => {
+    const myGen = ++generation;
+    let stale = false;
+    const handlers = new ExtensionHandlers();
+    const commands = new Map<string, { description: string; handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>();
+    const assertActive = () => {
+      if (stale) throw new Error(staleError);
+    };
+    const makeBaseCtx = () => ({
+      get cwd() { assertActive(); return temporary; },
+      model: undefined,
+      thinkingLevel: "medium",
+      sessionManager: {
+        getSessionId: () => "tui-session-1",
+        getSessionName: () => undefined,
+        getBranch: () => [],
+        getTree: () => [],
+        getLeafId: () => null,
+        getEntry: () => undefined,
+        getLeafEntry: () => undefined,
+      },
+      isIdle: () => { assertActive(); return true; },
+      isProjectTrusted: () => true,
+      getContextUsage: () => undefined,
+      ui: {
+        notify(message: string) {
+          if (message.startsWith("pi-webapp: ")) pageUrl = message.slice("pi-webapp: ".length);
+        },
+        setStatus() {},
+      },
+    });
+    const makeCommandCtx = (): ExtensionCommandContext => Object.assign(makeBaseCtx(), {
+      async newSession() { assertActive(); return { cancelled: false }; },
+      async navigateTree() { assertActive(); return { cancelled: false }; },
+      async reload() {
+        assertActive();
+        reloadCount++;
+        await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, makeBaseCtx());
+        stale = true;
+        const next = makeGeneration();
+        await next.handlers.get("session_start")?.({ type: "session_start", reason: "reload" }, next.makeBaseCtx());
+      },
+    }) as unknown as ExtensionCommandContext;
+
+    const api = {
+      events: createEventBus(),
+      registerTool() {},
+      on(event: string, handler: (event: unknown, ctx: unknown) => void) { return handlers.set(event, handler); },
+      getActiveTools: () => [],
+      setActiveTools() {},
+      getAllTools: () => [],
+      getCommands: () => [...commands.entries()].map(([name, def]) => ({ name, description: def.description, source: "extension" })),
+      registerCommand(name: string, definition: { description?: string; handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }) {
+        commands.set(name, { description: definition.description ?? "", handler: definition.handler });
+      },
+      getSessionName() { assertActive(); return undefined; },
+      sendUserMessage(content: string, options?: { expandPromptTemplates?: boolean }) {
+        assertActive();
+        if (options?.expandPromptTemplates && content.startsWith("/")) {
+          const space = content.indexOf(" ");
+          const cmdName = space === -1 ? content.slice(1) : content.slice(1, space);
+          const args = space === -1 ? "" : content.slice(space + 1);
+          const cmd = commands.get(cmdName);
+          if (cmd) {
+            void cmd.handler(args, makeCommandCtx());
+            return;
+          }
+        }
+        throw new Error(`Unexpected prompt sent to LLM: ${content}`);
+      },
+    } as unknown as ExtensionAPI;
+
+    piWeb(api, async () => true);
+    return { gen: myGen, handlers, commands, makeBaseCtx, makeCommandCtx };
+  };
+
+  const shared = (globalThis as Record<symbol, { bridge: Bridge | null; workspaceSessions: { dispose(): Promise<void> } | null; workspaces: unknown; commandContext: unknown; current: unknown; selected: "tui" | "sdk" }>)[Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`)];
+  shared.workspaces = null;
+  try {
+    const first = makeGeneration();
+    const webCmd = first.commands.get("web");
+    assert.ok(webCmd);
+    assert.equal(first.commands.has("web-refresh-context"), false, "refreshing commandContext must not register an extra slash command");
+    await webCmd.handler("", first.makeCommandCtx());
+    const url = new URL(pageUrl);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+
+    const addRes = await fetch(`${url.origin}/api/config`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "tui-session-1", kind: "skills", scope: "global", action: "add", value: skillDir }),
+    });
+    assert.equal(addRes.status, 200, await addRes.text());
+
+    const rmRes = await fetch(`${url.origin}/api/config`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "tui-session-1", kind: "skills", scope: "global", action: "remove", value: skillDir }),
+    });
+    assert.equal(rmRes.status, 200, await rmRes.text());
+    assert.equal(reloadCount, 2, "both consecutive config updates must reload on fresh active commandContext");
+
+    const cmdsRes = await fetch(`${url.origin}/api/commands`, { headers });
+    assert.equal(cmdsRes.status, 200);
+    const cmds = await cmdsRes.json() as Array<{ name: string }>;
+    assert.ok(!cmds.some((c) => c.name === "web" || c.name === "web-dev-reload" || c.name === "web-prepare-stop" || c.name === "web-refresh-context"), "internal web commands must stay hidden from /api/commands");
+  } finally {
+    await shared.workspaceSessions?.dispose();
+    shared.workspaceSessions = null;
+    await shared.bridge?.close();
+    shared.bridge = null;
+    shared.workspaces = null;
+    shared.commandContext = null;
+    shared.current = null;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
