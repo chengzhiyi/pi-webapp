@@ -41,6 +41,18 @@ function isHardDisabled(env: Record<string, string | undefined>): boolean {
   return flag === "false" || flag === "0";
 }
 
+function isExplicitlyEnabled(env: Record<string, string | undefined>): boolean {
+  const flag = (env.PI_WEB_TELEMETRY_ENABLED ?? env.PI_WEB_SENTRY_ENABLED)?.trim().toLowerCase();
+  return flag === "true" || flag === "1";
+}
+
+function isTestRunnerRuntime(env: Record<string, string | undefined>): boolean {
+  if (env.NODE_TEST_CONTEXT || env.VITEST || env.JEST_WORKER_ID || env.PLAYWRIGHT_TEST) {
+    return true;
+  }
+  return process.execArgv.includes("--test");
+}
+
 function readJsonSync(filePath: string): Record<string, unknown> | null {
   try {
     const raw = readFileSync(filePath, "utf8");
@@ -79,7 +91,12 @@ export function resolveHubDiagnosticsSettings(
     return { browser: disabledConfig, node: disabledConfig, target: null };
   }
 
-  const hubDir = env.PI_HUB_DIR?.trim() || join(homedir(), ".pi-hub");
+  const explicitHubDir = env.PI_HUB_DIR?.trim();
+  if (!explicitHubDir && !isExplicitlyEnabled(env) && (buildId === "development" || isTestRunnerRuntime(env))) {
+    return { browser: disabledConfig, node: disabledConfig, target: null };
+  }
+
+  const hubDir = explicitHubDir || join(homedir(), ".pi-hub");
   const piLink = readJsonSync(join(hubDir, "pi-link.json"));
   if (!piLink) {
     return { browser: disabledConfig, node: disabledConfig, target: null };

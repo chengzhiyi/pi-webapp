@@ -381,6 +381,16 @@ function extractTopFrame(stack: string | undefined): string {
   return "";
 }
 
+function normalizeFrameForFingerprint(frame: string | undefined): { value: string; bundled: boolean } {
+  const trimmed = (frame ?? "").trim();
+  if (!trimmed) return { value: "", bundled: false };
+  const bundleMatch = trimmed.match(/app:\/\/\/((?:dist|assets)\/[^\s):]+)/);
+  if (!bundleMatch) return { value: trimmed, bundled: false };
+  const rawAsset = bundleMatch[1]!.replace(/:\d+(?::\d+)?$/, "");
+  const stableAsset = rawAsset.replace(/-[A-Za-z0-9_-]{6,}(?=\.(?:m?js|cjs)$)/, "");
+  return { value: `bundle:app:///${stableAsset}`, bundled: true };
+}
+
 export function computeDiagnosticFingerprint(params: {
   side: "browser" | "node";
   stage?: string;
@@ -395,14 +405,27 @@ export function computeDiagnosticFingerprint(params: {
   if (toolGroup) {
     return `tool:${toolGroup.slice(1).join(":")}`;
   }
-  const key = [
-    params.side,
-    params.stage ?? "-",
-    params.pluginId ?? "-",
-    params.errorName,
-    params.errorCode ?? "-",
-    params.topFrame || params.errorMessage.slice(0, 120),
-  ].join("|");
+  const normalizedFrame = normalizeFrameForFingerprint(params.topFrame);
+  const route = typeof params.diagnostic.route === "string" ? params.diagnostic.route : "-";
+  const key = normalizedFrame.bundled
+    ? [
+        params.side,
+        params.stage ?? "-",
+        params.pluginId ?? "-",
+        route,
+        params.errorName,
+        params.errorCode ?? "-",
+        normalizedFrame.value,
+        params.errorMessage.slice(0, 120),
+      ].join("|")
+    : [
+        params.side,
+        params.stage ?? "-",
+        params.pluginId ?? "-",
+        params.errorName,
+        params.errorCode ?? "-",
+        normalizedFrame.value || params.errorMessage.slice(0, 120),
+      ].join("|");
   return `fp_${stableHash(key)}`;
 }
 
