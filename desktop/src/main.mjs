@@ -9,7 +9,7 @@ import { confirmStartupReset, connectBackend } from "./app/connect.mjs";
 import { resetUpgradeState } from "./updater/reset-upgrade.mjs";
 import { DesktopUpdater } from "./updater/updater.mjs";
 import { ProjectDesktopUpdate } from "./updater/update-project.mjs";
-import { configureLocalExport } from "./app/downloads.mjs";
+import { configureLocalExport, mountedLoopbackFrameOrigins } from "./app/downloads.mjs";
 import { createLocalPermissionHandlers } from "./app/permissions.mjs";
 import { confirmDesktopQuit } from "./app/quit.mjs";
 import { showContextMenu } from "./app/context-menu.mjs";
@@ -279,6 +279,7 @@ else {
   session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => localPermissions.checkPermission(contents, permission, requestingOrigin, details));
   session.defaultSession.on("will-download", (event, item, contents) => configureLocalExport(event, item, contents, {
     expectedContents: window?.webContents, backendUrl, downloadsPath: app.getPath("downloads"),
+    allowedFrameOrigins: mountedLoopbackFrameOrigins(contents, backendUrl),
   }));
   const current = { version: app.getVersion(), build: release.buildNumber };
   const appPath = resolve(dirname(app.getPath("exe")), "../..");
