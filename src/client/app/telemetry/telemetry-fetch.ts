@@ -1,6 +1,6 @@
 import { HttpError } from "../../bridge/http-error.ts";
 import { randomUUID } from "../../bridge/random-uuid.ts";
-import { breadcrumb, ignoreError, reportError } from "./telemetry.ts";
+import { breadcrumb, ignoreError, isPageUnloading, reportError } from "./telemetry.ts";
 import { isContentOperation, opaqueError, type ErrorCorrelation } from "../../../contracts/telemetry.ts";
 
 export interface CorrelatedResponse { response: Response; correlation: ErrorCorrelation; route: string }
@@ -24,7 +24,11 @@ export async function bridgeFetch(path: string, options: RequestInit = {}, telem
   } catch (cause) {
     const context = { ...correlation, route, stage: "network", durationMs: Math.round(performance.now() - started) };
     breadcrumb("request_failed", context);
-    if (!telemetry.expectedNetworkFailure) reportError(cause, context);
+    if (isPageUnloading() || options.signal?.aborted) {
+      if (typeof cause === "object" && cause !== null) ignoreError(cause);
+    } else if (!telemetry.expectedNetworkFailure) {
+      reportError(cause, context);
+    }
     throw cause;
   }
 }
@@ -33,7 +37,14 @@ export async function bridgeJson(result: CorrelatedResponse): Promise<any> {
   const { response, correlation, route } = result;
   let body: any;
   try { body = await response.json(); }
-  catch (cause) { reportError(cause, { ...correlation, route, status: response.status, stage: "response_parse" }); throw cause; }
+  catch (cause) {
+    if (isPageUnloading()) {
+      if (typeof cause === "object" && cause !== null) ignoreError(cause);
+    } else {
+      reportError(cause, { ...correlation, route, status: response.status, stage: "response_parse" });
+    }
+    throw cause;
+  }
   if (!response.ok) {
     const error = new HttpError(typeof body?.error === "string" ? body.error : `Request failed: ${response.status}`, response.status, typeof body?.reason === "string" ? body.reason : undefined);
     const serverCaptured = typeof body?.errorId === "string" && /^[a-f0-9]{32}$/.test(body.errorId);

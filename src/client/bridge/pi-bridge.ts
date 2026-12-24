@@ -4,11 +4,10 @@ import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
   AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, LoginMethod,
-  ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, BridgeEvent, PromptDelivery, QueuedPromptAction,
+  ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, PromptDelivery, QueuedPromptAction,
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
-import { parseBridgeEvent } from "../../contracts/bridge-events.ts";
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -19,9 +18,9 @@ export type {
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
 import { accessToken } from "./access-token.ts";
+import { startBridgeEventStream } from "./event-stream.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
-import { breadcrumb, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
-import type { ErrorCorrelation } from "../../contracts/telemetry.ts";
+import { breadcrumb, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
 
 /** Optimistic presentation state is deliberately not part of the wire DTO. */
@@ -74,151 +73,90 @@ export function usePiBridge() {
     if (!token) {
       return;
     }
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let alive = true;
     let streamingActive = false;
-
-    const follow = async () => {
-      while (alive) {
-        // Bootstrap belongs to this stream attempt, not the rendered connection state.
-        // Once the stream supplies a list, it is authoritative for this attempt.
-        let acceptsWorkspaceBootstrap = true;
-        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-        let correlation: ErrorCorrelation | undefined;
-        let stage = "stream_connect";
-        try {
-          setConnection("connecting");
-          const followed = await bridgeFetch("/api/events", {
-            headers: { Authorization: `Bearer ${token}` },
-            // Firefox serializes concurrent cacheable GETs for an identical URL
-            // until the first response completes. This NDJSON stream never does.
-            cache: "no-store",
-            signal: controller.signal,
-          });
-          if (!alive) return;
-          const { response } = followed;
-          correlation = followed.correlation;
-          if (!response.ok) await bridgeJson(followed);
-          if (!response.body) {
-            throw new Error(response.status === 401 ? t("访问令牌无效，请在 Pi 中重新输入 /web。", "Invalid access token. Run /web again in Pi.") : t("连接 Pi 失败", "Could not connect to Pi"));
-          }
-          setConnection("connected");
-          setTelemetryState({ connection: "connected" });
-          breadcrumb("stream_connected", { ...correlation });
-          setError("");
-          reader = response.body.getReader();
-          void get<WorkspaceListView>("/api/workspaces", controller.signal).then((value) => {
-            if (alive && acceptsWorkspaceBootstrap) setWorkspaces(value);
-          }).catch(() => {});
-          const decoder = new TextDecoder();
-          let pending = "";
-          while (alive) {
-            stage = "stream_read";
-            const { done, value } = await reader.read();
-            if (!alive) return;
-            if (done) break;
-            stage = "stream_event";
-            pending += decoder.decode(value, { stream: true });
-            let end = pending.indexOf("\n");
-            while (end !== -1) {
-              const line = pending.slice(0, end);
-              pending = pending.slice(end + 1);
-              if (line) {
-                let event: BridgeEvent;
-                try { event = parseBridgeEvent(JSON.parse(line)); } catch (cause) {
-                  // JSON SyntaxError messages may contain conversation or credential fragments.
-                  const diagnostic = cause instanceof SyntaxError ? new Error("Invalid event JSON") : cause;
-                  reportError(diagnostic, { ...correlation, stage: "ndjson_parse" });
-                  throw diagnostic;
-                }
-                if (event.type === "shutdown") {
-                  void reader.cancel().catch(() => {});
-                  if (event.reconnect === true) throw new DOMException("Pi web service is restarting", "AbortError");
-                  alive = false;
-                  setConnection("disconnected"); setTelemetryState({ connection: "disconnected" });
-                  breadcrumb("bridge_shutdown");
-                  setError(t("Pi 网页服务已关闭，请在 Pi 中重新输入 /web。", "The Pi web service stopped. Run /web again in Pi."));
-                  return;
-                }
-                if (event.type === "snapshot") {
-                  setSession(event.session);
-                  setTelemetryState({ sessionId: event.session.sessionId, idle: event.session.idle, model: event.session.model, thinkingLevel: event.session.thinkingLevel, messageCount: event.session.messages?.length ?? 0 });
-                  if (event.session.idle || "streaming" in event.session) setStreaming(event.session.streaming ?? null);
-                }
-                if (event.type === "stream") {
-                  const active = event.message !== null;
-                  // A new assistant response proves that a transient model failure
-                  // is already being retried; do not keep its duplicate composer alert.
-                  if (active) setError("");
-                  if (active !== streamingActive) breadcrumb(active ? "stream_start" : "stream_end");
-                  streamingActive = active;
-                  setStreaming(event.message);
-                }
-                if (event.type === "side_chat") {
-                  setSideChats((current) => ({ ...current, [event.chat.sideChatId]: event.chat }));
-                  if (event.chat.idle || "streaming" in event.chat) {
-                    setSideChatStreams((current) => ({ ...current, [event.chat.sideChatId]: event.chat.streaming ?? null }));
-                  }
-                }
-                if (event.type === "side_chat_stream") {
-                  setSideChatStreams((current) => ({ ...current, [event.sideChatId]: event.message }));
-                }
-                if (event.type === "side_chat_closed") {
-                  setSideChats((current) => {
-                    if (!(event.sideChatId in current)) return current;
-                    const next = { ...current };
-                    delete next[event.sideChatId];
-                    return next;
-                  });
-                  setSideChatStreams((current) => {
-                    if (!(event.sideChatId in current)) return current;
-                    const next = { ...current };
-                    delete next[event.sideChatId];
-                    return next;
-                  });
-                }
-                if (event.type === "workspaces") {
-                  acceptsWorkspaceBootstrap = false;
-                  setWorkspaces(event.value);
-                }
-                if (event.type === "error") {
-                  // A failed reply explains itself in the transcript; only other failures need a toast.
-                  if (!event.inTranscript) setError(event.message);
-                  if (!event.errorId && !event.errorReported && event.errorCode !== "validation_error") reportError(new Error("Agent response failed"), { stage: "agent", code: "agent_failed", requestId: event.requestId, operationId: event.operationId });
-                  breadcrumb("agent_error", { errorId: event.errorId, requestId: event.requestId, operationId: event.operationId });
-                }
-                if (event.type === "plugins_changed") window.location.reload(); // Legacy v1 resource changes only.
-                if (event.type === "hosted_plugins_changed") setPluginGeneration(value => value + 1);
-                if (event.type === "plugin_state") { setDisabledPlugins(event.disabled); setPluginGeneration(value => value + 1); }
-              }
-              end = pending.indexOf("\n");
-            }
-          }
-          stage = "stream_end";
-          throw new Error(t("Pi 网页连接已关闭", "The Pi web connection has closed"));
-        } catch (cause) {
-          void reader?.cancel().catch(() => {});
-          if (!alive) return;
-          setTelemetryState({ connection: "disconnected" });
-          const context = { ...correlation, route: "/api/events", stage, connection: "disconnected" };
-          reportError(cause, context);
-          breadcrumb("stream_disconnected", context);
-          setConnection("disconnected");
-          setModelsStatus("loading");
-          setError(cause instanceof Error ? cause.message : t("连接 Pi 失败", "Could not connect to Pi"));
-        } finally {
-          acceptsWorkspaceBootstrap = false;
+    return startBridgeEventStream({
+      connect: (signal) => bridgeFetch("/api/events", {
+        headers: { Authorization: `Bearer ${token}` },
+        // Firefox serializes concurrent cacheable GETs for an identical URL
+        // until the first response completes. This NDJSON stream never does.
+        cache: "no-store",
+        signal,
+      }),
+      readErrorResponse: bridgeJson,
+      onConnected: (signal, acceptsWorkspaceBootstrap) => {
+        void get<WorkspaceListView>("/api/workspaces", signal).then((value) => {
+          if (acceptsWorkspaceBootstrap()) setWorkspaces(value);
+        }).catch(() => {});
+      },
+      onEvent: (event) => {
+        if (event.type === "snapshot") {
+          setSession(event.session);
+          setTelemetryState({ sessionId: event.session.sessionId, idle: event.session.idle, model: event.session.model, thinkingLevel: event.session.thinkingLevel, messageCount: event.session.messages?.length ?? 0 });
+          if (event.session.idle || "streaming" in event.session) setStreaming(event.session.streaming ?? null);
         }
-        await new Promise<void>((resolve) => { timer = setTimeout(resolve, 1500); });
-      }
-    };
-    void follow();
-    return () => {
-      alive = false;
-      controller.abort();
-      if (timer) clearTimeout(timer);
-    };
+        if (event.type === "stream") {
+          const active = event.message !== null;
+          // A new assistant response proves that a transient model failure
+          // is already being retried; do not keep its duplicate composer alert.
+          if (active) setError("");
+          if (active !== streamingActive) breadcrumb(active ? "stream_start" : "stream_end");
+          streamingActive = active;
+          setStreaming(event.message);
+        }
+        if (event.type === "side_chat") {
+          setSideChats((current) => ({ ...current, [event.chat.sideChatId]: event.chat }));
+          if (event.chat.idle || "streaming" in event.chat) {
+            setSideChatStreams((current) => ({ ...current, [event.chat.sideChatId]: event.chat.streaming ?? null }));
+          }
+        }
+        if (event.type === "side_chat_stream") {
+          setSideChatStreams((current) => ({ ...current, [event.sideChatId]: event.message }));
+        }
+        if (event.type === "side_chat_closed") {
+          setSideChats((current) => {
+            if (!(event.sideChatId in current)) return current;
+            const next = { ...current };
+            delete next[event.sideChatId];
+            return next;
+          });
+          setSideChatStreams((current) => {
+            if (!(event.sideChatId in current)) return current;
+            const next = { ...current };
+            delete next[event.sideChatId];
+            return next;
+          });
+        }
+        if (event.type === "workspaces") {
+          setWorkspaces(event.value);
+        }
+        if (event.type === "error") {
+          // A failed reply explains itself in the transcript; only other failures need a toast.
+          if (!event.inTranscript) setError(event.message);
+          if (!event.errorId && !event.errorReported && event.errorCode !== "validation_error") reportError(new Error("Agent response failed"), { stage: "agent", code: "agent_failed", requestId: event.requestId, operationId: event.operationId });
+          breadcrumb("agent_error", { errorId: event.errorId, requestId: event.requestId, operationId: event.operationId });
+        }
+        if (event.type === "hosted_plugins_changed") setPluginGeneration(value => value + 1);
+        if (event.type === "plugin_state") { setDisabledPlugins(event.disabled); setPluginGeneration(value => value + 1); }
+      },
+      onConnectionChange: setConnection,
+      onTelemetryState: setTelemetryState,
+      onBreadcrumb: breadcrumb,
+      onReportError: (cause, context) => {
+        if (!isPageUnloading()) reportError(cause, context);
+      },
+      onError: setError,
+      onDisconnected: () => setModelsStatus("loading"),
+      onReload: () => {
+        markPageUnloading();
+        window.location.reload();
+      },
+      messages: {
+        invalidToken: () => t("访问令牌无效，请在 Pi 中重新输入 /web。", "Invalid access token. Run /web again in Pi."),
+        connectFailed: () => t("连接 Pi 失败", "Could not connect to Pi"),
+        serviceStopped: () => t("Pi 网页服务已关闭，请在 Pi 中重新输入 /web。", "The Pi web service stopped. Run /web again in Pi."),
+        connectionClosed: () => t("Pi 网页连接已关闭", "The Pi web connection has closed"),
+      },
+    });
   }, []);
 
   useEffect(() => {
@@ -428,7 +366,7 @@ export function usePiBridge() {
       catch (cause) { setError(cause instanceof Error ? cause.message : t("切换推理强度失败", "Could not change reasoning effort")); throw cause; }
     },
     async getConfig() { return get<ConfigView>("/api/config"); },
-    async getUpdate() { return get<UpdateStatus>("/api/update"); },
+    async getUpdate(signal?: AbortSignal) { return get<UpdateStatus>("/api/update", signal); },
     async getRunningVersion(signal?: AbortSignal) {
       // Restart polling expects the service to be briefly unavailable; HTTP/parse errors still report normally.
       return bridgeJson(await bridgeFetch("/api/update/version", { headers: { Authorization: `Bearer ${token}` }, signal }, { expectedNetworkFailure: true })) as Promise<{ current: string | null }>;

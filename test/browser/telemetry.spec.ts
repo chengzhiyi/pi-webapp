@@ -209,6 +209,38 @@ for (const failure of ["read", "end"] as const) {
   });
 }
 
+test("plugins_changed and page navigation reloads do not report stream_read network errors", async ({ page }) => {
+  const f = await fixture(page);
+  try {
+    await open(page, f.bridge);
+    await f.sdkReady;
+
+    // 1. Server-driven plugins_changed reload (e.g. after POST /api/config)
+    const reloaded = page.waitForEvent("load");
+    f.bridge.publish({ type: "plugins_changed" });
+    await reloaded;
+    await expect(page.getByRole("textbox")).toBeEnabled();
+    await page.waitForTimeout(200);
+    await f.telemetry.flush();
+    expect(f.browserEvents.filter((event) => event.stage === "stream_read")).toEqual([]);
+
+    // 2. Browser reload while /api/events stream is active
+    await page.reload();
+    await expect(page.getByRole("textbox")).toBeEnabled();
+    await page.waitForTimeout(200);
+    await f.telemetry.flush();
+    expect(f.browserEvents.filter((event) => event.stage === "stream_read")).toEqual([]);
+
+    // 3. Navigating away from the page while /api/events stream is active
+    await page.goto("about:blank");
+    await page.waitForTimeout(200);
+    await f.telemetry.flush();
+    expect(f.browserEvents.filter((event) => event.stage === "stream_read")).toEqual([]);
+  } finally {
+    await f.bridge.close();
+  }
+});
+
 test("when disabled the page works, client reporter stays unloaded, and console stays clean", async ({ page }) => {
   const errors: string[] = [];
   const sdk: string[] = [];
