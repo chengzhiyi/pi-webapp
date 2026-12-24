@@ -1,5 +1,5 @@
 import { localize as t, useLocale } from "#ui/locale/preference.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -8,6 +8,7 @@ import type {
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
+import type { FleetSnapshotView, PeerStageOpenResult } from "../../contracts/fleet.ts";
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -17,6 +18,7 @@ export type {
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
+export type { FleetSnapshotView, PeerStageOpenResult } from "../../contracts/fleet.ts";
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
@@ -52,6 +54,15 @@ export async function getSubagentHistory(workspaceId: string, id: string, signal
 import { isLoopbackHostname } from "./loopback-host.ts";
 export { isLoopbackHostname } from "./loopback-host.ts";
 
+const EMPTY_FLEET: FleetSnapshotView = {
+  configured: false,
+  localHostname: "",
+  machines: [],
+  pendingApprovals: [],
+  jobs: [],
+  syncedAt: null,
+};
+
 export function usePiBridge() {
   const locale = useLocale();
   const [session, setSession] = useState<SessionView | null>(null);
@@ -65,6 +76,8 @@ export function usePiBridge() {
   const [commandCatalog, setCommandCatalog] = useState<{ sessionId: string; items: CommandOption[] } | null>(null);
   const sessionId = session?.sessionId;
   const [workspaces, setWorkspaces] = useState<WorkspaceListView>({ items: [], activeId: null, sessions: [] });
+  const [fleet, setFleet] = useState<FleetSnapshotView>(EMPTY_FLEET);
+  const fleetVersionRef = useRef(0);
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
   const [pluginGeneration, setPluginGeneration] = useState(0);
@@ -86,6 +99,10 @@ export function usePiBridge() {
       onConnected: (signal, acceptsWorkspaceBootstrap) => {
         void get<WorkspaceListView>("/api/workspaces", signal).then((value) => {
           if (acceptsWorkspaceBootstrap()) setWorkspaces(value);
+        }).catch(() => {});
+        const fleetVersion = fleetVersionRef.current;
+        void get<FleetSnapshotView>("/api/peers/fleet", signal).then((value) => {
+          if (!signal.aborted && fleetVersionRef.current === fleetVersion) setFleet(value);
         }).catch(() => {});
       },
       onEvent: (event) => {
@@ -128,6 +145,10 @@ export function usePiBridge() {
         }
         if (event.type === "workspaces") {
           setWorkspaces(event.value);
+        }
+        if (event.type === "fleet") {
+          fleetVersionRef.current += 1;
+          setFleet(event.snapshot);
         }
         if (event.type === "error") {
           // A failed reply explains itself in the transcript; only other failures need a toast.
@@ -218,6 +239,14 @@ export function usePiBridge() {
     modelsStatus,
     commands: connection === "connected" && commandCatalog?.sessionId === sessionId ? commandCatalog?.items ?? [] : [],
     workspaces,
+    fleet,
+    async openPeerStage(input: { peerId: string; workspaceId?: string; sessionId?: string }): Promise<PeerStageOpenResult> {
+      return post("/api/peers/stage-open", {
+        peerId: input.peerId,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      }) as Promise<PeerStageOpenResult>;
+    },
     directoryPickerKind,
     async resolvePluginInteraction(pluginId: string, requestId: string, value: unknown): Promise<void> {
       if (!session) throw new Error("No active session");
