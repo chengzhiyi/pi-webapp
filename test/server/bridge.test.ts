@@ -1572,3 +1572,30 @@ test("GET /api/peers/fleet and POST /api/peers/stage-open enforce auth, validati
     await bridge.close();
   }
 });
+
+test("GET /api/peers/fleet returns 200 unconfigured snapshot when host.peerFleet is absent", async () => {
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const res = await fetch(`${url.origin}/api/peers/fleet`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      configured: false,
+      localHostname: "",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: null,
+    });
+  } finally {
+    await bridge.close();
+  }
+});

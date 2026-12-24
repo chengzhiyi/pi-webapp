@@ -627,7 +627,17 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         return;
       }
       if (path === "/api/peers/fleet" && req.method === "GET") {
-        if (!host.peerFleet) { json(res, 503, { error: "未配置本机 Peer Adapter" }); return; }
+        if (!host.peerFleet) {
+          json(res, 200, {
+            configured: false,
+            localHostname: "",
+            machines: [],
+            pendingApprovals: [],
+            jobs: [],
+            syncedAt: null,
+          });
+          return;
+        }
         try { json(res, 200, await host.peerFleet()); }
         catch (error) {
           const result = hostedHttpFailure(error);
