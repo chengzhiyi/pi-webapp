@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
@@ -25,6 +25,9 @@ import { buildId } from "#contracts/build-info.ts";
 import type { PromptDelivery, QueuedPromptAction } from "#contracts/bridge-contract.ts";
 import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
+import { SelectionRefError, SelectionRefService, selectionRefErrorStatus, type SelectionRefPluginPolicy } from "../sessions/selection-refs.ts";
+import { MAX_SELECTION_REFS, type SelectionReference } from "#contracts/selection-reference.ts";
+import { inspectEmbeddedSelectionReferences, withSelectionReferences } from "#contracts/user-message.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
 import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
 
@@ -280,6 +283,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const streams = new EventSubscribers();
   const preferences = new PluginPreferences(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json"));
   try { await preferences.load(); } catch (error) { await telemetry.close(); throw error; }
+  const selectionRefKeyFile = join(dirname(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json")), "selection-ref-key");
+  const selectionRefs = new SelectionRefService({ keyFile: selectionRefKeyFile });
+  const lookupSelectionRefPolicy = (pluginId: string): SelectionRefPluginPolicy => host.hosted?.selectionRefPolicy?.(pluginId) ?? { available: false, authorized: false };
   const pluginRegistry = new ServerPluginRegistry(builtinServerPlugins(), preferences);
   const externalCatalog = async () => await host.plugins?.() ?? { plugins: [], errors: [] };
   const pluginState = () => ({ type: "plugin_state" as const, disabled: pluginRegistry.plugins.filter(plugin => !preferences.enabled(plugin.metadata.id)).map(plugin => plugin.metadata.id) });
@@ -812,7 +818,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         streams.add(res, { type: "snapshot", session: initial });
         return;
       }
-      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
+      if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/selection-ref/prepare", "/api/selection-ref/verify", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
         if (!originMatches) {
           json(res, 403, { error: "来源不匹配" });
           return;
@@ -823,7 +829,12 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         }
         try {
           let body: unknown;
-          try { body = await readJson(req, path === "/api/plugin-action" ? 544 * 1024 : 64 * 1024); } catch (cause) {
+          const bodyLimit = path === "/api/plugin-action"
+            ? 544 * 1024
+            : (path === "/api/message" || path === "/api/selection-ref/prepare" || path === "/api/selection-ref/verify")
+              ? 128 * 1024
+              : 64 * 1024;
+          try { body = await readJson(req, bodyLimit); } catch (cause) {
             if (cause instanceof Error && cause.message === "请求内容过大") { json(res, 413, { error: cause.message }); return; }
             if (cause instanceof SyntaxError || isExpectedError(cause)) { json(res, 400, { error: "请求内容无效" }); return; }
             throw cause;
@@ -894,6 +905,29 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (!host.invokePluginAction) { json(res, 400, { error: "插件动作不可用" }); return; }
             const value = await pluginRegistry.coordinateStart(current.cwd, async () => host.invokePluginAction!(body.sessionId as string, body.pluginId as string, body.action as string, "input" in body ? body.input : undefined));
             json(res, 200, { value });
+            return;
+          }
+          if (path === "/api/selection-ref/prepare") {
+            const current = meta();
+            try {
+              const ref = await selectionRefs.prepare(body, { sessionId: current.sessionId, cwd: current.cwd }, lookupSelectionRefPolicy);
+              json(res, 200, { ref });
+            } catch (error) {
+              if (error instanceof SelectionRefError) {
+                json(res, error.status, { error: error.message, code: error.code, reason: error.code });
+                return;
+              }
+              throw error;
+            }
+            return;
+          }
+          if (path === "/api/selection-ref/verify") {
+            const current = meta();
+            const rawRef = "ref" in body ? (body as Record<string, unknown>).ref : undefined;
+            const outcome = await selectionRefs.verify(rawRef, body.sessionId, { sessionId: current.sessionId, cwd: current.cwd }, lookupSelectionRefPolicy);
+            json(res, 200, outcome.ok
+              ? { ok: true }
+              : { ok: false, code: outcome.code, message: outcome.message, ...(outcome.currentDigest ? { currentDigest: outcome.currentDigest } : {}) });
             return;
           }
           if (path === "/api/update/channel") {
@@ -1190,20 +1224,55 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (!Array.isArray(ids) || ids.length > MAX_ATTACHMENTS || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) {
               json(res, 400, { error: "附件无效或过多" }); return;
             }
+            const rawSelectionRefs = "selectionRefs" in body ? (body as Record<string, unknown>).selectionRefs : undefined;
+            if (rawSelectionRefs !== undefined && (!Array.isArray(rawSelectionRefs) || rawSelectionRefs.length > MAX_SELECTION_REFS)) {
+              json(res, 400, { error: "选区引用无效或过多", code: "invalid_selection", reason: "invalid_selection" }); return;
+            }
             const selected = ids.map((id: string) => attachments.get(id));
             if (selected.some((attachment) => !attachment || attachment.sessionId !== body.sessionId)) {
               json(res, 400, { error: "附件不可用" }); return;
             }
-            if (!("text" in body) || typeof body.text !== "string" || (!body.text.trim() && ids.length === 0) || body.text.length > 32_000) {
+            const hasAttachedSelectionRefs = Array.isArray(rawSelectionRefs) && rawSelectionRefs.length > 0;
+            if (!("text" in body) || typeof body.text !== "string" || (!body.text.trim() && ids.length === 0 && !hasAttachedSelectionRefs) || body.text.length > 32_000) {
               json(res, 400, { error: "消息无效或过长" });
               return;
             }
             const session = host.snapshot();
             if (body.sessionId !== session.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
-            try { assertPromptDelivery(session, body.text, delivery); }
+            const scope = { sessionId: session.sessionId, cwd: session.cwd };
+            const embeddedSelection = inspectEmbeddedSelectionReferences(body.text);
+            if (embeddedSelection.hasMarker) {
+              if (!embeddedSelection.refs) {
+                json(res, 403, { error: "选区引用格式无效或已被篡改", code: "forged_reference", reason: "forged_reference" }); return;
+              }
+              for (const embeddedRef of embeddedSelection.refs) {
+                const check = await selectionRefs.verify(embeddedRef, body.sessionId, scope, lookupSelectionRefPolicy);
+                if (!check.ok) {
+                  const code = check.code ?? "forged_reference";
+                  json(res, selectionRefErrorStatus(code), { error: check.message ?? "选区引用校验失败", code, reason: code });
+                  return;
+                }
+              }
+            }
+            const verifiedSelectionRefs: SelectionReference[] = [];
+            if (hasAttachedSelectionRefs) {
+              for (const candidate of rawSelectionRefs) {
+                const check = await selectionRefs.verify(candidate, body.sessionId, scope, lookupSelectionRefPolicy);
+                if (!check.ok || !check.ref) {
+                  const code = check.code ?? "invalid_selection";
+                  json(res, selectionRefErrorStatus(code), { error: check.message ?? "选区引用校验失败", code, reason: code });
+                  return;
+                }
+                verifiedSelectionRefs.push(check.ref);
+              }
+            }
+            const baseText = verifiedSelectionRefs.length
+              ? withSelectionReferences(body.text.trim(), verifiedSelectionRefs)
+              : body.text.trim();
+            try { assertPromptDelivery(session, baseText, delivery); }
             catch (cause) { json(res, 409, { error: (cause as Error).message }); return; }
             const files = selected as UploadedAttachment[];
-            const text = [body.text.trim(), ...files.map((file) => `附件 ${JSON.stringify(file.name)}：${file.path}`)].filter(Boolean).join("\n\n");
+            const text = [baseText, ...files.map((file) => `附件 ${JSON.stringify(file.name)}：${file.path}`)].filter(Boolean).join("\n\n");
             const images = await Promise.all(files.filter((file) => ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.mediaType)).map(imageContent));
             correlation.operationId ??= randomUUID();
             res.setHeader("X-Operation-ID", correlation.operationId);

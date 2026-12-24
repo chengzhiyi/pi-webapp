@@ -1,4 +1,10 @@
 import type { HostedMount, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import {
+  parseSelectionRestoreResult,
+  type SelectionReference,
+  type SelectionRestoreRequest,
+  type SelectionRestoreResult,
+} from "#contracts/selection-reference.ts";
 
 interface Response { type: "response"; id: string; ok: boolean; value?: unknown; error?: { code: string; message: string; status?: number; reason?: string } }
 export type FrameHostCall = (method: string, input: unknown) => Promise<unknown>;
@@ -80,13 +86,85 @@ export class FrameAdapter {
   }
 }
 
-interface RegisteredFrame { identity: HostedViewIdentity; ready: Promise<unknown>; adapter: FrameAdapter; afterFlush?(): Promise<void>; toolCallId?: string; retire?(): Promise<void>; kind?: HostedMount["kind"] }
+interface RegisteredFrame {
+  identity: HostedViewIdentity;
+  ready: Promise<unknown>;
+  adapter: FrameAdapter;
+  afterFlush?(): Promise<void>;
+  toolCallId?: string;
+  retire?(): Promise<void>;
+  kind?: HostedMount["kind"];
+  contentId?: string;
+  panelKind?: string;
+}
 /** No controller-only shortcut: hidden editors and all streaming tool frames participate. */
 export class FrameRegistry {
   private frames = new Set<RegisteredFrame>();
   private incarnations = new Map<string, number>();
+  private waiters = new Set<() => void>();
   incarnation(sessionId: string, callId: string | undefined) { return this.incarnations.get(`${sessionId}/${callId}`) ?? 0; }
-  add(item: RegisteredFrame) { this.frames.add(item); return () => this.frames.delete(item); }
+  add(item: RegisteredFrame) {
+    this.frames.add(item);
+    for (const notify of [...this.waiters]) notify();
+    return () => this.frames.delete(item);
+  }
+  private findSelectionTarget(sessionId: string, ref: SelectionReference): RegisteredFrame | undefined {
+    const candidates = [...this.frames].filter(frame =>
+      frame.identity.sessionId === sessionId
+      && frame.identity.pluginId === ref.pluginId
+      && frame.kind !== "controller"
+      && frame.kind !== "tool",
+    );
+    return candidates.find(frame => frame.panelKind === ref.panelKind && frame.contentId === ref.contentId)
+      ?? candidates.find(frame => frame.contentId === ref.contentId)
+      ?? candidates.find(frame => frame.panelKind === ref.panelKind);
+  }
+  private waitForSelectionTarget(sessionId: string, ref: SelectionReference, timeoutMs: number): Promise<RegisteredFrame | null> {
+    const existing = this.findSelectionTarget(sessionId, ref);
+    if (existing) return Promise.resolve(existing);
+    return new Promise(resolve => {
+      const done = (frame: RegisteredFrame | null) => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        resolve(frame);
+      };
+      const check = () => {
+        const match = this.findSelectionTarget(sessionId, ref);
+        if (match) done(match);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this.waiters.add(check);
+      check();
+    });
+  }
+  async restoreSelection(sessionId: string, ref: SelectionReference, timeoutMs = 8_000): Promise<SelectionRestoreResult> {
+    const frame = await this.waitForSelectionTarget(sessionId, ref, timeoutMs);
+    if (!frame) {
+      return { ok: false, code: "plugin_unavailable", message: "Owning plugin view did not become ready" };
+    }
+    try {
+      await frame.ready;
+      const payload: SelectionRestoreRequest = {
+        refId: ref.id,
+        workspacePath: ref.workspacePath,
+        resourceVersion: ref.resourceVersion,
+        resourceDigest: ref.resourceDigest,
+        selectionId: ref.selectionId,
+        locator: ref.locator,
+        summary: ref.summary,
+        preserve: ref.preserve,
+        ...(ref.editScope ? { editScope: ref.editScope } : {}),
+      };
+      const reply = await frame.adapter.call("restoreSelection", payload);
+      return parseSelectionRestoreResult(reply);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (/unsupported/i.test(message)) {
+        return { ok: false, code: "unsupported", message };
+      }
+      return { ok: false, code: "restore_failed", message };
+    }
+  }
   /** Retire only this tab's live realms. Authoring retirement already requires
    * the realm's freeze (which flushes) and the server's close acknowledgement. */
   async retireWithin(sessionId: string, resolveRoot: () => Element | null | undefined, close: () => void) {

@@ -1,3 +1,9 @@
+import {
+  MAX_SELECTION_REFS,
+  parseSelectionReference,
+  type SelectionReference,
+} from "./selection-reference.ts";
+
 /** The workspace tab a prompt was addressed to from the floating composer. */
 export interface WorkspaceTabContext {
   title: string; kind: string; contentId: string; plugin?: string;
@@ -11,6 +17,9 @@ const CONTEXT_MARKER = "[pi-web workspace tab in view] ";
 /** Tells the agent what to do with the reference; parsing tolerates its absence (older prompts). */
 const CONTEXT_GUIDANCE = " — The user wrote this while looking at that workspace tab. Read \"this\", \"here\" or \"current\" as its content, and when a tool can act on that content (for example read and patch the open drawing or file), act on it in place instead of creating something new.";
 
+export const SELECTION_REFS_MARKER = "[pi-web selection refs] ";
+const SELECTION_REFS_GUIDANCE = " — Advisory user selection, source version, and edit-boundary references attached in the composer. Treat preserve items and editScope as user intent only; they grant no write permission. Always validate the current workspace file version and scope before modifying anything.";
+
 /**
  * Append the agent-facing tab reference after the user's text. Like the bridge's
  * attachment lines, it travels inside the prompt and the transcript hides it.
@@ -19,6 +28,17 @@ export function withWorkspaceContext(text: string, context: WorkspaceTabContext 
   if (!context) return text;
   const payload = pickContext(context);
   return [text, `${CONTEXT_MARKER}${JSON.stringify(payload)}${CONTEXT_GUIDANCE}`].filter(Boolean).join("\n\n");
+}
+
+/**
+ * Append host-verified selection, version, and edit-boundary references after the user's text.
+ * Like tab context and attachment lines, it travels inside the prompt and the transcript renders
+ * it as structured interactive chips instead of raw metadata text.
+ */
+export function withSelectionReferences(text: string, refs: readonly SelectionReference[] | null | undefined): string {
+  if (!refs?.length) return text;
+  const clean = refs.slice(0, MAX_SELECTION_REFS);
+  return [text, `${SELECTION_REFS_MARKER}${JSON.stringify(clean)}${SELECTION_REFS_GUIDANCE}`].filter(Boolean).join("\n\n");
 }
 
 function pickContext(value: WorkspaceTabContext): WorkspaceTabContext {
@@ -38,6 +58,47 @@ function parseContext(line: string): WorkspaceTabContext | null {
   } catch { return null; }
 }
 
+function parseSelectionRefsLine(line: string): SelectionReference[] | null {
+  const json = line.endsWith(SELECTION_REFS_GUIDANCE) ? line.slice(0, -SELECTION_REFS_GUIDANCE.length) : line;
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_SELECTION_REFS) return null;
+    const refs: SelectionReference[] = [];
+    for (const item of parsed) {
+      const checked = parseSelectionReference(item);
+      if (!checked.ok) return null;
+      refs.push(checked.value);
+    }
+    return refs;
+  } catch {
+    return null;
+  }
+}
+
+/** Inspect raw prompt text for embedded selection-reference blocks (used by server anti-forgery checks). */
+export function inspectEmbeddedSelectionReferences(text: string): {
+  hasMarker: boolean;
+  refs: SelectionReference[] | null;
+  stripped: string;
+} {
+  if (!text.includes(SELECTION_REFS_MARKER)) {
+    return { hasMarker: false, refs: null, stripped: text };
+  }
+  const marker = text.lastIndexOf(SELECTION_REFS_MARKER);
+  const atParagraphBoundary = marker === 0 || text.slice(marker - 2, marker) === "\n\n";
+  const singleLine = !text.slice(marker).includes("\n");
+  if (!atParagraphBoundary || !singleLine) {
+    return { hasMarker: true, refs: null, stripped: text };
+  }
+  const refs = parseSelectionRefsLine(text.slice(marker + SELECTION_REFS_MARKER.length));
+  if (!refs) return { hasMarker: true, refs: null, stripped: text };
+  const stripped = text.slice(0, Math.max(0, marker - 2));
+  if (stripped.includes(SELECTION_REFS_MARKER)) {
+    return { hasMarker: true, refs: null, stripped: text };
+  }
+  return { hasMarker: true, refs, stripped };
+}
+
 /** Pi persists explicit skill invocations as a leading envelope plus the user's arguments. */
 function expandedSkill(text: string): { token: string; args: string } | undefined {
   const match = /^<skill name="([^"\s<>]+)" location="[^"\r\n]+">\r?\nReferences are relative to [^\r\n]+\.\r?\n\r?\n[\s\S]*?\r?\n<\/skill>(?:\r?\n\r?\n([\s\S]*))?$/u.exec(text);
@@ -45,7 +106,13 @@ function expandedSkill(text: string): { token: string; args: string } | undefine
 }
 
 /** Separate agent-facing metadata from the user's message without changing the stored prompt. */
-export function displayUserMessage(text: string): { text: string; attachments: Array<{ name: string; image: boolean }>; context?: WorkspaceTabContext; skill?: ReturnType<typeof expandedSkill> } {
+export function displayUserMessage(text: string): {
+  text: string;
+  attachments: Array<{ name: string; image: boolean }>;
+  context?: WorkspaceTabContext;
+  selectionRefs?: SelectionReference[];
+  skill?: ReturnType<typeof expandedSkill>;
+} {
   const attachments: Array<{ name: string; image: boolean }> = [];
   let visible = text;
   while (true) {
@@ -57,13 +124,44 @@ export function displayUserMessage(text: string): { text: string; attachments: A
     attachments.unshift({ name, image: /\.(?:png|jpe?g|webp|gif)$/iu.test(name) });
     visible = visible.slice(0, match.index);
   }
-  const marker = visible.lastIndexOf(CONTEXT_MARKER);
-  const context = marker !== -1 && (marker === 0 || visible.slice(marker - 2, marker) === "\n\n") && !visible.slice(marker).includes("\n")
-    ? parseContext(visible.slice(marker + CONTEXT_MARKER.length)) : null;
-  if (context) visible = visible.slice(0, Math.max(0, marker - 2));
+  let context: WorkspaceTabContext | null = null;
+  let selectionRefs: SelectionReference[] | null = null;
+  for (let pass = 0; pass < 2; pass++) {
+    let matched = false;
+    if (!selectionRefs) {
+      const selMarker = visible.lastIndexOf(SELECTION_REFS_MARKER);
+      const parsedSel = selMarker !== -1
+        && (selMarker === 0 || visible.slice(selMarker - 2, selMarker) === "\n\n")
+        && !visible.slice(selMarker).includes("\n")
+        ? parseSelectionRefsLine(visible.slice(selMarker + SELECTION_REFS_MARKER.length))
+        : null;
+      if (parsedSel) {
+        selectionRefs = parsedSel;
+        visible = visible.slice(0, Math.max(0, selMarker - 2));
+        matched = true;
+      }
+    }
+    if (!context) {
+      const ctxMarker = visible.lastIndexOf(CONTEXT_MARKER);
+      const parsedCtx = ctxMarker !== -1
+        && (ctxMarker === 0 || visible.slice(ctxMarker - 2, ctxMarker) === "\n\n")
+        && !visible.slice(ctxMarker).includes("\n")
+        ? parseContext(visible.slice(ctxMarker + CONTEXT_MARKER.length))
+        : null;
+      if (parsedCtx) {
+        context = parsedCtx;
+        visible = visible.slice(0, Math.max(0, ctxMarker - 2));
+        matched = true;
+      }
+    }
+    if (!matched) break;
+  }
   const skill = expandedSkill(visible);
   return {
-    text: skill ? [skill.token, skill.args].filter(Boolean).join(" ") : visible, attachments,
-    ...(context ? { context } : {}), ...(skill ? { skill } : {}),
+    text: skill ? [skill.token, skill.args].filter(Boolean).join(" ") : visible,
+    attachments,
+    ...(context ? { context } : {}),
+    ...(selectionRefs?.length ? { selectionRefs } : {}),
+    ...(skill ? { skill } : {}),
   };
 }

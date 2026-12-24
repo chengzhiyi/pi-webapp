@@ -11,7 +11,7 @@ import css from "#ui/shared/sidebar/SidebarRight.module.css";
 import expandCss from "#ui/shared/sidebar/ExpandButton.module.css";
 import { PluginBoundary, PluginSlot, type LoadedPlugin, type PluginHostProps } from "./plugin-runtime.tsx";
 import { randomUUID } from "../bridge/random-uuid.ts";
-import { isWorkbenchEntryCategory, type TabContextReport, type TabResource, type WorkbenchFileOpenOption, type WorkbenchOpenFileOptions, type WorkbenchPanelProps, type WorkbenchReturnBreadcrumb } from "../../contracts/workbench.ts";
+import { isWorkbenchEntryCategory, type AttachSelectionRefOptions, type SelectionReference, type SelectionReferenceInput, type TabContextReport, type TabResource, type WorkbenchFileOpenOption, type WorkbenchOpenFileOptions, type WorkbenchPanelProps, type WorkbenchReturnBreadcrumb } from "../../contracts/workbench.ts";
 import { parseHostedFileTabPath } from "./file-handlers.ts";
 import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 import filesCss from "#ui/workbench/WorkspacePanel.module.css";
@@ -65,7 +65,10 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
     if (!reporter) {
       reporter = context => {
         const previous = owned.contexts.get(tabId);
-        if (previous?.detail === context?.detail && previous?.reference === context?.reference) return;
+        const sameSelectionRef = previous?.selectionRef === context?.selectionRef
+          || (previous?.selectionRef !== undefined && context?.selectionRef !== undefined
+            && JSON.stringify(previous.selectionRef) === JSON.stringify(context.selectionRef));
+        if (previous?.detail === context?.detail && previous?.reference === context?.reference && sameSelectionRef) return;
         if (context) owned.contexts.set(tabId, context); else owned.contexts.delete(tabId);
         setContextVersion(version => version + 1);
       };
@@ -116,8 +119,9 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
   return { controller, snapshot, panelId, owners, contexts, contextVersion, breadcrumbs: owned.breadcrumbs, focusHints: owned.focusHints, navVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
-export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, hostedCards, openWorkspaceFile, matchingFileHandlers }: {
+export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, attachSelectionRef, hostedCards, openWorkspaceFile, matchingFileHandlers }: {
   fillComposer?: WorkbenchPanelProps["fillComposer"];
+  attachSelectionRef?: (pluginId: string, panelKind: string, contentId: string, input: SelectionReferenceInput, options?: AttachSelectionRefOptions) => Promise<SelectionReference>;
   hostedCards?: ReadonlyMap<string, HostedPluginCard>;
   openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
   matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
@@ -222,7 +226,7 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
           panel.owners.set(tab.id, plugin.id);
           const Component = contribution.component;
           const focusNodeId = panel.focusHints.get(tab.id);
-          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} fillComposer={visible ? fillComposer : undefined} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} focusNodeId={focusNodeId} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} openWorkspaceFile={openWorkspaceFile} matchingFileHandlers={matchingFileHandlers} /></PluginBoundary>;
+          return <PluginBoundary id={plugin.id}><Component sendMessage={props.sendMessage} fillComposer={visible ? fillComposer : undefined} attachSelectionRef={visible && attachSelectionRef ? (input, options) => attachSelectionRef(plugin.id, tab.kind, tab.contentId, input, options) : undefined} session={props.session} locale={props.locale} visible={visible} contentId={tab.contentId} title={tab.title} focusNodeId={focusNodeId} renderMarkdown={props.renderMarkdown} resource={panel.resourceFor(tab.id)} reportContext={panel.reporterFor(tab.id)} open={(kind, id, title) => open(kind, id, title, paneId, plugin.id)} openWorkspaceFile={openWorkspaceFile} matchingFileHandlers={matchingFileHandlers} /></PluginBoundary>;
         }
         return <PluginSlot plugins={plugins} slot="rightbar.panel" props={{ ...props, panelId: tab.contentId }} />;
       }}

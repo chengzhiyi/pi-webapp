@@ -22,6 +22,7 @@ import { startBridgeEventStream } from "./event-stream.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
 import { breadcrumb, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
+import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceInput } from "../../contracts/selection-reference.ts";
 
 /** Optimistic presentation state is deliberately not part of the wire DTO. */
 export interface ViewMessage extends WireViewMessage { localFiles?: File[] }
@@ -271,11 +272,44 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       await post("/api/prompt-queue", { sessionId: session.sessionId, id, revision, action });
     },
-    async send(text: string, attachments: string[] = [], delivery?: PromptDelivery) {
+    async send(text: string, attachments: string[] = [], delivery?: PromptDelivery, selectionRefs?: readonly SelectionReference[]) {
       if (!session || connection !== "connected") return;
       setError("");
-      try { await post("/api/message", { sessionId: session.sessionId, text, attachments, delivery }); }
+      try {
+        await post("/api/message", {
+          sessionId: session.sessionId,
+          text,
+          attachments,
+          delivery,
+          ...(selectionRefs?.length ? { selectionRefs } : {}),
+        });
+      }
       catch (cause) { setError(cause instanceof Error ? cause.message : t("发送失败", "Send failed")); throw cause; }
+    },
+    async prepareSelectionRef(
+      pluginId: string,
+      panelKind: string | undefined,
+      contentId: string | undefined,
+      input: SelectionReferenceInput,
+    ): Promise<SelectionReference> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const response = await post("/api/selection-ref/prepare", {
+        sessionId: session.sessionId,
+        pluginId,
+        ...(panelKind ? { panelKind } : {}),
+        ...(contentId ? { contentId } : {}),
+        ...input,
+      }) as { ref: SelectionReference };
+      return response.ref;
+    },
+    async verifySelectionRef(ref: SelectionReference): Promise<SelectionRefVerifyResult> {
+      if (!session || connection !== "connected") {
+        return { ok: false, code: "session_mismatch", message: t("Pi 会话不可用", "Pi session is unavailable") };
+      }
+      return post("/api/selection-ref/verify", {
+        sessionId: session.sessionId,
+        ref,
+      }) as Promise<SelectionRefVerifyResult>;
     },
     async loadMessageImage(messageId: string, index: number): Promise<Blob> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
