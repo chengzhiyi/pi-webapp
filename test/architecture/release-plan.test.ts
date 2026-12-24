@@ -366,7 +366,7 @@ test("check-release-head CLI writes GITHUB_OUTPUT/summary for current vs superse
 });
 
 test("CI disables hanging npm post-install hooks and guards superseded publish runs without poisoning cache", async () => {
-  const workflow = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const workflow = (await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   assert.match(workflow, /NPM_CONFIG_AUDIT: 'false'/);
   assert.match(workflow, /NPM_CONFIG_FUND: 'false'/);
   assert.match(workflow, /NPM_CONFIG_UPDATE_NOTIFIER: 'false'/);
