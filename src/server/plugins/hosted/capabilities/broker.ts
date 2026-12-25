@@ -7,6 +7,7 @@ import type {
   AssetsStatInput,
   WorkflowJobDispatchInput,
 } from "#contracts/workspace-assets.ts";
+import type { HostedPackage } from "../state/resources.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { parseDeclarations } from "./declarations.ts";
 import { pluginFetch, type NetworkDeps } from "./network.ts";
@@ -41,7 +42,14 @@ export class CapabilityBroker {
       || !!this.options.jobs?.handles(method)
       || (!!this.options.workflowJobs && (method === "jobs.status" || method === "jobs.cancel"));
   }
-  async call(pluginId: string, manifest: unknown, invocation: HostedInvocation, method: string, input: unknown): Promise<unknown> {
+  async call(
+    pluginId: string,
+    manifest: unknown,
+    invocation: HostedInvocation,
+    method: string,
+    input: unknown,
+    pkg?: Pick<HostedPackage, "root" | "resources">,
+  ): Promise<unknown> {
     const declared = parseDeclarations(manifest);
     const body = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
     if (ASSET_METHODS.has(method)) {
@@ -68,7 +76,7 @@ export class CapabilityBroker {
     }
     if (this.options.jobs?.handles(method)) {
       if (!declared.jobs) throw new HostedPluginError("capability_denied", "Plugin did not declare jobs", { status: 403 });
-      return this.options.jobs.call(pluginId, invocation.scope, method, input);
+      return this.options.jobs.call(pluginId, invocation.scope, method, input, pkg);
     }
     if (method === "network.fetch") {
       if (!declared.networkHosts.length) throw new HostedPluginError("capability_denied", "Plugin did not declare network access", { status: 403 });

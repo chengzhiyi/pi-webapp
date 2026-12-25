@@ -163,11 +163,25 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
     }
   }
   if (p.jobs !== undefined) {
-    const jobs = r.object(p.jobs, `${path}.jobs`, ["toolchain", "commands", "services"]);
+    const jobs = r.object(p.jobs, `${path}.jobs`, ["toolchain", "commands", "services", "scripts"], ["toolchain", "commands", "services"]);
+    let scripts: Record<string, string> | undefined;
+    if (jobs.scripts !== undefined) {
+      const rawScripts = r.object(jobs.scripts, `${path}.jobs.scripts`, Object.keys(jobs.scripts && typeof jobs.scripts === "object" ? jobs.scripts : {}), []);
+      const keys = Object.keys(rawScripts);
+      if (keys.length > 8) r.fail(`${path}.jobs.scripts`, "declares more than 8 scripts");
+      scripts = {};
+      for (const [k, v] of Object.entries(rawScripts)) {
+        r.string(k, `${path}.jobs.scripts key`, 64, ACTION);
+        const rel = r.string(v, `${path}.jobs.scripts.${k}`, 160, /^dist\/[\w./-]+\.py$/);
+        if (rel.includes("..")) r.fail(`${path}.jobs.scripts.${k}`, "must not traverse directories");
+        scripts[k] = rel;
+      }
+    }
     policy.jobs = {
       toolchain: r.string(jobs.toolchain, `${path}.jobs.toolchain`, 64, ACTION),
       commands: r.strings(jobs.commands, `${path}.jobs.commands`, ACTION, 16),
       services: r.strings(jobs.services, `${path}.jobs.services`, ACTION, 16),
+      ...(scripts ? { scripts } : {}),
     };
     r.subset(policy.browser?.frames ?? [], policy.jobs.services, `${path}.browser.frames`, "reviewed job services");
   } else if (policy.browser?.frames?.length) {

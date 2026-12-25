@@ -55,7 +55,7 @@ export class HostedPluginSupervisor {
     // Declared-capability methods are authorized against the ACTIVE package manifest; everything else is storage.
     if (this.capabilities?.handles(method)) {
       if (!this.worker || request.generation !== this.worker.generation) return Promise.reject(new HostedPluginError("stale_generation", "Plugin runtime is not active at this generation"));
-      return this.capabilities.call(this.broker.pluginId, this.worker.package.manifest, request, method, input);
+      return this.capabilities.call(this.broker.pluginId, this.worker.package.manifest, request, method, input, this.worker.package);
     }
     return this.broker.call(request, method, input);
   };
