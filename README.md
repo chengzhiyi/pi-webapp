@@ -223,8 +223,9 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 
 | Directory | Responsibility |
 | --- | --- |
-| `web/src/ui/` · `src/host/client/` | Shared UI, conversation shell, workbench, and browser plugin management |
-| `src/host/server/` | Transport, sessions, workspaces, model configuration, and plugin lifecycle |
+| `src/ui/` · `src/client/` | Shared UI, conversation shell, workbench, and browser plugin management |
+| `src/server/` | Transport, sessions, workspaces, model configuration, and plugin lifecycle |
+| `web/` | Thin Vite entry for the browser bundle |
 | `src/adapters/pi/` | Thin Pi extension entry point |
 | `src/plugins/builtin/` | Files, Git, Terminal, and desktop Web Preview; each owns server, client, and contracts |
 | `src/contracts/` · `src/platform/telemetry/` | Wire contracts and shared diagnostics |

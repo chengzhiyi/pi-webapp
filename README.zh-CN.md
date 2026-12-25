@@ -223,8 +223,9 @@ pi
 
 | 目录 | 职责 |
 | --- | --- |
-| `web/src/ui/` · `src/host/client/` | 共享 UI、对话外壳、工作台与浏览器插件管理 |
-| `src/host/server/` | 传输、会话、工作区、模型配置与插件生命周期 |
+| `src/ui/` · `src/client/` | 共享 UI、对话外壳、工作台与浏览器插件管理 |
+| `src/server/` | 传输、会话、工作区、模型配置与插件生命周期 |
+| `web/` | 浏览器构建产物的轻量 Vite 入口 |
 | `src/adapters/pi/` | 轻量 Pi 扩展入口 |
 | `src/plugins/builtin/` | 文件、Git、终端与桌面端网页预览，各自拥有服务端、客户端和契约 |
 | `src/contracts/` · `src/platform/telemetry/` | 跨端数据契约与共享诊断 |

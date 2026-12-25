@@ -33,7 +33,7 @@ PI_WEBAPP_PLUGIN_DEV_ROOTS=../pi-extensions/packages/plan-mode npm run start
 后端重载串行执行，浏览器插件的模块、样式和清理函数按连接及会话管理，
 避免旧加载结果在切换会话后重新激活。浏览器断线保留后端待处理交互。
 
-面板、Markdown 和输入编辑器使用 `web/src/ui/` 的本地 UI 组件。插件管理的列表、详情导航和独立开关样式参照 DSH 的 `packages/client/ui-plugin-manager` 与 `ui-primitives/Switch`，接入本项目的桥接与语言/模态框实现，不引入 DSH 的运行时。
+面板、Markdown 和输入编辑器使用 `src/ui/` 的本地 UI 组件。插件管理的列表、详情导航和独立开关样式参照 DSH 的 `packages/client/ui-plugin-manager` 与 `ui-primitives/Switch`，接入本项目的桥接与语言/模态框实现，不引入 DSH 的运行时。
 
 ## 暂停与继续
 

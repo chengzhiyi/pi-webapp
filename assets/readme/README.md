@@ -56,7 +56,7 @@ CAPTURE_README_PENCIL=1 PI_PENCIL_ROOT=/absolute/path/pi-extensions/packages/pen
 
 ## Maintain the diagrams
 
-The architecture diagrams use a five-layer composition: Launchers & Shells (`bin/`, `desktop/`, `src/adapters/pi/`), Browser Workbench (`web/src/ui/`, `src/host/client/`), Host Server Core (`src/host/server/`), Capability Plugins & Contracts (`src/plugins/builtin/`, `src/contracts/`, optional isolated Hosted Workers for Excalidraw, OpenPencil and Video), and Runtime & Ecosystem.
+The architecture diagrams use a five-layer composition: Launchers & Shells (`bin/`, `desktop/`, `src/adapters/pi/`), Browser Workbench (`src/ui/`, `src/client/`), Host Server Core (`src/server/`), Capability Plugins & Contracts (`src/plugins/builtin/`, `src/contracts/`, optional isolated Hosted Workers for Excalidraw, OpenPencil and Video), and Runtime & Ecosystem.
 
 Regenerate both localized SVGs from their shared layout and copy:
 

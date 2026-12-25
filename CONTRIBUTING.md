@@ -45,7 +45,7 @@ If you changed the UI, also run the relevant browser tests with `npm run test:br
 
 - **Match the surrounding code.** Naming, density, comment style and idioms should look like the file you're editing. There is no formatter; `.editorconfig` sets indentation and line endings.
 - **Lint must pass with no errors.** Some rules are still warnings because of older code (see `biome.jsonc`). Don't add new instances of them, and feel free to clean them up in separate pull requests.
-- **Keep the layering.** UI code lives in `web/src` and `src/**/client`, the Node host in `src/host/server`, and shared types in `src/contracts`. See [docs/architecture.md](docs/architecture.md); `test/architecture.test.ts` checks some of the boundaries.
+- **Keep the layering.** UI code lives in `src/ui` and `src/client` (plus each plugin's `client/` folder), the Node host in `src/server`, and shared types in `src/contracts`. See [docs/architecture.md](docs/architecture.md); `test/architecture/architecture.test.ts` checks some of the boundaries.
 - **Add or update tests** for every behavior change. A bug fix should come with a test that fails without it.
 - **Don't add dependencies casually.** Explain any new runtime dependency in the pull request; pin exact versions where nearby entries are pinned.
 - **Update the docs** (`website/en/` and its `website/zh/` counterpart) when user-visible behavior changes.
