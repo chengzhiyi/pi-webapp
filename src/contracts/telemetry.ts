@@ -257,7 +257,7 @@ export function safeFields(input: DiagnosticFields): DiagnosticFields {
     } else if (key === "diagnosticSource") {
       if (value === "tool_execution_end" || value === "message_end") output[key] = value;
     } else if (key === "errorCode") {
-      if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|unknown)$/.test(value)) {
+      if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|edit_text_not_found|edit_text_ambiguous|edit_no_change|edit_overlap|unknown)$/.test(value)) {
         output[key] = value;
       }
     } else if (key === "toolId") {
@@ -582,6 +582,12 @@ const expectedMessages = new Set([
   "会话不存在",
   "插件会话不能重命名或删除",
   "该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除",
+  "该提供方没有已保存的认证",
+  "请先切换当前使用的模型",
+  "当前项目尚未受信任，无法修改项目设置",
+  "子任务记录为只读",
+  "当前有待发送队列，请先处理队列后再切换分支",
+  "目标节点不存在",
 ]);
 
 export function isExpectedError(cause: unknown): boolean {

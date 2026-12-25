@@ -49,7 +49,7 @@ function compatible(parts, required) {
 }
 
 function probeVersion(command, args = []) {
-  const result = spawn.sync(command, [...args, "--version"], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  const result = spawn.sync(command, [...args, "--version"], { encoding: "utf8", timeout: 15_000, windowsHide: true });
   if (result.error?.code === "ENOENT") return null;
   if (result.error || result.status !== 0) {
     throw new Error(`无法运行 Pi：${result.error?.message || result.stderr?.trim() || command}`);

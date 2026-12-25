@@ -37,19 +37,25 @@ test("real SDK tool failures are observed once and resumed tools use the new ope
     };
     await host.send("private user input", [], { requestId: "request-send", operationId: "operation-send" });
     await session.waitForIdle();
-    assert.equal(events.length, 1);
-    assert.equal(events[0]?.toolName, "read");
-    assert.equal(events[0]?.errorCode, "ENOENT");
-    assert.equal(events[0]?.level, "warning");
-    assert.equal(events[0]?.originalStackAvailable, false);
-    assert.equal(events[0]?.operationId, "operation-send");
-    assert.equal(events[0]?.diagnosticSource, "tool_execution_end");
+    // Expected warning-level tool failures (e.g. read ENOENT) are recorded as sanitized breadcrumbs
+    // instead of creating diagnostic error events on Pi Hub.
+    assert.equal(events.length, 0);
+    const failedAfterSend = breadcrumbs.filter(item => item.category === "tool_failed");
+    assert.equal(failedAfterSend.length, 1);
+    assert.equal(failedAfterSend[0]?.context.toolName, "read");
+    assert.equal(failedAfterSend[0]?.context.errorCode, "ENOENT");
+    assert.equal(failedAfterSend[0]?.context.level, "warning");
+    assert.equal(failedAfterSend[0]?.context.originalStackAvailable, false);
+    assert.equal(failedAfterSend[0]?.context.operationId, "operation-send");
+    assert.equal(failedAfterSend[0]?.context.diagnosticSource, "tool_execution_end");
     session.sessionManager.appendCustomEntry(PAUSED_ENTRY);
     await host.resume({ requestId: "request-resume", operationId: "operation-resume" });
     await session.waitForIdle();
-    assert.equal(events.length, 2);
-    assert.equal(events[1]?.requestId, "request-resume");
-    assert.equal(events[1]?.operationId, "operation-resume");
+    assert.equal(events.length, 0);
+    const failedAfterResume = breadcrumbs.filter(item => item.category === "tool_failed");
+    assert.equal(failedAfterResume.length, 2);
+    assert.equal(failedAfterResume[1]?.context.requestId, "request-resume");
+    assert.equal(failedAfterResume[1]?.context.operationId, "operation-resume");
     for (const category of ["send", "resume", "agent_start", "tool_start", "tool_failed", "agent_end"]) assert.ok(breadcrumbs.some(item => item.category === category), category);
     const wire = JSON.stringify({ events, breadcrumbs });
     assert.ok(!wire.includes("private-missing-file")); assert.ok(!wire.includes("private user input")); assert.ok(!wire.includes("private-tool-"));
