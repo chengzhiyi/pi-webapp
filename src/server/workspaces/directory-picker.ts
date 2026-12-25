@@ -1,6 +1,6 @@
 import { mkdir, opendir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, sep, win32 } from "node:path";
 
 import type { DirectoryEntry, DirectoryListing } from "#contracts/bridge-contract.ts";
 export type { DirectoryEntry, DirectoryListing } from "#contracts/bridge-contract.ts";
@@ -56,7 +56,7 @@ export async function listDirectory(path?: string): Promise<DirectoryListing> {
     if (entries.length === 1000) { truncated = true; break; }
     entries.push({ name: entry.name, path: child, hidden: entry.name.startsWith(".") });
   }
-  return { path: target, home, crumbs, entries, truncated };
+  return { path: target, home, separator: sep === "\\" ? "\\" : "/", crumbs, entries, truncated };
 }
 
 export async function createDirectory(path: string, name: string): Promise<string> {

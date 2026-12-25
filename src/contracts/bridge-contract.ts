@@ -144,7 +144,7 @@ export interface SessionTreeNavigateResult {
   summaryEntryId?: string;
 }
 export interface DirectoryEntry { name: string; path: string; hidden: boolean }
-export interface DirectoryListing { path: string; home: string; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
+export interface DirectoryListing { path: string; home: string; separator: "/" | "\\"; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
 export type DirectoryPickerKind = "native" | "browse";
 export interface ModelOption { provider: string; id: string; name: string }
 export interface CommandOption { name: string; description?: string }
