@@ -673,6 +673,38 @@ export function PiApp() {
     await bridge.abortPeerSession(input);
     void bridge.refreshFleet({ force: true }).catch(() => {});
   }, [bridge.abortPeerSession, bridge.refreshFleet]);
+  const handleCancelPeerJob = useCallback(async (jobId: string) => {
+    await bridge.cancelPeerJob(jobId);
+    void bridge.refreshFleet({ force: true }).catch(() => {});
+  }, [bridge.cancelPeerJob, bridge.refreshFleet]);
+  const handleMaterializePeerJob = useCallback(async (jobId: string, path?: string) => {
+    const updated = await bridge.materializePeerJob(jobId, path);
+    void bridge.refreshFleet({ force: true }).catch(() => {});
+    const entry = path ? updated.materialization?.[path] : undefined;
+    showToast({
+      key: `peer-job-materialize:${jobId}`,
+      tone: "info",
+      message: entry?.conflictRenamed && entry.localPath
+        ? t(`远端产物已校验并安全重命名为 ${entry.localPath}`, `Remote output verified and saved as ${entry.localPath}`)
+        : t("远端产物已校验并物化到本地", "Remote output verified and materialized locally"),
+    });
+  }, [bridge.materializePeerJob, bridge.refreshFleet]);
+  const handleRemoteOpenPeerAsset = useCallback(async (input: { peerId: string; path: string; pluginHint?: string }) => {
+    const res = await bridge.remoteOpenPeerAsset({
+      peerId: input.peerId,
+      path: input.path,
+      ...(input.pluginHint ? { pluginHint: input.pluginHint } : {}),
+      ...(bridge.session?.sessionId ? { sessionId: bridge.session.sessionId } : {}),
+    });
+    if (!res?.url) {
+      throw new Error(t("未返回远端打开地址", "Remote open did not return a URL"));
+    }
+    const parsed = new URL(res.url, window.location.href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(t("无效的远端打开地址", "Invalid remote open URL"));
+    }
+    window.open(parsed.href, "_blank", "noopener,noreferrer");
+  }, [bridge.remoteOpenPeerAsset, bridge.session?.sessionId]);
   const handleSummarizeDelegation = useCallback((record: PeerDelegationRecord) => {
     const sessionId = bridge.session?.sessionId;
     if (!sessionId || bridge.connection !== "connected") {
@@ -816,6 +848,9 @@ export function PiApp() {
             setCoordinationOpen(false);
             selectRemoteMachine(peerId);
           }}
+          onCancelJob={handleCancelPeerJob}
+          onMaterializeJob={handleMaterializePeerJob}
+          onRemoteOpenAsset={handleRemoteOpenPeerAsset}
           onRefreshFleet={bridge.refreshFleet}
         />}
       </>;

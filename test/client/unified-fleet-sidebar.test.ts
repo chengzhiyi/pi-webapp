@@ -478,6 +478,96 @@ test("UnifiedFleetSidebar shows activity strip for unread completed delegation a
   assert.equal(singleMachineHtml, '<div data-local="only">LOCAL_ONLY</div>');
 });
 
+test("UnifiedFleetSidebar shows activity strip for active offload jobs and preserves single-machine purity", async () => {
+  const { UnifiedFleetSidebar, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
+  const runningJob = {
+    jobId: "wfjob_sidebar_1",
+    pluginId: "@chengzhiyi/pi-video",
+    action: "render_scene3d",
+    targetNode: "peer-mini",
+    sourceNode: "dev-macbook",
+    state: "running" as const,
+    progress: "25/100 frames",
+    progressPercent: 25,
+    stageLabel: "rendering",
+    startedAt: 1_766_620_000_000,
+    endedAt: null,
+  };
+  const queuedJob = {
+    ...runningJob,
+    jobId: "wfjob_sidebar_2",
+    state: "queued" as const,
+    progressPercent: 0,
+  };
+  const doneJob = {
+    ...runningJob,
+    jobId: "wfjob_sidebar_done",
+    state: "done" as const,
+    progressPercent: 100,
+    endedAt: 1_766_620_100_000,
+  };
+
+  // Multi-machine quiet fleet with only an active workflow job surfaces the activity strip.
+  const activeJobFleet = makeFleet({
+    configured: true,
+    localHostname: "dev-macbook",
+    machines: [makeMachine("peer-mini", { name: "mac-mini", online: true })],
+    pendingApprovals: [],
+    delegations: [],
+    jobs: [runningJob, queuedJob, doneJob],
+  });
+  const html = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet: activeJobFleet,
+      activeRemoteTarget: null,
+      localWorkspaceBrowser: createElement("div", null, "LOCAL"),
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+      onOpenCoordination: () => {},
+    }),
+  );
+  assert.match(html, /activityStrip/, "active offload jobs must surface the conditional activity strip");
+  assert.match(html, /2 个卸载作业运行中/, "activity strip should count queued + running offload jobs");
+  assert.match(html, /data-state="ongoing"/, "active offload jobs should use ongoing dot");
+
+  // Completed-only jobs do NOT trigger the activity strip on a quiet fleet.
+  const quietDoneFleet = makeFleet({
+    configured: true,
+    localHostname: "dev-macbook",
+    machines: [makeMachine("peer-mini", { name: "mac-mini", online: true })],
+    pendingApprovals: [],
+    delegations: [],
+    jobs: [doneJob],
+  });
+  const quietHtml = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet: quietDoneFleet,
+      activeRemoteTarget: null,
+      localWorkspaceBrowser: createElement("div", null, "LOCAL"),
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+      onOpenCoordination: () => {},
+    }),
+  );
+  assert.doesNotMatch(quietHtml, /activityStrip/, "terminal jobs alone must not show activity strip");
+
+  // Unconfigured single-machine fleet stays 100% pass-through even if jobs contains a running entry.
+  const singleMachineHtml = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet: makeFleet({ configured: false, machines: [], jobs: [runningJob] }),
+      activeRemoteTarget: null,
+      localWorkspaceBrowser: createElement("div", { "data-local": "only" }, "LOCAL_ONLY"),
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+      onOpenCoordination: () => {},
+    }),
+  );
+  assert.equal(singleMachineHtml, '<div data-local="only">LOCAL_ONLY</div>');
+});
+
 test("approvalBadge uses high-contrast dark ink token instead of white on amber", async () => {
   const css = await readFile(join(repoRoot, "src/client/peers/UnifiedFleetSidebar.module.css"), "utf8");
   const match = /\.approvalBadge\s*\{([^}]*)\}/.exec(css);

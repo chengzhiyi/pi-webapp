@@ -149,7 +149,16 @@ export function UnifiedFleetSidebar({
     () => (fleet.delegations ?? []).filter((record) => record.unread).length,
     [fleet.delegations],
   );
-  const showActivityStrip = pendingApprovalCount > 0 || activeRemoteSessions > 0 || activeDelegationCount > 0 || unreadDelegationCount > 0;
+  const activeJobCount = useMemo(
+    () => (fleet.jobs ?? []).filter((job) => job.state === "queued" || job.state === "running").length,
+    [fleet.jobs],
+  );
+  const showActivityStrip =
+    pendingApprovalCount > 0
+    || activeRemoteSessions > 0
+    || activeDelegationCount > 0
+    || activeJobCount > 0
+    || unreadDelegationCount > 0;
   const now = Date.now();
 
   if (!shouldShowMultiMachineChrome(fleet) || !wide) {
@@ -218,6 +227,15 @@ export function UnifiedFleetSidebar({
   if (activeDelegationCount > 0) {
     activityParts.push(textFor(locale, `${activeDelegationCount} 委派中`, `${activeDelegationCount} delegating`));
   }
+  if (activeJobCount > 0) {
+    activityParts.push(
+      textFor(
+        locale,
+        `${activeJobCount} 个卸载作业运行中`,
+        activeJobCount === 1 ? "1 offload job running" : `${activeJobCount} offload jobs running`,
+      ),
+    );
+  }
   if (unreadDelegationCount > 0) {
     activityParts.push(textFor(locale, `${unreadDelegationCount} 条结果未读`, `${unreadDelegationCount} unread`));
   }
@@ -230,7 +248,16 @@ export function UnifiedFleetSidebar({
           className={clsx(styles.activityStrip, pendingApprovalCount > 0 && styles.activityStripAlert)}
           onClick={handleActivityClick}
         >
-          <StateDot state={pendingApprovalCount > 0 ? "warning" : activeRemoteSessions > 0 || activeDelegationCount > 0 ? "ongoing" : "done"} size={10} />
+          <StateDot
+            state={
+              pendingApprovalCount > 0
+                ? "warning"
+                : activeRemoteSessions > 0 || activeDelegationCount > 0 || activeJobCount > 0
+                  ? "ongoing"
+                  : "done"
+            }
+            size={10}
+          />
           <span className={styles.activityText}>{activityParts.join(" · ")}</span>
         </button>
       )}

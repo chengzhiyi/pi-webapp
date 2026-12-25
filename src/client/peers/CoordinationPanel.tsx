@@ -7,6 +7,11 @@ import type {
   PeerFleetMachineView,
   PeerSessionApproveInput,
 } from "#contracts/fleet.ts";
+import type {
+  WorkflowJobMaterializationEntry,
+  WorkflowJobState,
+  WorkflowJobView,
+} from "#contracts/workspace-assets.ts";
 import { textFor } from "#ui/locale/preference.ts";
 import { StateDot, type StateDotState } from "#ui/primitives/StateDot.tsx";
 import { showToast } from "#ui/primitives/Toast.tsx";
@@ -125,6 +130,308 @@ function sortDelegations(records: readonly PeerDelegationRecord[]): PeerDelegati
   });
 }
 
+function jobStateDot(state: WorkflowJobState): StateDotState {
+  switch (state) {
+    case "queued":
+    case "running":
+      return "ongoing";
+    case "done":
+      return "done";
+    case "failed":
+      return "error";
+    case "cancelled":
+      return "idle";
+  }
+}
+
+function jobStateLabel(state: WorkflowJobState, locale: "zh" | "en"): string {
+  switch (state) {
+    case "queued":
+      return textFor(locale, "排队中", "Queued");
+    case "running":
+      return textFor(locale, "运行中", "Running");
+    case "done":
+      return textFor(locale, "已完成", "Completed");
+    case "failed":
+      return textFor(locale, "失败", "Failed");
+    case "cancelled":
+      return textFor(locale, "已取消", "Cancelled");
+  }
+}
+
+function formatPluginDisplayName(pluginId: string): string {
+  const trimmed = pluginId.trim();
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+function resolveJobNodeLabel(
+  nodeId: string | undefined,
+  fleet: FleetSnapshotView,
+  locale: "zh" | "en",
+  isSource: boolean,
+): string {
+  const trimmed = nodeId?.trim() ?? "";
+  if (!trimmed || trimmed === "local") {
+    if (isSource) {
+      return fleet.localHostname.trim() || textFor(locale, "本机", "Local");
+    }
+    return textFor(locale, "本机", "Local");
+  }
+  const matched = fleet.machines.find(
+    (machine) =>
+      machine.nodeId === trimmed
+      || (machine.machineId && machine.machineId.toLowerCase() === trimmed.toLowerCase()),
+  );
+  return matched?.name ?? trimmed;
+}
+
+export function formatJobBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+export function sortWorkflowJobs(jobs: readonly WorkflowJobView[]): WorkflowJobView[] {
+  return [...jobs].sort((a, b) => {
+    const rank = (job: WorkflowJobView) => {
+      if (job.state === "running") return 0;
+      if (job.state === "queued") return 1;
+      return 2;
+    };
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const startA = typeof a.startedAt === "number" && Number.isFinite(a.startedAt) ? a.startedAt : 0;
+    const startB = typeof b.startedAt === "number" && Number.isFinite(b.startedAt) ? b.startedAt : 0;
+    if (startB !== startA) return startB - startA;
+    return a.jobId.localeCompare(b.jobId);
+  });
+}
+
+function materializationBadgeMeta(
+  entry: WorkflowJobMaterializationEntry,
+  locale: "zh" | "en",
+): { state: StateDotState; label: string } {
+  switch (entry.state) {
+    case "materialized":
+      return {
+        state: entry.conflictRenamed ? "warning" : "done",
+        label: entry.conflictRenamed
+          ? textFor(locale, "冲突已安全重命名", "Renamed to avoid overwrite")
+          : textFor(locale, "已校验并物化", "Verified & materialized"),
+      };
+    case "materializing":
+      return {
+        state: "ongoing",
+        label: textFor(locale, "正在下载物化…", "Materializing…"),
+      };
+    case "remote_only":
+      return {
+        state: "idle",
+        label: textFor(locale, "远端大文件 (>50 MiB)", "Remote large file (>50 MiB)"),
+      };
+    case "failed":
+      return {
+        state: "error",
+        label: textFor(locale, "物化失败", "Materialization failed"),
+      };
+  }
+}
+
+export interface CoordinationJobCardProps {
+  job: WorkflowJobView;
+  fleet: FleetSnapshotView;
+  locale: "zh" | "en";
+  busyKeys: Record<string, boolean>;
+  errors: Record<string, string>;
+  onCancelJob: (jobId: string) => void;
+  onMaterializeJob: (jobId: string, path?: string) => void;
+  onRemoteOpenAsset: (input: { peerId: string; path: string; pluginHint?: string }) => void;
+}
+
+export function CoordinationJobCard({
+  job,
+  fleet,
+  locale,
+  busyKeys,
+  errors,
+  onCancelJob,
+  onMaterializeJob,
+  onRemoteOpenAsset,
+}: CoordinationJobCardProps) {
+  const dotState = jobStateDot(job.state);
+  const active = job.state === "queued" || job.state === "running";
+  const cancelKey = `job-cancel:${job.jobId}`;
+  const cancelBusy = Boolean(busyKeys[cancelKey]);
+  const cancelError = errors[cancelKey];
+  const percent = typeof job.progressPercent === "number" && Number.isFinite(job.progressPercent)
+    ? Math.max(0, Math.min(100, Math.round(job.progressPercent)))
+    : null;
+  const showProgress = active || percent !== null;
+  const stage = job.stageLabel?.trim() || "";
+  const detail = job.progress?.trim() || "";
+  const primaryStage = stage || (detail && detail !== `${percent}%` ? detail : "") || jobStateLabel(job.state, locale);
+  const progressHeading = percent !== null ? `${primaryStage} · ${percent}%` : primaryStage;
+  const extraDetail = stage && detail && detail !== stage && detail !== `${percent}%` ? detail : null;
+  const sourceLabel = resolveJobNodeLabel(job.sourceNode, fleet, locale, true);
+  const targetLabel = resolveJobNodeLabel(job.targetNode, fleet, locale, false);
+  const pluginLabel = formatPluginDisplayName(job.pluginId);
+  const outputs = Array.isArray(job.outputAssets) ? job.outputAssets : [];
+  const isRemoteTarget = job.targetNode !== "local";
+
+  return (
+    <article
+      className={css.card}
+      data-coordination-job={job.jobId}
+      data-job-state={job.state}
+    >
+      <div className={css.cardHeader}>
+        <div className={css.identity}>
+          <StateDot state={dotState} size={10} />
+          <div className={css.titleGroup}>
+            <span className={css.cardTitle} title={`${job.pluginId} · ${job.action}`}>
+              {pluginLabel} · {job.action}
+            </span>
+            <span className={css.meta}>{sourceLabel} → {targetLabel}</span>
+          </div>
+        </div>
+        <span className={css.badge} data-state={dotState}>
+          {jobStateLabel(job.state, locale)}
+        </span>
+      </div>
+
+      {showProgress && (
+        <div className={css.progressBlock}>
+          <div className={css.progressHeader}>
+            <span className={css.progressLabel}>{progressHeading}</span>
+            {extraDetail && <span className={css.progressDetail}>{extraDetail}</span>}
+          </div>
+          <div
+            className={css.progressTrack}
+            role="progressbar"
+            aria-label={progressHeading}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            {...(percent !== null ? { "aria-valuenow": percent } : {})}
+          >
+            <div
+              className={clsx(css.progressFill, percent === null && css.progressFillIndeterminate)}
+              data-state={dotState}
+              style={percent !== null ? { width: `${percent}%` } : undefined}
+            />
+          </div>
+        </div>
+      )}
+
+      {job.error?.trim() && (
+        <p className={clsx(css.summary, css.errorText)}>{job.error}</p>
+      )}
+
+      {outputs.length > 0 && (
+        <div className={css.outputList}>
+          {outputs.map((out) => {
+            const mat = job.materialization?.[out.path];
+            const displayPath = mat?.localPath?.trim() || out.path;
+            const shortHash = out.sha256 ? out.sha256.slice(0, 8) : "";
+            const matBadge = mat ? materializationBadgeMeta(mat, locale) : null;
+            const matKey = `job-materialize:${job.jobId}:${out.path}`;
+            const openKey = `job-remote-open:${job.jobId}:${out.path}`;
+            const matBusy = Boolean(busyKeys[matKey]);
+            const openBusy = Boolean(busyKeys[openKey]);
+            const outputError = errors[matKey] || errors[openKey];
+            const showMaterializeBtn = isRemoteTarget
+              && (mat?.state === "remote_only" || mat?.state === "failed" || mat?.state === "materializing");
+            const showRemoteOpenBtn = isRemoteTarget && job.state === "done";
+
+            return (
+              <div
+                key={out.path}
+                className={css.outputItem}
+                data-job-output={out.path}
+                data-materialization-state={mat?.state}
+              >
+                <div className={css.outputMetaRow}>
+                  <span className={css.outputPath} title={displayPath}>{displayPath}</span>
+                  <span className={css.outputSize}>{formatJobBytes(out.bytes)}</span>
+                </div>
+                <div className={css.outputDetails}>
+                  {shortHash && (
+                    <span className={css.shaBadge} title={out.sha256}>
+                      sha256: {shortHash}
+                    </span>
+                  )}
+                  {matBadge && (
+                    <span
+                      className={css.badge}
+                      data-state={matBadge.state}
+                      data-conflict-renamed={mat?.conflictRenamed ? "true" : undefined}
+                    >
+                      {matBadge.label}
+                    </span>
+                  )}
+                </div>
+                {mat?.state === "failed" && mat.error?.trim() && (
+                  <p className={css.inlineError}>{mat.error}</p>
+                )}
+                {outputError && (
+                  <p className={css.inlineError} role="alert">{outputError}</p>
+                )}
+                {(showMaterializeBtn || showRemoteOpenBtn) && (
+                  <div className={css.outputActions}>
+                    {showMaterializeBtn && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={matBusy || mat?.state === "materializing"}
+                        onClick={() => onMaterializeJob(job.jobId, out.path)}
+                      >
+                        {textFor(locale, "下载并物化", "Download & materialize")}
+                      </Button>
+                    )}
+                    {showRemoteOpenBtn && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={openBusy}
+                        onClick={() => onRemoteOpenAsset({
+                          peerId: job.targetNode,
+                          path: out.path,
+                          pluginHint: job.pluginId,
+                        })}
+                      >
+                        {textFor(locale, "远端直开", "Open on remote")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {cancelError && <p className={css.inlineError} role="alert">{cancelError}</p>}
+
+      {active && (
+        <div className={css.actions}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={cancelBusy}
+            onClick={() => onCancelJob(job.jobId)}
+          >
+            {textFor(locale, "取消", "Cancel")}
+          </Button>
+        </div>
+      )}
+    </article>
+  );
+}
+
 export interface SubmitRemoteApprovalInput {
   approval: PendingApprovalRow;
   allow: boolean;
@@ -194,10 +501,13 @@ export interface CoordinationPanelProps {
     path: string | null;
   }) => void;
   onOpenRemoteMachine: (peerId: string) => void;
+  onCancelJob?: (jobId: string) => Promise<void>;
+  onMaterializeJob?: (jobId: string, path?: string) => Promise<void>;
+  onRemoteOpenAsset?: (input: { peerId: string; path: string; pluginHint?: string }) => Promise<void>;
   onRefreshFleet?: (options?: { force?: boolean }) => Promise<unknown>;
 }
 
-/** Rightbar coordination view surfacing pending remote approvals, delegations, and machine fleet overview. */
+/** Rightbar coordination view surfacing pending remote approvals, delegations, compute offload jobs, and machine fleet overview. */
 export function CoordinationPanel({
   fleet,
   locale,
@@ -209,6 +519,9 @@ export function CoordinationPanel({
   onSummarizeDelegation,
   onOpenRemoteSession,
   onOpenRemoteMachine,
+  onCancelJob,
+  onMaterializeJob,
+  onRemoteOpenAsset,
   onRefreshFleet,
 }: CoordinationPanelProps) {
   const [busyKeys, setBusyKeys] = useState<Record<string, boolean>>({});
@@ -216,6 +529,11 @@ export function CoordinationPanel({
 
   const pendingApprovals = fleet.pendingApprovals;
   const delegations = useMemo(() => sortDelegations(fleet.delegations ?? []), [fleet.delegations]);
+  const jobs = useMemo(() => sortWorkflowJobs(fleet.jobs ?? []), [fleet.jobs]);
+  const activeJobCount = useMemo(
+    () => jobs.filter((job) => job.state === "queued" || job.state === "running").length,
+    [jobs],
+  );
   const machines = useMemo(() => sortFleetMachines(fleet.machines), [fleet.machines]);
   const attentionCount = pendingApprovals.length + delegations.filter((record) => record.unread).length;
 
@@ -272,6 +590,75 @@ export function CoordinationPanel({
     }
   };
 
+  const handleCancelJob = async (jobId: string) => {
+    if (!onCancelJob) return;
+    const key = `job-cancel:${jobId}`;
+    setKeyBusy(key, true);
+    setErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    try {
+      await onCancelJob(jobId);
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : textFor(locale, "取消算力卸载作业失败，请重试", "Failed to cancel offload job.");
+      setErrors((current) => ({ ...current, [key]: message }));
+      showToast({ key: "peer-job-cancel-error", tone: "error", message });
+    } finally {
+      setKeyBusy(key, false);
+    }
+  };
+
+  const handleMaterializeJob = async (jobId: string, path?: string) => {
+    if (!onMaterializeJob) return;
+    const key = `job-materialize:${jobId}:${path ?? ""}`;
+    setKeyBusy(key, true);
+    setErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    try {
+      await onMaterializeJob(jobId, path);
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : textFor(locale, "下载并物化产物失败，请重试", "Failed to materialize remote output.");
+      setErrors((current) => ({ ...current, [key]: message }));
+      showToast({ key: "peer-job-materialize-error", tone: "error", message });
+    } finally {
+      setKeyBusy(key, false);
+    }
+  };
+
+  const handleRemoteOpenAsset = async (input: { peerId: string; path: string; pluginHint?: string }, jobId: string) => {
+    if (!onRemoteOpenAsset) return;
+    const key = `job-remote-open:${jobId}:${input.path}`;
+    setKeyBusy(key, true);
+    setErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    try {
+      await onRemoteOpenAsset(input);
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : textFor(locale, "远端直开产物失败，请重试", "Failed to open remote asset.");
+      setErrors((current) => ({ ...current, [key]: message }));
+      showToast({ key: "peer-job-remote-open-error", tone: "error", message });
+    } finally {
+      setKeyBusy(key, false);
+    }
+  };
+
   const panelStyle: CSSProperties | undefined = narrow
     ? { width: "100vw" }
     : typeof width === "number" && width > 0
@@ -290,6 +677,11 @@ export function CoordinationPanel({
           <h2 className={css.headerTitle}>{textFor(locale, "跨机协调", "Cross-machine coordination")}</h2>
           {attentionCount > 0 && (
             <span className={css.headerBadge}>{attentionCount}</span>
+          )}
+          {activeJobCount > 0 && (
+            <span className={css.headerActiveBadge} data-active-jobs={activeJobCount}>
+              {textFor(locale, `${activeJobCount} 运行中`, `${activeJobCount} running`)}
+            </span>
           )}
         </div>
         <button
@@ -450,6 +842,32 @@ export function CoordinationPanel({
                   </article>
                 );
               })}
+            </div>
+          )}
+        </section>
+
+        <section className={css.section} aria-label={textFor(locale, "算力卸载作业", "Compute offload jobs")}>
+          <div className={css.sectionHeader}>
+            <h3 className={css.sectionTitle}>{textFor(locale, "算力卸载作业", "Compute offload jobs")}</h3>
+            <span className={css.sectionCount}>{jobs.length}</span>
+          </div>
+          {jobs.length === 0 ? (
+            <p className={css.empty}>{textFor(locale, "暂无算力卸载作业", "No compute offload jobs yet")}</p>
+          ) : (
+            <div className={css.list}>
+              {jobs.map((job) => (
+                <CoordinationJobCard
+                  key={job.jobId}
+                  job={job}
+                  fleet={fleet}
+                  locale={locale}
+                  busyKeys={busyKeys}
+                  errors={errors}
+                  onCancelJob={(jobId) => { void handleCancelJob(jobId); }}
+                  onMaterializeJob={(jobId, path) => { void handleMaterializeJob(jobId, path); }}
+                  onRemoteOpenAsset={(input) => { void handleRemoteOpenAsset(input, job.jobId); }}
+                />
+              ))}
             </div>
           )}
         </section>

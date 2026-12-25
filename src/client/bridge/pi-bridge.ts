@@ -15,6 +15,10 @@ import type {
   PeerSessionApproveResult,
   PeerStageOpenResult,
 } from "../../contracts/fleet.ts";
+import type {
+  PeerAdapterRemoteOpenResult,
+  WorkflowJobView,
+} from "../../contracts/workspace-assets.ts";
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -31,6 +35,10 @@ export type {
   PeerSessionApproveResult,
   PeerStageOpenResult,
 } from "../../contracts/fleet.ts";
+export type {
+  PeerAdapterRemoteOpenResult,
+  WorkflowJobView,
+} from "../../contracts/workspace-assets.ts";
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { HttpError } from "./http-error.ts";
@@ -145,6 +153,38 @@ export async function fetchFleetSnapshot(
 ): Promise<FleetSnapshotView> {
   const url = options?.force ? "/api/peers/fleet?refresh=1" : "/api/peers/fleet";
   return get<FleetSnapshotView>(url, signal);
+}
+
+export async function cancelPeerJob(jobId: string, signal?: AbortSignal): Promise<WorkflowJobView> {
+  return postPeerJson<WorkflowJobView>(`/api/peers/jobs/${encodeURIComponent(jobId)}/cancel`, {}, signal);
+}
+
+export async function materializePeerJob(
+  jobId: string,
+  path?: string,
+  signal?: AbortSignal,
+): Promise<WorkflowJobView> {
+  return postPeerJson<WorkflowJobView>(
+    `/api/peers/jobs/${encodeURIComponent(jobId)}/materialize`,
+    path ? { path } : {},
+    signal,
+  );
+}
+
+export async function remoteOpenPeerAsset(
+  input: { peerId: string; path: string; pluginHint?: string; sessionId?: string },
+  signal?: AbortSignal,
+): Promise<PeerAdapterRemoteOpenResult> {
+  return postPeerJson<PeerAdapterRemoteOpenResult>(
+    "/api/peers/remote-open",
+    {
+      peerId: input.peerId,
+      path: input.path,
+      ...(input.pluginHint ? { pluginHint: input.pluginHint } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    },
+    signal,
+  );
 }
 
 export async function getSubagentHistory(workspaceId: string, id: string, signal?: AbortSignal) {
@@ -381,6 +421,15 @@ export function usePiBridge() {
         peerId: input.peerId,
         sessionId: input.sessionId,
       });
+    },
+    cancelPeerJob(jobId: string): Promise<WorkflowJobView> {
+      return cancelPeerJob(jobId);
+    },
+    materializePeerJob(jobId: string, path?: string): Promise<WorkflowJobView> {
+      return materializePeerJob(jobId, path);
+    },
+    remoteOpenPeerAsset(input: { peerId: string; path: string; pluginHint?: string; sessionId?: string }): Promise<PeerAdapterRemoteOpenResult> {
+      return remoteOpenPeerAsset(input);
     },
     directoryPickerKind,
     async resolvePluginInteraction(pluginId: string, requestId: string, value: unknown): Promise<void> {
