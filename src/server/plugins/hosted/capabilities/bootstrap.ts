@@ -31,7 +31,13 @@ export interface HostedCapabilityWiring {
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
 
-export function hostedCapabilities(wiring: HostedCapabilityWiring): { capabilities: CapabilityBrokerOptions; scheduledScope(pluginId: string): HostedScope | null; approvals: ExecuteApprovals } {
+export function hostedCapabilities(wiring: HostedCapabilityWiring): {
+  capabilities: CapabilityBrokerOptions;
+  scheduledScope(pluginId: string): HostedScope | null;
+  approvals: ExecuteApprovals;
+  peerAdapter: PeerAdapterClient;
+  workflowJobs: WorkflowJobService;
+} {
   const approvals = new ExecuteApprovals({ describe: wiring.sessionTitle, changed: wiring.changed });
   const need = () => { const s = wiring.sessions(); if (!s) throw Object.assign(new Error("Workspace sessions are not available yet"), { code: "sessions_unavailable", status: 503 }); return s; };
   const lazy: Detached = {
@@ -61,6 +67,8 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): { capabiliti
   });
   return {
     approvals,
+    peerAdapter,
+    workflowJobs,
     capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
       assets,
       workflowJobs,

@@ -1,5 +1,6 @@
 import type { BridgeEvent, SessionView, SideChatView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
+import type { FleetSnapshotView } from "./fleet.ts";
 
 // Validate known fields, allow additive fields and preserve plugin-owned data as opaque.
 type RecordValue = Record<string, unknown>;
@@ -88,6 +89,48 @@ function errorEvent(value: unknown): value is Extract<BridgeEvent, { type: "erro
     && optional(value, "errorReported", boolean) && optional(value, "inTranscript", boolean);
 }
 
+function peerPendingApproval(value: unknown): boolean {
+  return record(value)
+    && (value.approvalKind === "interaction" || value.approvalKind === "hosted_execute")
+    && strings(value, ["requestId", "sessionId", "pluginId", "title", "summary"])
+    && optional(value, "createdAt", created => string(created) || number(created));
+}
+
+function peerWorkflowJob(value: unknown): boolean {
+  return record(value)
+    && strings(value, ["jobId", "pluginId", "action", "targetNode", "state"]);
+}
+
+function peerHostSnapshot(value: unknown): boolean {
+  return record(value)
+    && value.protocolVersion === 1
+    && strings(value, ["piWebappVersion", "hostname"])
+    && boolean(value.embeddedStageSupported)
+    && array(record)(value.workspaces)
+    && array(record)(value.sessions)
+    && array(peerPendingApproval)(value.pendingApprovals)
+    && array(peerWorkflowJob)(value.workflowJobs)
+    && array(record)(value.installedPlugins);
+}
+
+function fleetSnapshot(value: unknown): value is FleetSnapshotView {
+  return record(value)
+    && boolean(value.configured)
+    && string(value.localHostname)
+    && nullable(string)(value.syncedAt)
+    && array(machine => record(machine)
+      && strings(machine, ["nodeId", "name"])
+      && boolean(machine.online)
+      && array(string)(machine.tags)
+      && ["running", "stopped", "legacy", "unreachable"].includes(machine.webappState as string)
+      && boolean(machine.embeddedSupported)
+      && (machine.snapshot === null || peerHostSnapshot(machine.snapshot))
+      && optionalStrings(machine, ["machineId", "os", "arch", "linkType", "piWebappVersion", "error"])
+      && optional(machine, "rttMs", number))(value.machines)
+    && array(approval => peerPendingApproval(approval) && strings(approval as RecordValue, ["peerId", "peerName"]))(value.pendingApprovals)
+    && array(peerWorkflowJob)(value.jobs);
+}
+
 /** Reject malformed events before they enter UI state; errors never echo wire content. */
 export function parseBridgeEvent(value: unknown): BridgeEvent {
   if (!record(value) || !string(value.type)) throw new Error("Invalid stream event");
@@ -114,6 +157,9 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       break;
     case "workspaces":
       if (workspaces(value.value)) return { type: "workspaces", value: value.value };
+      break;
+    case "fleet":
+      if (fleetSnapshot(value.snapshot)) return { type: "fleet", snapshot: value.snapshot };
       break;
     case "shutdown":
       if (optional(value, "reconnect", boolean)) return { type: "shutdown", ...(value.reconnect === undefined ? {} : { reconnect: value.reconnect as boolean }) };

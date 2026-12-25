@@ -1,4 +1,5 @@
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { hostname } from "node:os";
 import { readFileSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -26,6 +27,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { HostedPluginIntegration } from "../plugins/hosted/lifecycle/integration.ts";
 import { legacyCheckpointLoader } from "../plugins/hosted/lifecycle/legacy-checkpoints.ts";
 import { hostedCapabilities } from "../plugins/hosted/capabilities/bootstrap.ts";
+import type { ExecuteApprovals } from "../plugins/hosted/capabilities/execute-approvals.ts";
+import type { HostedPluginPolicy } from "../plugins/hosted/catalog/plugin-policies.ts";
+import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
+import type { WorkflowJobService } from "../assets/workflow-job-service.ts";
+import { PeerAdapterClient } from "../peers/peer-adapter-client.ts";
+import { FleetCoordinator } from "../peers/fleet-coordinator.ts";
+import { buildPeerHostSnapshot, executeApprovalToPeerApproval, interactionToPeerApproval } from "../peers/peer-host-snapshot.ts";
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED } from "@chengzhiyi/pi-web-protocol";
@@ -108,6 +116,11 @@ interface SharedState {
   tuiWaitController: AbortController;
   tools?: ToolDiagnostics;
   hosted?: HostedPluginIntegration;
+  hostedPolicies?: Map<string, HostedPluginPolicy>;
+  hostedApprovals?: ExecuteApprovals;
+  peerAdapter?: PeerAdapterClient;
+  workflowJobs?: WorkflowJobService;
+  fleetCoordinator?: FleetCoordinator;
   hostedMode?: boolean;
   releaseHostedTui?: () => void;
   offHostedThaw?: () => void;
@@ -644,32 +657,43 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   const hostedRoot = join(getAgentDir(), "pi-web", "hosted");
   // Explicit developer opt-in only (env or ~/.pi/agent/pi-web/hosted-dev.json); with neither, this is inert and the production path is untouched.
   const dev = new HostedDevSources({ configPath: hostedDevConfigPath(getAgentDir()) });
-  shared.hosted ??= new HostedPluginIntegration({
-    root: hostedRoot,
-    ...(dev.enabled ? { dev, devStatusPath: hostedDevStatusPath(getAgentDir()) } : {}),
-    // Dev sources may stand in for an official plugin too, so they are wired whenever dev mode is on.
-    ...(dev.enabled ? { devArchives: dev.archives, devRoots: dev.roots } : {}),
-    // Self-described dev packages join the official data for this host only; official entries keep their reviewed policy.
-    ...(dev.catalog.length ? { catalog: [...OFFICIAL_PLUGINS, ...dev.catalog], policies: new Map([...DEFAULT_POLICIES, ...dev.policies]) } : {}),
-    // Inert for plugins that declare no secrets/network/scheduler/sessions (every shipped plugin today).
-    ...hostedCapabilities({ root: hostedRoot, sessions: () => shared.workspaceSessions, activeWorkspace: () => shared.workspaceSessions?.path ?? null, trustedScope,
+  const hostVersion = (JSON.parse(readFileSync(resolve(webRoot, "../../package.json"), "utf8")) as { version: string }).version;
+  if (!shared.hosted) {
+    const hostedCaps = hostedCapabilities({ root: hostedRoot, sessions: () => shared.workspaceSessions, activeWorkspace: () => shared.workspaceSessions?.path ?? null, trustedScope,
       sessionTitle: id => shared.workspaceSessions?.retainedSessions().find(session => session.sessionId === id)?.name,
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
       invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
-      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false }),
-    hostVersion: (JSON.parse(readFileSync(resolve(webRoot, "../../package.json"), "utf8")) as { version: string }).version,
-    packageRoot: resolve(webRoot, "../.."),
-    workerEntry: resolve(webRoot, "../../dist/hosted-worker.js"),
-    ownerId: `local:${process.getuid?.() ?? "host"}:${createHash("sha256").update(getAgentDir()).digest("hex")}`,
-    resolveSession: id => {
-      const tui = shared.current;
-      if (tui?.sessionManager.getSessionId() === id) return trustedScope(tui.cwd, id);
-      const retained = shared.workspaceSessions?.hostedScope(id);
-      return retained ? trustedScope(retained.cwd, id) : null;
-    },
-    legacy: () => legacyCheckpointLoader(join(getAgentDir(), "pi-web", "diagrams")),
-    changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
-  });
+      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false });
+    const hostedPolicies = new Map([...DEFAULT_POLICIES, ...dev.policies]);
+    shared.peerAdapter = hostedCaps.peerAdapter;
+    shared.workflowJobs = hostedCaps.workflowJobs;
+    shared.hostedApprovals = hostedCaps.approvals;
+    shared.hostedPolicies = hostedPolicies;
+    shared.hosted = new HostedPluginIntegration({
+      root: hostedRoot,
+      ...(dev.enabled ? { dev, devStatusPath: hostedDevStatusPath(getAgentDir()) } : {}),
+      // Dev sources may stand in for an official plugin too, so they are wired whenever dev mode is on.
+      ...(dev.enabled ? { devArchives: dev.archives, devRoots: dev.roots } : {}),
+      // Self-described dev packages join the official data for this host only; official entries keep their reviewed policy.
+      ...(dev.catalog.length ? { catalog: [...OFFICIAL_PLUGINS, ...dev.catalog], policies: hostedPolicies } : {}),
+      // Inert for plugins that declare no secrets/network/scheduler/sessions (every shipped plugin today).
+      capabilities: hostedCaps.capabilities,
+      scheduledScope: hostedCaps.scheduledScope,
+      approvals: hostedCaps.approvals,
+      hostVersion,
+      packageRoot: resolve(webRoot, "../.."),
+      workerEntry: resolve(webRoot, "../../dist/hosted-worker.js"),
+      ownerId: `local:${process.getuid?.() ?? "host"}:${createHash("sha256").update(getAgentDir()).digest("hex")}`,
+      resolveSession: id => {
+        const tui = shared.current;
+        if (tui?.sessionManager.getSessionId() === id) return trustedScope(tui.cwd, id);
+        const retained = shared.workspaceSessions?.hostedScope(id);
+        return retained ? trustedScope(retained.cwd, id) : null;
+      },
+      legacy: () => legacyCheckpointLoader(join(getAgentDir(), "pi-web", "diagrams")),
+      changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+    });
+  }
   shared.offHostedThaw?.();
   shared.offHostedThaw = shared.hosted?.adapter.onThaw(scheduleTuiQueue);
   shared.pi = pi;
@@ -842,8 +866,14 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     clearPendingCommandContexts();
     if (event.reason === "new" || event.reason === "resume" || event.reason === "fork" || event.reason === "reload") return;
     // Keep retained scopes available until every frame and Agent batch has drained.
+    shared.fleetCoordinator?.close();
+    shared.fleetCoordinator = undefined;
     await shared.hosted?.shutdown();
     shared.hosted = undefined;
+    shared.hostedPolicies = undefined;
+    shared.hostedApprovals = undefined;
+    shared.peerAdapter = undefined;
+    shared.workflowJobs = undefined;
     shared.offHostedThaw?.(); shared.offHostedThaw = undefined;
     const bridge = shared.bridge;
     const telemetry = shared.telemetry;
@@ -905,6 +935,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           const previous = shared.bridge;
           if (shared.workspaceSessions && (shared.workspaceSessions.telemetryVersion !== 2 || shared.workspaceSessions.runtimeVersion !== 4) && shared.workspaceSessions.session && !shared.workspaceSessions.session.isIdle) throw new Error("请等待当前回复结束再切换工作区");
           shared.bridge = null;
+          shared.fleetCoordinator?.close();
+          shared.fleetCoordinator = undefined;
           await previous.close();
           await shared.telemetry.close();
           shared.telemetry = new NodeTelemetry();
@@ -963,8 +995,54 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             void shared.workspaceSessions?.warmupExtensions(cwd);
           }, 1_000);
           shared.warmupTimer.unref();
+          const localHostname = hostname();
+          shared.fleetCoordinator?.close();
+          shared.fleetCoordinator = new FleetCoordinator({
+            peerAdapter: shared.peerAdapter ?? new PeerAdapterClient(),
+            localHostname,
+            localJobs: () => shared.workflowJobs?.list() ?? [],
+            publish: (event) => shared.bridge?.publish(event),
+          });
           const host: BridgeHost = {
             hosted: shared.hosted?.handlers,
+            peerHostSnapshot: () => buildPeerHostSnapshot({
+              piWebappVersion: hostVersion,
+              hostname: localHostname,
+              workspaces: workspaceList,
+              pendingApprovals: () => {
+                const tuiPending = shared.current
+                  ? (shared.interactions?.pending(shared.current.sessionManager.getSessionId()) ?? []).map(interactionToPeerApproval)
+                  : [];
+                const sdkPending = (shared.workspaceSessions?.pendingInteractions() ?? []).map(interactionToPeerApproval);
+                const executePending = (shared.hostedApprovals?.pending() ?? []).map(executeApprovalToPeerApproval);
+                return [...tuiPending, ...sdkPending, ...executePending];
+              },
+              workflowJobs: () => shared.workflowJobs?.list() ?? [],
+              installedPlugins: async () => {
+                const catalog = await shared.hosted?.inventory();
+                const policies = shared.hostedPolicies ?? DEFAULT_POLICIES;
+                return (catalog?.plugins ?? [])
+                  .filter(plugin => plugin.installed && plugin.enabled)
+                  .map(plugin => {
+                    const policy = policies.get(plugin.pluginId);
+                    const workflowActions = policy ? [...new Set([...policy.actions, ...Object.values(policy.tools)])] : [];
+                    return { id: plugin.pluginId, name: plugin.name, workflowActions };
+                  });
+              },
+            }),
+            peerFleet: () => {
+              if (!shared.fleetCoordinator) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              return shared.fleetCoordinator.getSnapshot();
+            },
+            peerOpenStage: (input) => {
+              if (!shared.peerAdapter) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              return shared.peerAdapter.openStage(input);
+            },
+            onSubscriberCountChange: (count) => { shared.fleetCoordinator?.setActiveSubscribers(count); },
             selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
               pluginWarnings: version => shared.hosted!.manager.hostUpdateWarnings(version),
               prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
@@ -1452,6 +1530,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             const key = platform && await localFileKey(getAgentDir(), true);
             shared.bridge = await startBridge(host, webRoot, shared.telemetry, { localFileGrant: platform && key ? { platform, key } : undefined });
           } catch (cause) {
+            shared.fleetCoordinator?.close();
+            shared.fleetCoordinator = undefined;
             // Pi RPC can acknowledge the prompt even when the /web handler fails.
             if (process.env.PI_WEBAPP_LAUNCHER_NONCE) liveUi()?.notify(`pi-webapp-start-error: ${cause instanceof Error ? cause.message : String(cause)}`, "error");
             throw cause;

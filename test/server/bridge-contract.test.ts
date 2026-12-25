@@ -40,6 +40,61 @@ test("shared contract accepts legacy and hot hosted wire event variants", () => 
     { type: "error", message: "Failed", errorId: "error-1", requestId: "request-1", operationId: "operation-1", errorCode: "validation_error", errorReported: true },
     { type: "error", message: "Model failed", inTranscript: true },
     { type: "shutdown" }, { type: "shutdown", reconnect: true }, { type: "plugins_changed" }, { type: "hosted_plugins_changed" },
+    { type: "fleet", snapshot: {
+      configured: true,
+      localHostname: "local-box",
+      machines: [{
+        nodeId: "node-1",
+        name: "mac-mini",
+        online: true,
+        tags: ["darwin", "arm64"],
+        linkType: "direct",
+        rttMs: 12,
+        webappState: "running",
+        piWebappVersion: "0.1.68",
+        embeddedSupported: true,
+        snapshot: {
+          protocolVersion: 1,
+          piWebappVersion: "0.1.68",
+          embeddedStageSupported: true,
+          hostname: "mac-mini",
+          workspaces: [{ id: "ws-1", path: "/work/app", title: "App" }],
+          sessions: [{
+            id: "sess-1",
+            workspaceId: "ws-1",
+            path: null,
+            name: "Task",
+            modified: "2026-12-25T00:00:00.000Z",
+            idle: true,
+            pendingApprovalCount: 0,
+          }],
+          pendingApprovals: [],
+          workflowJobs: [],
+          installedPlugins: [{ id: "pi-3d", name: "3D Stage", workflowActions: ["render"] }],
+        },
+      }],
+      pendingApprovals: [{
+        peerId: "node-1",
+        peerName: "mac-mini",
+        approvalKind: "hosted_execute",
+        requestId: "req-1",
+        sessionId: "sess-1",
+        pluginId: "pi-3d",
+        title: "Allow render",
+        summary: "Run scene render",
+      }],
+      jobs: [{
+        jobId: "wfjob_1",
+        pluginId: "pi-3d",
+        action: "render",
+        targetNode: "node-1",
+        state: "running",
+        progress: "50%",
+        startedAt: 1_700_000_000_000,
+        endedAt: null,
+      }],
+      syncedAt: "2026-12-25T00:00:00.000Z",
+    } },
   ];
   for (const event of events) assert.deepEqual(roundtrip(event), event);
 });
@@ -104,6 +159,11 @@ test("validates stream, workspace, error and shutdown payloads", () => {
     { type: "workspaces", value: { items: [], activeId: null, sessions: [{ id: "s", workspaceId: "w", path: null, name: "N", modified: "now", idle: "true" }] } },
     { type: "error", message: {} }, { type: "error", message: "Failure", errorReported: "true" }, { type: "error", message: "Failure", inTranscript: 1 },
     { type: "error", message: "Failure", errorId: 1 }, { type: "shutdown", reconnect: "true" },
+    { type: "fleet" },
+    { type: "fleet", snapshot: { configured: "yes", localHostname: "local", machines: [], pendingApprovals: [], jobs: [], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [{ nodeId: "n1", name: "a", online: true, tags: [], webappState: "bogus", embeddedSupported: true, snapshot: null }], pendingApprovals: [], jobs: [], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [{ peerId: "n1" }], jobs: [], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [{ jobId: 123 }], syncedAt: null } },
   ];
   for (const event of invalid) assert.throws(() => parseBridgeEvent(event), /Invalid stream event/);
 });

@@ -266,6 +266,14 @@ export class WorkspaceSessions {
       };
     });
   }
+  pendingInteractions(): WebInteraction[] {
+    const out: WebInteraction[] = [];
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.closing) continue;
+      out.push(...runtime.interactions.pending(runtime.session.sessionManager.getSessionId()));
+    }
+    return out;
+  }
   /** Nothing sent, queued or running: an empty chat the sidebar need not list. */
   private blank(runtime: WorkspaceRuntime): boolean {
     if (runtime.detached || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending || runtime.prompts.length > 0) return false;
