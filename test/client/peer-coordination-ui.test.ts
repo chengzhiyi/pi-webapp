@@ -22,6 +22,22 @@ interface PeerCoordinationUiExports {
   PeerDelegateApproval: (props: Record<string, unknown>) => ReactNode;
   formatDelegationHandbackPrompt: (record: PeerDelegationRecord, locale: "zh" | "en") => string;
   PeerDelegateToolCard: (props: Record<string, unknown>) => ReactNode;
+  CoordinationPanel: (props: Record<string, unknown>) => ReactNode;
+  submitRemoteApprovalAction: (input: {
+    approval: FleetSnapshotView["pendingApprovals"][number];
+    allow: boolean;
+    locale: "zh" | "en";
+    onApprove: (payload: {
+      peerId: string;
+      sessionId: string;
+      approvalKind: "interaction" | "hosted_execute";
+      requestId: string;
+      pluginId?: string;
+      allow: boolean;
+    }) => Promise<void>;
+    onRefreshFleet?: (options?: { force?: boolean }) => Promise<unknown>;
+    notify?: (input: { key: string; tone: "info" | "error"; message: string }) => void;
+  }) => Promise<{ status: "ok" | "already_resolved" | "error"; message?: string }>;
   createElement: typeof import("react").createElement;
   renderToStaticMarkup: typeof import("react-dom/server").renderToStaticMarkup;
 }
@@ -72,6 +88,7 @@ async function loadUiModule(): Promise<PeerCoordinationUiExports> {
   const entry = [
     `export { parsePeerDelegateApproval, PeerDelegateApproval } from ${JSON.stringify(join(repoRoot, "src/client/peers/PeerDelegateApproval.tsx"))};`,
     `export { formatDelegationHandbackPrompt, PeerDelegateToolCard } from ${JSON.stringify(join(repoRoot, "src/client/peers/PeerDelegateToolCard.tsx"))};`,
+    `export { CoordinationPanel, submitRemoteApprovalAction } from ${JSON.stringify(join(repoRoot, "src/client/peers/CoordinationPanel.tsx"))};`,
     `export { createElement } from "react";`,
     `export { renderToStaticMarkup } from "react-dom/server";`,
   ].join("\n");
@@ -668,5 +685,166 @@ test("bridge postPeerJson propagates structured status/errorCode (409 already_re
     await bridge.fetchFleetSnapshot({ force: true });
     assert.ok(requestedUrls.includes("/api/peers/fleet"));
     assert.ok(requestedUrls.includes("/api/peers/fleet?refresh=1"));
+  });
+});
+
+test("CoordinationPanel renders pending approvals, delegations, and machine overview sections with action buttons", async () => {
+  const { CoordinationPanel, createElement, renderToStaticMarkup } = await loadUiModule();
+
+  const fleet = makeFleet({
+    machines: [
+      {
+        nodeId: "node-mini",
+        name: "mac-mini",
+        online: true,
+        linkType: "lan",
+        rttMs: 3,
+        tags: ["gpu"],
+        webappState: "running",
+        embeddedSupported: true,
+        snapshot: {
+          protocolVersion: 1,
+          piWebappVersion: "0.1.70",
+          embeddedStageSupported: true,
+          hostname: "mini.local",
+          workspaces: [{ id: "ws-render", title: "Render", path: "/work/render", available: true }],
+          sessions: [
+            {
+              id: "sess-approve",
+              workspaceId: "ws-render",
+              path: "/sessions/approve.jsonl",
+              name: "Deploy script",
+              modified: "2026-12-25T00:01:00.000Z",
+              idle: false,
+              pendingApprovalCount: 1,
+            },
+          ],
+          pendingApprovals: [
+            {
+              approvalKind: "hosted_execute",
+              requestId: "req-remote-1",
+              sessionId: "sess-approve",
+              pluginId: "pi-3d",
+              title: "Confirm batch render",
+              summary: "Render 120 frames at 1080p",
+            },
+          ],
+          workflowJobs: [],
+          installedPlugins: [],
+        },
+      },
+      {
+        nodeId: "node-offline",
+        name: "archive-box",
+        online: false,
+        tags: [],
+        webappState: "unreachable",
+        embeddedSupported: true,
+        snapshot: null,
+      },
+    ],
+    pendingApprovals: [
+      {
+        peerId: "node-mini",
+        peerName: "mac-mini",
+        approvalKind: "hosted_execute",
+        requestId: "req-remote-1",
+        sessionId: "sess-approve",
+        pluginId: "pi-3d",
+        title: "Confirm batch render",
+        summary: "Render 120 frames at 1080p",
+      },
+    ],
+    delegations: [
+      makeDelegation({
+        sessionId: "sess-running-1",
+        title: "Run smoke suite",
+        state: "running",
+        summary: "Running step 2/5",
+        unread: false,
+      }),
+      makeDelegation({
+        sessionId: "sess-done-1",
+        title: "Build release artifacts",
+        state: "done",
+        summary: "Build passed on mac-mini",
+        unread: true,
+      }),
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(CoordinationPanel, {
+      fleet,
+      locale: "zh",
+      onClose: () => {},
+      onApprove: async () => {},
+      onAbortDelegation: async () => {},
+      onSummarizeDelegation: () => {},
+      onOpenRemoteSession: () => {},
+      onOpenRemoteMachine: () => {},
+    }),
+  );
+
+  assert.match(html, /跨机协调/);
+  assert.match(html, /待审批跨机操作/);
+  assert.match(html, /Confirm batch render/);
+  assert.match(html, /Render 120 frames at 1080p/);
+  assert.match(html, /批准/);
+  assert.match(html, /拒绝/);
+  assert.match(html, /切去现场/);
+
+  assert.match(html, /跨机委派与结果汇总/);
+  assert.match(html, /Run smoke suite/);
+  assert.match(html, /Build release artifacts/);
+  assert.match(html, /把结果汇总到当前对话/);
+  assert.match(html, /切去远端看现场/);
+  assert.match(html, /中止/);
+
+  assert.match(html, /机器态势速览/);
+  assert.match(html, /mac-mini/);
+  assert.match(html, /archive-box/);
+  assert.match(html, /切入工作台/);
+  assert.match(html, /离线/);
+});
+
+test("submitRemoteApprovalAction handles 409 already_resolved with informative toast and forced fleet refresh", async () => {
+  await withFakeBrowserEnv(async () => {
+    const { submitRemoteApprovalAction } = await loadUiModule();
+    const bridge = await loadBridgeModule();
+    const notifications: Array<{ key: string; tone: "info" | "error"; message: string }> = [];
+    const refreshCalls: Array<{ force?: boolean } | undefined> = [];
+
+    const approval = {
+      peerId: "node-mini",
+      peerName: "mac-mini",
+      approvalKind: "hosted_execute" as const,
+      requestId: "req-stale",
+      sessionId: "sess-1",
+      pluginId: "pi-3d",
+      title: "Stale approval",
+      summary: "Already handled on peer",
+    };
+
+    const result = await submitRemoteApprovalAction({
+      approval,
+      allow: true,
+      locale: "zh",
+      onApprove: async () => {
+        throw new bridge.PeerHttpError("Approval already resolved", 409, "already_resolved");
+      },
+      onRefreshFleet: async (options) => {
+        refreshCalls.push(options);
+      },
+      notify: (input) => {
+        notifications.push(input);
+      },
+    });
+
+    assert.equal(result.status, "already_resolved");
+    assert.deepEqual(refreshCalls, [{ force: true }]);
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0]?.tone, "info");
+    assert.match(notifications[0]?.message ?? "", /该审批已在远端处理/);
   });
 });

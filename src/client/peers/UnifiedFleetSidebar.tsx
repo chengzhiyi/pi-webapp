@@ -120,6 +120,7 @@ export interface UnifiedFleetSidebarProps {
     path: string | null;
   }) => void;
   onNewRemoteSession?: (peerId: string, workspaceId: string) => void;
+  onOpenCoordination?: () => void;
 }
 
 export function UnifiedFleetSidebar({
@@ -130,6 +131,7 @@ export function UnifiedFleetSidebar({
   onSelectRemoteMachine,
   onSelectRemoteSession,
   onNewRemoteSession,
+  onOpenCoordination,
 }: UnifiedFleetSidebarProps) {
   const locale = useLocale();
   const [onlyActive, setOnlyActive] = useState(false);
@@ -139,7 +141,15 @@ export function UnifiedFleetSidebar({
   const sortedMachines = useMemo(() => sortFleetMachines(fleet.machines), [fleet.machines]);
   const activeRemoteSessions = useMemo(() => countActiveRemoteSessions(fleet), [fleet]);
   const pendingApprovalCount = fleet.pendingApprovals.length;
-  const showActivityStrip = pendingApprovalCount > 0 || activeRemoteSessions > 0;
+  const activeDelegationCount = useMemo(
+    () => (fleet.delegations ?? []).filter((record) => record.state === "running" || record.state === "awaiting_approval").length,
+    [fleet.delegations],
+  );
+  const unreadDelegationCount = useMemo(
+    () => (fleet.delegations ?? []).filter((record) => record.unread).length,
+    [fleet.delegations],
+  );
+  const showActivityStrip = pendingApprovalCount > 0 || activeRemoteSessions > 0 || activeDelegationCount > 0 || unreadDelegationCount > 0;
   const now = Date.now();
 
   if (!shouldShowMultiMachineChrome(fleet) || !wide) {
@@ -160,6 +170,10 @@ export function UnifiedFleetSidebar({
   };
 
   const handleActivityClick = () => {
+    if (onOpenCoordination) {
+      onOpenCoordination();
+      return;
+    }
     const firstApproval = fleet.pendingApprovals[0];
     if (firstApproval) {
       const peer = sortedMachines.find((machine) => machine.nodeId === firstApproval.peerId);
@@ -201,6 +215,12 @@ export function UnifiedFleetSidebar({
   if (activeRemoteSessions > 0) {
     activityParts.push(textFor(locale, `${activeRemoteSessions} 活跃会话`, `${activeRemoteSessions} active`));
   }
+  if (activeDelegationCount > 0) {
+    activityParts.push(textFor(locale, `${activeDelegationCount} 委派中`, `${activeDelegationCount} delegating`));
+  }
+  if (unreadDelegationCount > 0) {
+    activityParts.push(textFor(locale, `${unreadDelegationCount} 条结果未读`, `${unreadDelegationCount} unread`));
+  }
 
   return (
     <div className={styles.root}>
@@ -210,7 +230,7 @@ export function UnifiedFleetSidebar({
           className={clsx(styles.activityStrip, pendingApprovalCount > 0 && styles.activityStripAlert)}
           onClick={handleActivityClick}
         >
-          <StateDot state={pendingApprovalCount > 0 ? "warning" : "ongoing"} size={10} />
+          <StateDot state={pendingApprovalCount > 0 ? "warning" : activeRemoteSessions > 0 || activeDelegationCount > 0 ? "ongoing" : "done"} size={10} />
           <span className={styles.activityText}>{activityParts.join(" · ")}</span>
         </button>
       )}
