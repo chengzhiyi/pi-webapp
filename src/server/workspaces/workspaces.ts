@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { WorkspaceView } from "#contracts/bridge-contract.ts";
 export type { WorkspaceView } from "#contracts/bridge-contract.ts";
+
+const LOCK_RETRY_MS = 25;
+const LOCK_TIMEOUT_MS = 2_000;
+const LOCKED_MESSAGE = "工作区记录正被其他 Pi 服务保存，请稍后重试；若确认没有其他 Pi 服务在使用此数据目录，请删除 pi-web/workspaces.json.lock 后重试";
 
 export class WorkspaceUnavailableError extends Error {
   constructor() { super("工作区目录不可用，请恢复目录或从列表移除后重新添加"); }
@@ -36,6 +41,12 @@ export class WorkspaceRegistry {
   constructor(file: string) { this.file = file; }
 
   async load(): Promise<void> {
+    const state = await this.read();
+    if (state !== null) this.apply(state);
+  }
+
+  /** Read the registry from disk; null means no registry file exists yet. */
+  private async read(): Promise<{ items: WorkspaceView[]; hiddenPaths: string[] } | null> {
     try {
       const value: unknown = JSON.parse(await readFile(this.file, "utf8"));
       let items: unknown;
@@ -46,13 +57,21 @@ export class WorkspaceRegistry {
         hiddenPaths = value.hiddenPaths;
       }
       if (!Array.isArray(items) || !Array.isArray(hiddenPaths)) throw new Error("工作区记录无效");
-      this.items = items.filter((item): item is WorkspaceView =>
-        typeof item === "object" && item !== null
-        && typeof item.id === "string" && typeof item.path === "string" && typeof item.title === "string");
-      this.hiddenPaths = hiddenPaths.filter((path): path is string => typeof path === "string");
+      return {
+        items: items.filter((item): item is WorkspaceView =>
+          typeof item === "object" && item !== null
+          && typeof item.id === "string" && typeof item.path === "string" && typeof item.title === "string"),
+        hiddenPaths: hiddenPaths.filter((path): path is string => typeof path === "string"),
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return null;
     }
+  }
+
+  private apply(state: { items: WorkspaceView[]; hiddenPaths: string[] } | null): void {
+    this.items = state?.items ?? [];
+    this.hiddenPaths = state?.hiddenPaths ?? [];
   }
 
   list(): WorkspaceView[] { return [...this.items]; }
@@ -119,17 +138,70 @@ export class WorkspaceRegistry {
   }
 
   private mutate<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.mutationChain.then(action, action);
+    const run = async (): Promise<T> => {
+      const release = await this.lock();
+      try {
+        // Another service may have changed the registry since this instance last
+        // read it; apply the mutation to the current file state while we hold the lock.
+        this.apply(await this.read());
+        return await action();
+      } finally {
+        await release();
+      }
+    };
+    const result = this.mutationChain.then(run, run);
     this.mutationChain = result.then(() => {}, () => {});
     return result;
+  }
+
+  /** Exclusive cross-process lock for the short read-modify-write below. A leftover
+   * lock is never stolen: stop the other service (or confirm none is running), then
+   * delete `pi-web/workspaces.json.lock` before retrying. */
+  private async lock(): Promise<() => Promise<void>> {
+    await mkdir(dirname(this.file), { recursive: true });
+    const lockFile = `${this.file}.lock`;
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    for (;;) {
+      try {
+        const handle = await open(lockFile, "wx", 0o600);
+        try {
+          await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n");
+        } catch (error) {
+          await handle.close().catch(() => {});
+          await rm(lockFile, { force: true });
+          throw error;
+        }
+        await handle.close();
+        return () => rm(lockFile, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) throw new Error(LOCKED_MESSAGE);
+        await delay(LOCK_RETRY_MS);
+      }
+    }
   }
 
   private async save(items: WorkspaceView[], hiddenPaths: string[]): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true });
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify({ version: 2, items, hiddenPaths }, null, 2), { mode: 0o600 });
+      const handle = await open(temporary, "wx", 0o600);
+      try {
+        await handle.writeFile(JSON.stringify({ version: 2, items, hiddenPaths }, null, 2));
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(temporary, this.file);
+      let directory: Awaited<ReturnType<typeof open>> | undefined;
+      try {
+        directory = await open(dirname(this.file), "r");
+        await directory.sync();
+      } catch {
+        // Directory fsync is not supported on every platform.
+      } finally {
+        await directory?.close();
+      }
     } catch (error) {
       await rm(temporary, { force: true });
       throw error;

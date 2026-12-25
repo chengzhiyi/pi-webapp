@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +52,40 @@ test("discovers saved Pi workspaces without restoring ones removed from the side
     assert.deepEqual(reloaded.list().map((item) => item.path), [await realpath(first)]);
     await reloaded.add(second);
     assert.deepEqual(new Set(reloaded.list().map((item) => item.path)), new Set([await realpath(first), await realpath(second)]));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("registries sharing the file keep each other's changes and always release the lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-workspaces-shared-"));
+  try {
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await Promise.all([mkdir(first), mkdir(second)]);
+    const file = join(root, "registry", "workspaces.json");
+    const one = new WorkspaceRegistry(file);
+    const two = new WorkspaceRegistry(file);
+    await one.load();
+    await two.load();
+
+    // Both registries loaded an empty list; concurrent adds must both survive.
+    const [a, b] = await Promise.all([one.add(first), two.add(second)]);
+    const loaded = new WorkspaceRegistry(file);
+    await loaded.load();
+    assert.deepEqual(new Set(loaded.list().map((item) => item.id)), new Set([a.id, b.id]));
+
+    // A removal through one registry must start from the other registry's addition.
+    await two.remove(a.id);
+    const removed = new WorkspaceRegistry(file);
+    await removed.load();
+    assert.deepEqual(removed.list().map((item) => item.id), [b.id]);
+
+    // A failed mutation still releases the lock for the next writer.
+    await assert.rejects(one.remove("missing"), /工作区不存在/);
+    assert.equal(existsSync(`${file}.lock`), false);
+    assert.deepEqual(one.list().map((item) => item.id), [b.id]);
+    assert.equal(await one.add(second).then((workspace) => workspace.id), b.id);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
