@@ -219,6 +219,7 @@ interface TrackedJob {
   asyncJobId?: string;
   asyncCancelAction?: string;
   asyncCancelSent?: boolean;
+  postersIngested?: boolean;
   cleanupTimer?: ReturnType<typeof setTimeout>;
   stagingCleanupTimer?: ReturnType<typeof setTimeout>;
 }
@@ -810,11 +811,14 @@ export class WorkflowJobService {
       const outputPaths = extractOutputPaths(finalResult);
       const outputAssets: WorkflowJobOutputAsset[] = [];
       for (const relPath of outputPaths) {
+        if (signal.aborted || this.isCancelled(tracked)) return;
         const entry = await this.options.assets.recordFileChange(scope.cwd, scope.workspaceId, relPath).catch(() => null);
+        if (signal.aborted || this.isCancelled(tracked)) return;
         if (entry) {
           outputAssets.push({ path: entry.path, sha256: entry.sha256, bytes: entry.bytes });
           if (tracked.publishOutputsToRemoteCas && this.options.assets.hasRemoteCas && entry.bytes <= MAX_PEER_BLOB_BYTES) {
             const bytes = await this.options.assets.readLocalBlob(scope.cwd, entry.sha256, entry.path).catch(() => null);
+            if (signal.aborted || this.isCancelled(tracked)) return;
             if (bytes) {
               await this.options.assets.putRemoteJobBlob(entry.sha256, bytes).catch(() => {});
             }
@@ -823,8 +827,10 @@ export class WorkflowJobService {
       }
       const posters = extractPosters(finalResult);
       for (const poster of posters) {
+        if (signal.aborted || this.isCancelled(tracked)) return;
         await this.options.assets.reportPoster(scope.cwd, scope.workspaceId, poster).catch(() => {});
       }
+      if (signal.aborted || this.isCancelled(tracked)) return;
       tracked.view.state = "done";
       tracked.view.progress = "Done";
       tracked.view.progressPercent = 100;
@@ -940,11 +946,22 @@ export class WorkflowJobService {
 
     for (const out of outputs) {
       const existing = view.materialization?.[out.path];
-      if (existing?.state === "materialized") continue;
+      if (
+        existing?.state === "materialized"
+        || existing?.state === "remote_only"
+        || existing?.state === "materializing"
+      ) {
+        continue;
+      }
 
       if (out.bytes <= this.heavyAssetThresholdBytes) {
         await this.materializeSingleOutput(tracked, out, false);
       } else {
+        view.materialization![out.path] = {
+          state: "remote_only",
+          sha256: out.sha256,
+          bytes: out.bytes,
+        };
         await this.options.assets.upsertRemoteAsset(tracked.cwd, tracked.workspaceId, {
           path: out.path,
           title: out.path.split("/").at(-1) ?? out.path,
@@ -954,21 +971,24 @@ export class WorkflowJobService {
           sha256: out.sha256,
           origin: { kind: "remote", ownerNode: peerId, sourceUri: null },
         }).catch(() => {});
-        view.materialization![out.path] = {
-          state: "remote_only",
-          sha256: out.sha256,
-          bytes: out.bytes,
-        };
       }
     }
 
-    // Level 4 eager poster warm-up: attach pushed posters to materialized or remote_only manifest entries.
-    for (const poster of view.posters ?? []) {
-      const matLocalPath = view.materialization?.[poster.path]?.localPath;
-      await this.options.assets.reportPoster(tracked.cwd, tracked.workspaceId, {
-        ...poster,
-        path: matLocalPath ?? poster.path,
-      }).catch(() => {});
+    // Level 4 eager poster warm-up: attach pushed posters once per job once target paths are settled.
+    if (!tracked.postersIngested && (view.posters?.length ?? 0) > 0) {
+      const hasPendingPosterTarget = view.posters!.some(
+        poster => view.materialization?.[poster.path]?.state === "materializing",
+      );
+      if (!hasPendingPosterTarget) {
+        tracked.postersIngested = true;
+        for (const poster of view.posters!) {
+          const matLocalPath = view.materialization?.[poster.path]?.localPath;
+          await this.options.assets.reportPoster(tracked.cwd, tracked.workspaceId, {
+            ...poster,
+            path: matLocalPath ?? poster.path,
+          }).catch(() => {});
+        }
+      }
     }
   }
 

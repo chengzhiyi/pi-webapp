@@ -958,3 +958,163 @@ test("HostedJobRunner service-ports allowlist, GET /api/peer-host/service-ports,
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("WorkflowJobService preserves materializing state during concurrent status polls and avoids repeat manifest writes", async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-wf-mat-poll-")));
+  try {
+    const heavyBytes = Buffer.from("H".repeat(2048));
+    const heavySha = sha256Hex(heavyBytes);
+    const posterB64 = Buffer.from("RIFFxxxxWEBPVP8 ").toString("base64");
+
+    let fetchStartedResolve!: () => void;
+    const fetchStarted = new Promise<void>(resolve => { fetchStartedResolve = resolve; });
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>(resolve => { releaseFetch = resolve; });
+
+    const peerAdapter: PeerAdapterContract = {
+      async isConfigured() { return true; },
+      async listPeers() { return []; },
+      async resolveRemoteOpen() { throw new Error("unused"); },
+      async fetchBlob() {
+        fetchStartedResolve();
+        await fetchGate;
+        return { bytes: new Uint8Array(heavyBytes) };
+      },
+      async dispatchJob(input) {
+        return {
+          jobId: "wfjob_heavy_poll_1",
+          pluginId: input.pluginId,
+          action: input.action,
+          targetNode: input.peerId,
+          state: "done",
+          progress: "Done",
+          progressPercent: 100,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          outputAssets: [
+            { path: "renders/heavy.mp4", sha256: heavySha, bytes: heavyBytes.length },
+          ],
+          posters: [
+            { path: "renders/heavy.mp4", sha256: heavySha, mime: "image/webp", dataBase64: posterB64, width: 640, height: 360 },
+          ],
+        };
+      },
+      async jobStatus() { throw new Error("unused"); },
+      async cancelJob() { throw new Error("unused"); },
+    };
+
+    const assets = new WorkspaceAssetService({ peerAdapter });
+    let upsertCalls = 0;
+    let posterCalls = 0;
+    const origUpsert = assets.upsertRemoteAsset.bind(assets);
+    const origPoster = assets.reportPoster.bind(assets);
+    assets.upsertRemoteAsset = async (...args) => {
+      upsertCalls += 1;
+      return origUpsert(...args);
+    };
+    assets.reportPoster = async (...args) => {
+      posterCalls += 1;
+      return origPoster(...args);
+    };
+
+    const wf = new WorkflowJobService({
+      assets,
+      peerAdapter,
+      heavyAssetThresholdBytes: 512,
+      isAllowedAction: () => true,
+      invokePluginAction: async () => ({}),
+    });
+
+    const scope = { cwd, workspaceId: "ws-heavy-poll", sessionId: "s-1" };
+    const started = await wf.dispatch(scope, "@example/caller", {
+      pluginId: VIDEO,
+      action: "render",
+      targetNode: "peer-gpu",
+      inputs: [],
+    });
+    assert.equal(started.materialization?.["renders/heavy.mp4"]?.state, "remote_only");
+    assert.equal(upsertCalls, 1);
+    assert.equal(posterCalls, 1);
+
+    // Repeated polls on finished remote_only job must NOT rewrite manifest via upsertRemoteAsset/reportPoster
+    await wf.status(scope, started.jobId);
+    await wf.statusById(started.jobId);
+    assert.equal(upsertCalls, 1, "repeated status polls must not re-run upsertRemoteAsset");
+    assert.equal(posterCalls, 1, "repeated status polls must not re-run reportPoster");
+
+    // Start manual materializeOutput and poll status() / statusById() while fetchBlob is in-flight
+    const matPromise = wf.materializeOutput(started.jobId, "renders/heavy.mp4");
+    await fetchStarted;
+
+    const midPoll1 = await wf.status(scope, started.jobId);
+    const midPoll2 = await wf.statusById(started.jobId);
+    assert.equal(midPoll1.materialization?.["renders/heavy.mp4"]?.state, "materializing", "concurrent status() must preserve materializing state");
+    assert.equal(midPoll2.materialization?.["renders/heavy.mp4"]?.state, "materializing", "concurrent statusById() must preserve materializing state");
+    assert.equal(upsertCalls, 1, "concurrent status() during materializing must not call upsertRemoteAsset");
+    assert.equal(posterCalls, 1, "concurrent status() during materializing must not call reportPoster");
+
+    // Release fetch and verify final materialized state + poster re-attachment
+    releaseFetch();
+    const matDone = await matPromise;
+    assert.equal(matDone.materialization?.["renders/heavy.mp4"]?.state, "materialized");
+    assert.equal(matDone.materialization?.["renders/heavy.mp4"]?.localPath, "renders/heavy.mp4");
+    assert.equal(posterCalls, 2, "materializeOutput re-attaches poster onto newly materialized localPath");
+
+    // Subsequent polls stay materialized without re-running reportPoster
+    await wf.status(scope, started.jobId);
+    assert.equal(posterCalls, 2);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("WorkflowJobService.runLocal does not overwrite cancelled state when cancel() arrives during output hashing", async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-wf-cancel-hash-")));
+  try {
+    await mkdir(join(cwd, "exports"), { recursive: true });
+    const assets = new WorkspaceAssetService();
+
+    let hashingStartedResolve!: () => void;
+    const hashingStarted = new Promise<void>(resolve => { hashingStartedResolve = resolve; });
+    let releaseHashing!: () => void;
+    const hashingGate = new Promise<void>(resolve => { releaseHashing = resolve; });
+
+    const origRecord = assets.recordFileChange.bind(assets);
+    assets.recordFileChange = async (...args) => {
+      hashingStartedResolve();
+      await hashingGate;
+      return origRecord(...args);
+    };
+
+    const wf = new WorkflowJobService({
+      assets,
+      isAllowedAction: () => true,
+      invokePluginAction: async (_pluginId, scope) => {
+        await writeFile(join(scope.cwd, "exports/out.mp4"), Buffer.from("rendered-output"));
+        return { outputPaths: ["exports/out.mp4"] };
+      },
+    });
+
+    const scope = { cwd, workspaceId: "ws-cancel-hash", sessionId: "s-1" };
+    const started = await wf.dispatch(scope, "@example/caller", {
+      pluginId: VIDEO,
+      action: "render",
+      inputs: [],
+      targetNode: "local",
+    });
+
+    // Wait until plugin action returned and runLocal is awaiting recordFileChange
+    await hashingStarted;
+    const cancelled = await wf.cancel(scope, started.jobId);
+    assert.equal(cancelled.state, "cancelled");
+
+    // Let recordFileChange finish and allow microtasks/promises in runLocal to settle
+    releaseHashing();
+    await new Promise(r => setTimeout(r, 40));
+
+    const after = await wf.status(scope, started.jobId);
+    assert.equal(after.state, "cancelled", "cancel() during output hashing must not be overwritten to done");
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
