@@ -6,7 +6,20 @@ import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/registry/preferences.ts";
 import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
-import type { FleetSnapshotView, PeerHostSnapshot, PeerStageOpenInput, PeerStageOpenResult } from "#contracts/fleet.ts";
+import type {
+  FleetSnapshotView,
+  PeerDelegatedSessionInput,
+  PeerDelegatedSessionState,
+  PeerDelegatedSessionStatusView,
+  PeerDelegatedSessionView,
+  PeerHostSnapshot,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenInput,
+  PeerStageOpenResult,
+} from "#contracts/fleet.ts";
+import { PeerAdapterClientError } from "../peers/peer-adapter-client.ts";
+import type { PeerHostApproveInput, PeerHostDelegatedInput } from "../peers/peer-host-delegation.ts";
 import type { SideChatConfigUpdate, SideChatOpenOptions } from "../sessions/side-chat.ts";
 export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, WorkspaceListView, WorkspaceSessionView } from "#contracts/bridge-contract.ts";
 import type { SessionMeta } from "../sessions/view.ts";
@@ -100,8 +113,17 @@ export interface BridgeHost {
   sideChatConfigure?(parentSessionId: string, sideChatId: string, update: SideChatConfigUpdate): Promise<SideChatView>;
   sideChatClose?(sideChatId: string): Promise<void>;
   peerHostSnapshot?(): Promise<PeerHostSnapshot>;
-  peerFleet?(): Promise<FleetSnapshotView>;
+  peerHostDelegateSession?(input: PeerHostDelegatedInput): Promise<PeerDelegatedSessionView>;
+  peerHostDelegatedSessionStatus?(sessionId: string): PeerDelegatedSessionStatusView | Promise<PeerDelegatedSessionStatusView>;
+  peerHostAbortDelegatedSession?(sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
+  peerHostApproveDelegatedSession?(sessionId: string, input: PeerHostApproveInput): Promise<PeerSessionApproveResult>;
+  peerFleet?(options?: { force?: boolean }): Promise<FleetSnapshotView>;
   peerOpenStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
+  peerDelegateSession?(input: Omit<PeerDelegatedSessionInput, "fromMachineName"> & { fromMachineName?: string }): Promise<PeerDelegatedSessionView>;
+  peerDelegatedSessionStatus?(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView>;
+  peerAbortDelegatedSession?(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
+  peerApproveDelegatedSession?(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult>;
+  peerMarkDelegationRead?(peerId: string, sessionId: string): void | Promise<void>;
   onSubscriberCountChange?(count: number): void;
 }
 
@@ -123,6 +145,91 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   };
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
+}
+
+function validPeerIdentifier(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 200) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return null;
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("\0") || trimmed.includes("..")) return null;
+  return trimmed;
+}
+
+function decodePeerSessionSegment(raw: string): string | null {
+  if (!raw || raw.includes("/")) return null;
+  let decoded: string;
+  try { decoded = decodeURIComponent(raw); }
+  catch { return null; }
+  return validPeerIdentifier(decoded);
+}
+
+function peerHttpFailure(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof PeerAdapterClientError) {
+    return {
+      status: error.status,
+      body: { error: error.message, errorCode: error.errorCode ?? error.code },
+    };
+  }
+  if (error && typeof error === "object") {
+    const record = error as { status?: unknown; errorCode?: unknown };
+    const status = typeof record.status === "number" && Number.isInteger(record.status) && record.status >= 400 && record.status <= 599
+      ? record.status
+      : undefined;
+    const errorCode = typeof record.errorCode === "string" && /^[\w.-]{1,80}$/.test(record.errorCode)
+      ? record.errorCode
+      : undefined;
+    if (status !== undefined && errorCode !== undefined) {
+      return {
+        status,
+        body: { error: error instanceof Error ? error.message : "Peer operation failed", errorCode },
+      };
+    }
+  }
+  const fallback = hostedHttpFailure(error);
+  return { status: fallback.status, body: fallback.body as Record<string, unknown> };
+}
+
+function parseOptionalBoundedString(value: unknown, maxLength: number): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > maxLength || value.includes("\0")) return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseApprovalFields(body: Record<string, unknown>): PeerHostApproveInput | null {
+  const approvalKind = body.approvalKind;
+  if (approvalKind !== "interaction" && approvalKind !== "hosted_execute") return null;
+  const requestId = validPeerIdentifier(body.requestId);
+  if (!requestId) return null;
+  if (typeof body.allow !== "boolean") return null;
+  const pluginId = parseOptionalBoundedString(body.pluginId, 200);
+  if (pluginId === null) return null;
+  return {
+    approvalKind,
+    requestId,
+    allow: body.allow,
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...("value" in body && body.value !== undefined ? { value: body.value } : {}),
+  };
+}
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readPeerJsonObject(req: IncomingMessage, res: ServerResponse, message: string, limit = 64 * 1024): Promise<Record<string, unknown> | null> {
+  let rawBody: unknown;
+  try { rawBody = await readJson(req, limit); }
+  catch (error) {
+    const tooLarge = error instanceof Error && error.message === "请求内容过大";
+    json(res, tooLarge ? 413 : 400, { error: message });
+    return null;
+  }
+  if (!isRecordObject(rawBody)) {
+    json(res, 400, { error: message });
+    return null;
+  }
+  return rawBody;
 }
 
 function authorized(req: IncomingMessage, token: Buffer): boolean {
@@ -626,6 +733,102 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         catch (cause) { fail(cause, 503, cause instanceof Error ? cause.message : "无法读取本机快照"); }
         return;
       }
+      const rawApiPath = (req.url ?? "/").split(/[?#]/, 1)[0] ?? "";
+      if (rawApiPath.startsWith("/api/peer-host/sessions/")) {
+        const hasInvalidDotSegment = rawApiPath.slice("/api/peer-host/sessions/".length).split("/").some(segment => {
+          try {
+            const decoded = decodeURIComponent(segment);
+            return decoded === "." || decoded === ".." || decoded.includes("..");
+          } catch {
+            return true;
+          }
+        });
+        if (hasInvalidDotSegment) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          json(res, 400, { error: "sessionId 无效" });
+          return;
+        }
+      }
+      if (path === "/api/peer-host/sessions/delegate" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试", errorCode: "host_restarting" }); return; }
+        const body = await readPeerJsonObject(req, res, "委派会话请求无效", 128 * 1024);
+        if (!body) return;
+        const prompt = typeof body.prompt === "string" && body.prompt.length <= 100_000 ? body.prompt.trim() : "";
+        const fromMachineName = typeof body.fromMachineName === "string" && body.fromMachineName.length <= 200 ? body.fromMachineName.trim() : "";
+        const workspaceId = parseOptionalBoundedString(body.workspaceId, 200);
+        const workspacePath = parseOptionalBoundedString(body.workspacePath, 4096);
+        const title = parseOptionalBoundedString(body.title, 200);
+        const model = parseOptionalBoundedString(body.model, 200);
+        const parentSessionId = body.parentSessionId === undefined ? undefined : validPeerIdentifier(body.parentSessionId);
+        if (!prompt || !fromMachineName || workspaceId === null || workspacePath === null || title === null || model === null || parentSessionId === null) {
+          json(res, 400, { error: "委派会话参数无效" }); return;
+        }
+        if (!host.peerHostDelegateSession) { json(res, 503, { error: "本机委派服务不可用", errorCode: "peer_unavailable" }); return; }
+        try {
+          json(res, 200, await host.peerHostDelegateSession({
+            prompt,
+            fromMachineName,
+            ...(workspaceId !== undefined ? { workspaceId } : {}),
+            ...(workspacePath !== undefined ? { workspacePath } : {}),
+            ...(title !== undefined ? { title } : {}),
+            ...(model !== undefined ? { model } : {}),
+            ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+          }));
+        } catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path.startsWith("/api/peer-host/sessions/")) {
+        const rest = path.slice("/api/peer-host/sessions/".length);
+        if (req.method === "POST" && rest.endsWith("/abort")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const sessionId = decodePeerSessionSegment(rest.slice(0, -"/abort".length));
+          if (!sessionId) { json(res, 400, { error: "sessionId 无效" }); return; }
+          if (!host.peerHostAbortDelegatedSession) { json(res, 503, { error: "本机委派服务不可用", errorCode: "peer_unavailable" }); return; }
+          try { json(res, 200, await host.peerHostAbortDelegatedSession(sessionId)); }
+          catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
+        if (req.method === "POST" && rest.endsWith("/approve")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试", errorCode: "host_restarting" }); return; }
+          const sessionId = decodePeerSessionSegment(rest.slice(0, -"/approve".length));
+          if (!sessionId) { json(res, 400, { error: "sessionId 无效" }); return; }
+          const body = await readPeerJsonObject(req, res, "审批请求无效");
+          if (!body) return;
+          const approveInput = parseApprovalFields(body);
+          if (!approveInput) { json(res, 400, { error: "审批参数无效" }); return; }
+          if (!host.peerHostApproveDelegatedSession) { json(res, 503, { error: "本机委派服务不可用", errorCode: "peer_unavailable" }); return; }
+          try { json(res, 200, await host.peerHostApproveDelegatedSession(sessionId, approveInput)); }
+          catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
+        if (req.method === "GET" && rest && !rest.includes("/")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const sessionId = decodePeerSessionSegment(rest);
+          if (!sessionId) { json(res, 400, { error: "sessionId 无效" }); return; }
+          if (!host.peerHostDelegatedSessionStatus) { json(res, 503, { error: "本机委派服务不可用", errorCode: "peer_unavailable" }); return; }
+          try { json(res, 200, await host.peerHostDelegatedSessionStatus(sessionId)); }
+          catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
+      }
       if (path === "/api/peers/fleet" && req.method === "GET") {
         if (!host.peerFleet) {
           json(res, 200, {
@@ -638,10 +841,119 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           });
           return;
         }
-        try { json(res, 200, await host.peerFleet()); }
+        const refresh = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("refresh") === "1";
+        try { json(res, 200, await host.peerFleet(refresh ? { force: true } : undefined)); }
         catch (error) {
-          const result = hostedHttpFailure(error);
-          json(res, result.status, result.body);
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/sessions/delegate" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        const body = await readPeerJsonObject(req, res, "远端委派请求无效", 128 * 1024);
+        if (!body) return;
+        const peerId = validPeerIdentifier(body.peerId);
+        const prompt = typeof body.prompt === "string" && body.prompt.length <= 100_000 ? body.prompt.trim() : "";
+        const workspaceId = parseOptionalBoundedString(body.workspaceId, 200);
+        const workspacePath = parseOptionalBoundedString(body.workspacePath, 4096);
+        const title = parseOptionalBoundedString(body.title, 200);
+        const model = parseOptionalBoundedString(body.model, 200);
+        const fromMachineName = parseOptionalBoundedString(body.fromMachineName, 200);
+        const parentSessionId = body.parentSessionId === undefined ? undefined : validPeerIdentifier(body.parentSessionId);
+        if (!peerId || !prompt || workspaceId === null || workspacePath === null || title === null || model === null || fromMachineName === null || parentSessionId === null) {
+          json(res, 400, { error: "远端委派参数无效" }); return;
+        }
+        if (!host.peerDelegateSession) { json(res, 503, { error: "未配置本机 Peer Adapter", errorCode: "peer_unavailable" }); return; }
+        try {
+          json(res, 200, await host.peerDelegateSession({
+            peerId,
+            prompt,
+            ...(workspaceId !== undefined ? { workspaceId } : {}),
+            ...(workspacePath !== undefined ? { workspacePath } : {}),
+            ...(title !== undefined ? { title } : {}),
+            ...(model !== undefined ? { model } : {}),
+            ...(fromMachineName !== undefined ? { fromMachineName } : {}),
+            ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+          }));
+        } catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/sessions/status" && req.method === "GET") {
+        const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+        const peerId = validPeerIdentifier(params.get("peerId"));
+        const sessionId = validPeerIdentifier(params.get("sessionId"));
+        if (!peerId || !sessionId) { json(res, 400, { error: "peerId 或 sessionId 无效" }); return; }
+        if (!host.peerDelegatedSessionStatus) { json(res, 503, { error: "未配置本机 Peer Adapter", errorCode: "peer_unavailable" }); return; }
+        try { json(res, 200, await host.peerDelegatedSessionStatus(peerId, sessionId)); }
+        catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/sessions/abort" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        const body = await readPeerJsonObject(req, res, "取消远端委派请求无效");
+        if (!body) return;
+        const peerId = validPeerIdentifier(body.peerId);
+        const sessionId = validPeerIdentifier(body.sessionId);
+        if (!peerId || !sessionId) { json(res, 400, { error: "peerId 或 sessionId 无效" }); return; }
+        if (!host.peerAbortDelegatedSession) { json(res, 503, { error: "未配置本机 Peer Adapter", errorCode: "peer_unavailable" }); return; }
+        try { json(res, 200, await host.peerAbortDelegatedSession(peerId, sessionId)); }
+        catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/sessions/approve" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        const body = await readPeerJsonObject(req, res, "远端审批请求无效");
+        if (!body) return;
+        const peerId = validPeerIdentifier(body.peerId);
+        const sessionId = validPeerIdentifier(body.sessionId);
+        const approveInput = parseApprovalFields(body);
+        if (!peerId || !sessionId || !approveInput) { json(res, 400, { error: "远端审批参数无效" }); return; }
+        if (!host.peerApproveDelegatedSession) { json(res, 503, { error: "未配置本机 Peer Adapter", errorCode: "peer_unavailable" }); return; }
+        try {
+          const result = await host.peerApproveDelegatedSession({
+            peerId,
+            sessionId,
+            ...approveInput,
+          });
+          await host.peerFleet?.({ force: true }).catch(() => {});
+          json(res, 200, result);
+        } catch (error) {
+          const failure = peerHttpFailure(error);
+          if (failure.status === 409 || failure.body.errorCode === "already_resolved") {
+            await host.peerFleet?.({ force: true }).catch(() => {});
+          }
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path === "/api/peers/delegations/read" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        const body = await readPeerJsonObject(req, res, "标记已读请求无效");
+        if (!body) return;
+        const peerId = validPeerIdentifier(body.peerId);
+        const sessionId = validPeerIdentifier(body.sessionId);
+        if (!peerId || !sessionId) { json(res, 400, { error: "peerId 或 sessionId 无效" }); return; }
+        if (!host.peerMarkDelegationRead) { json(res, 503, { error: "未配置本机 Peer Adapter", errorCode: "peer_unavailable" }); return; }
+        try {
+          await host.peerMarkDelegationRead(peerId, sessionId);
+          json(res, 200, { ok: true });
+        } catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
         }
         return;
       }

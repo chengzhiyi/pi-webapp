@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
-import { PeerAdapterClient } from "../../src/server/peers/peer-adapter-client.ts";
+import { PeerAdapterClient, PeerAdapterClientError } from "../../src/server/peers/peer-adapter-client.ts";
 import { WorkspaceAssetService } from "../../src/server/assets/workspace-asset-service.ts";
 import { WorkflowJobService } from "../../src/server/assets/workflow-job-service.ts";
 
@@ -545,6 +545,271 @@ test("PeerAdapterClient.fetchFleet sanitizes null optional fields and isolates f
       },
     });
     assert.equal(parsed.type, "fleet");
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("PeerAdapterClient session RPCs call /peer-adapter/sessions/* with Bearer auth and sanitize null optional fields", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-sessions-"));
+  const seenRequests: Array<{ method?: string; url?: string; auth?: string; body?: unknown }> = [];
+
+  const server = createServer(async (req, res) => {
+    const auth = req.headers.authorization;
+    if (auth !== "Bearer sess-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const body = bodyText ? JSON.parse(bodyText) : undefined;
+    seenRequests.push({ method: req.method, url: req.url, auth, body });
+
+    if (req.method === "POST" && req.url === "/peer-adapter/sessions/delegate") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        sessionId: "deleg-1",
+        workspaceId: "ws-remote",
+        workspacePath: "/work/repo",
+        title: null,
+        status: "running",
+        createdAt: "2026-12-25T03:00:00Z",
+      }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/peer-adapter/sessions/deleg%3A1?peerId=peer_mac_mini") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        sessionId: "deleg:1",
+        workspaceId: null,
+        workspacePath: "/work/repo",
+        title: null,
+        state: "awaiting_approval",
+        summary: null,
+        lastAssistantText: "Waiting for approval",
+        pendingApprovals: [
+          {
+            approvalKind: "interaction",
+            requestId: "req-1",
+            sessionId: "deleg:1",
+            pluginId: "@pi-webapp/terminal",
+            title: "Run tests",
+            summary: "npm test",
+            createdAt: 1_700_000_000_000,
+          },
+          {
+            approvalKind: "invalid_kind",
+            requestId: "bad",
+          },
+        ],
+        usage: null,
+        updatedAt: "2026-12-25T03:01:00Z",
+        error: null,
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/sessions/deleg-1/approve") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/sessions/deleg-1/abort") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: "aborted" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "sess-secret" }));
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath });
+
+    const created = await adapter.delegateSession({
+      peerId: "peer_mac_mini",
+      workspaceId: "ws-remote",
+      prompt: "Run the build",
+      title: "Build",
+      fromMachineName: "MacBook Pro",
+      parentSessionId: "parent-1",
+    });
+    assert.deepEqual(created, {
+      sessionId: "deleg-1",
+      workspaceId: "ws-remote",
+      workspacePath: "/work/repo",
+      status: "running",
+      createdAt: "2026-12-25T03:00:00Z",
+    });
+    assert.equal("title" in created, false);
+
+    const status = await adapter.getDelegatedSessionStatus("peer_mac_mini", "deleg:1");
+    assert.deepEqual(status, {
+      sessionId: "deleg:1",
+      workspacePath: "/work/repo",
+      state: "awaiting_approval",
+      lastAssistantText: "Waiting for approval",
+      pendingApprovals: [
+        {
+          approvalKind: "interaction",
+          requestId: "req-1",
+          sessionId: "deleg:1",
+          pluginId: "@pi-webapp/terminal",
+          title: "Run tests",
+          summary: "npm test",
+          createdAt: 1_700_000_000_000,
+        },
+      ],
+      updatedAt: "2026-12-25T03:01:00Z",
+    });
+    assert.equal("workspaceId" in status, false);
+    assert.equal("summary" in status, false);
+    assert.equal("usage" in status, false);
+    assert.equal("error" in status, false);
+
+    const approved = await adapter.approveDelegatedSession({
+      peerId: "peer_mac_mini",
+      sessionId: "deleg-1",
+      approvalKind: "interaction",
+      requestId: "req-1",
+      pluginId: "@pi-webapp/terminal",
+      allow: true,
+      value: { allow: true },
+    });
+    assert.deepEqual(approved, { ok: true });
+
+    const aborted = await adapter.abortDelegatedSession("peer_mac_mini", "deleg-1");
+    assert.deepEqual(aborted, { ok: true, state: "aborted" });
+
+    assert.deepEqual(seenRequests, [
+      {
+        method: "POST",
+        url: "/peer-adapter/sessions/delegate",
+        auth: "Bearer sess-secret",
+        body: {
+          peerId: "peer_mac_mini",
+          workspaceId: "ws-remote",
+          prompt: "Run the build",
+          title: "Build",
+          fromMachineName: "MacBook Pro",
+          parentSessionId: "parent-1",
+        },
+      },
+      {
+        method: "GET",
+        url: "/peer-adapter/sessions/deleg%3A1?peerId=peer_mac_mini",
+        auth: "Bearer sess-secret",
+        body: undefined,
+      },
+      {
+        method: "POST",
+        url: "/peer-adapter/sessions/deleg-1/approve",
+        auth: "Bearer sess-secret",
+        body: {
+          peerId: "peer_mac_mini",
+          approvalKind: "interaction",
+          requestId: "req-1",
+          pluginId: "@pi-webapp/terminal",
+          allow: true,
+          value: { allow: true },
+        },
+      },
+      {
+        method: "POST",
+        url: "/peer-adapter/sessions/deleg-1/abort",
+        auth: "Bearer sess-secret",
+        body: { peerId: "peer_mac_mini" },
+      },
+    ]);
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("PeerAdapterClient throws PeerAdapterClientError preserving HTTP status and remote errorCode", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-errors-"));
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer err-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/sessions/delegate") {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ errorCode: "unregistered_workspace", error: "Workspace is not registered on peer" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/sessions/deleg-1/approve") {
+      res.writeHead(409, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ errorCode: "already_resolved", error: "Interaction already resolved" }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/peer-adapter/sessions/deleg-bad?peerId=peer_mac_mini") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ state: "bogus_state", updatedAt: "2026-12-25T03:02:00Z" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "err-secret" }));
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath });
+
+    await assert.rejects(
+      () => adapter.delegateSession({
+        peerId: "peer_mac_mini",
+        workspacePath: "/etc",
+        prompt: "nope",
+        fromMachineName: "MacBook Pro",
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof PeerAdapterClientError);
+        assert.equal(err.status, 403);
+        assert.equal(err.errorCode, "unregistered_workspace");
+        assert.match(err.message, /Workspace is not registered on peer/);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () => adapter.approveDelegatedSession({
+        peerId: "peer_mac_mini",
+        sessionId: "deleg-1",
+        approvalKind: "hosted_execute",
+        requestId: "req-dup",
+        allow: true,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof PeerAdapterClientError);
+        assert.equal(err.status, 409);
+        assert.equal(err.errorCode, "already_resolved");
+        assert.match(err.message, /Interaction already resolved/);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () => adapter.getDelegatedSessionStatus("peer_mac_mini", "deleg-bad"),
+      (err: unknown) => {
+        assert.ok(err instanceof PeerAdapterClientError);
+        assert.equal(err.status, 502);
+        return true;
+      },
+    );
   } finally {
     server.close();
     await rm(cwd, { recursive: true, force: true });

@@ -203,10 +203,11 @@ export function markStageReady(
 ): RemoteStageEntry[] {
   const index = entries.findIndex((entry) => entry.peerId === peerId);
   if (index < 0) return entries as RemoteStageEntry[];
+  const existing = entries[index]!;
   const base: RemoteStageEntry = {
-    ...entries[index]!,
+    ...existing,
     ready: true,
-    legacyFallback: false,
+    legacyFallback: !existing.embeddedSupported,
   };
   const updated = state ? stripNullableIds(base, state) : base;
   return entries.map((entry, idx) => (idx === index ? updated : entry));

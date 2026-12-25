@@ -93,7 +93,30 @@ test("shared contract accepts legacy and hot hosted wire event variants", () => 
         startedAt: 1_700_000_000_000,
         endedAt: null,
       }],
+      delegations: [{
+        peerId: "node-1",
+        peerName: "mac-mini",
+        sessionId: "deleg-1",
+        workspaceId: "ws-1",
+        workspacePath: "/work/app",
+        title: "[委派] Run tests",
+        parentSessionId: "parent-1",
+        state: "done",
+        summary: "All tests passed",
+        lastAssistantText: "Passed 12/12",
+        createdAt: "2026-12-25T00:00:00.000Z",
+        updatedAt: "2026-12-25T00:01:00.000Z",
+        unread: true,
+      }],
       syncedAt: "2026-12-25T00:00:00.000Z",
+    } },
+    { type: "fleet", snapshot: {
+      configured: true,
+      localHostname: "local-box",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: null,
     } },
   ];
   for (const event of events) assert.deepEqual(roundtrip(event), event);
@@ -164,6 +187,23 @@ test("validates stream, workspace, error and shutdown payloads", () => {
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [{ nodeId: "n1", name: "a", online: true, tags: [], webappState: "bogus", embeddedSupported: true, snapshot: null }], pendingApprovals: [], jobs: [], syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [{ peerId: "n1" }], jobs: [], syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [{ jobId: 123 }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: "not-an-array", syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: [{
+      peerId: "node-1", peerName: "mac-mini", sessionId: "deleg-1", workspaceId: "ws-1", workspacePath: "/work/app",
+      title: "Task", state: "invalid_state", summary: "", createdAt: "now", updatedAt: "now", unread: false,
+    }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: [{
+      peerId: "node-1", peerName: "mac-mini", sessionId: "deleg-1", workspaceId: "ws-1", workspacePath: "/work/app",
+      title: "Task", state: "running", summary: "", createdAt: "now", updatedAt: "now", unread: "yes",
+    }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: [{
+      peerId: "node-1", peerName: "mac-mini", sessionId: "deleg-1", workspaceId: "ws-1", workspacePath: "/work/app",
+      title: "Task", state: "failed", summary: "Boom", error: 42, createdAt: "now", updatedAt: "now", unread: true,
+    }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: [{
+      peerId: "node-1", peerName: "mac-mini", sessionId: "deleg-1", workspaceId: "ws-1", workspacePath: "/work/app",
+      title: "Task", state: "done", summary: "OK", parentSessionId: null, createdAt: "now", updatedAt: "now", unread: false,
+    }], syncedAt: null } },
   ];
   for (const event of invalid) assert.throws(() => parseBridgeEvent(event), /Invalid stream event/);
 });

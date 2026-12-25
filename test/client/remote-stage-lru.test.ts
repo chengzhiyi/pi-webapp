@@ -211,6 +211,17 @@ test("markStageReady marks ready, clears legacyFallback, and updates session met
   assert.equal(ready[0]?.title, "Remote Demo");
   assert.equal(ready[0]?.idle, false);
   assert.equal(markStageReady(ready, "peer-missing"), ready);
+
+  // Non-embedded (legacy) peer must keep legacyFallback: true when markStageReady runs.
+  let legacyEntries = upsertWarmStage([], makeEntry("peer-legacy", { embeddedSupported: false }), 100);
+  legacyEntries = markStageLegacy(legacyEntries, "peer-legacy");
+  const legacyReady = markStageReady(legacyEntries, "peer-legacy", { sessionId: "s-old", title: "Legacy Peer" });
+  assert.equal(legacyReady[0]?.ready, true);
+  assert.equal(legacyReady[0]?.legacyFallback, true);
+  assert.equal(legacyReady[0]?.sessionId, "s-old");
+
+  const legacyUnmarked = upsertWarmStage([], makeEntry("peer-legacy-2", { embeddedSupported: false }), 100);
+  assert.equal(markStageReady(legacyUnmarked, "peer-legacy-2")[0]?.legacyFallback, true);
 });
 
 test("orderStagesForMount keeps existing warm iframes in stable DOM order across LRU promotion and eviction", () => {
