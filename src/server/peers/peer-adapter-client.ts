@@ -3,11 +3,17 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  PeerDelegatedSessionInput,
+  PeerDelegatedSessionState,
+  PeerDelegatedSessionStatusView,
+  PeerDelegatedSessionView,
   PeerFleetMachineView,
   PeerFleetResponse,
   PeerHostSnapshot,
   PeerInstalledPluginSummary,
   PeerPendingApproval,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
   PeerSessionSummary,
   PeerStageOpenInput,
   PeerStageOpenResult,
@@ -26,7 +32,26 @@ import type {
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const ERROR_CODE_RE = /^[\w.-]{1,80}$/;
 const VALID_WEBAPP_STATES = new Set<PeerWebappState>(["running", "stopped", "legacy", "unreachable"]);
+const VALID_DELEGATED_STATES = new Set<PeerDelegatedSessionState>(["running", "awaiting_approval", "done", "failed", "aborted"]);
+
+/** HTTP error thrown by `PeerAdapterClient` preserving upstream status and semantic `errorCode`. */
+export class PeerAdapterClientError extends HostedPluginError {
+  override readonly status: number;
+  readonly errorCode?: string;
+
+  constructor(
+    code: string,
+    message: string,
+    details: { status: number; errorCode?: string },
+  ) {
+    super(code, message, { status: details.status });
+    this.name = "PeerAdapterClientError";
+    this.status = details.status;
+    this.errorCode = details.errorCode;
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -181,6 +206,58 @@ export function sanitizePeerFleetMachine(raw: unknown): PeerFleetMachineView | n
   };
 }
 
+/** Validate and strip null/malformed optional fields from a remote delegated session creation response. */
+export function sanitizeDelegatedSessionView(raw: unknown): PeerDelegatedSessionView | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.sessionId !== "string" || !raw.sessionId) return null;
+  if (typeof raw.workspaceId !== "string") return null;
+  if (typeof raw.workspacePath !== "string") return null;
+  if (typeof raw.status !== "string" || !VALID_DELEGATED_STATES.has(raw.status as PeerDelegatedSessionState)) return null;
+  if (typeof raw.createdAt !== "string") return null;
+  const title = optionalString(raw.title);
+  return {
+    sessionId: raw.sessionId,
+    workspaceId: raw.workspaceId,
+    workspacePath: raw.workspacePath,
+    status: raw.status as PeerDelegatedSessionState,
+    createdAt: raw.createdAt,
+    ...(title !== undefined ? { title } : {}),
+  };
+}
+
+/** Validate and strip null/malformed optional fields from a remote delegated session status response. */
+export function sanitizeDelegatedSessionStatus(raw: unknown): PeerDelegatedSessionStatusView | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.state !== "string" || !VALID_DELEGATED_STATES.has(raw.state as PeerDelegatedSessionState)) return null;
+  if (typeof raw.updatedAt !== "string") return null;
+  if (raw.pendingApprovals !== undefined && raw.pendingApprovals !== null && !Array.isArray(raw.pendingApprovals)) {
+    return null;
+  }
+  const sessionId = optionalString(raw.sessionId);
+  const workspaceId = optionalString(raw.workspaceId);
+  const workspacePath = optionalString(raw.workspacePath);
+  const title = optionalString(raw.title);
+  const summary = optionalString(raw.summary);
+  const lastAssistantText = optionalString(raw.lastAssistantText);
+  const error = optionalString(raw.error);
+  const pendingApprovals = Array.isArray(raw.pendingApprovals)
+    ? raw.pendingApprovals.filter(isValidPendingApproval)
+    : [];
+  return {
+    state: raw.state as PeerDelegatedSessionState,
+    pendingApprovals,
+    updatedAt: raw.updatedAt,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(workspacePath !== undefined ? { workspacePath } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(summary !== undefined ? { summary } : {}),
+    ...(lastAssistantText !== undefined ? { lastAssistantText } : {}),
+    ...(raw.usage !== undefined && raw.usage !== null ? { usage: raw.usage } : {}),
+    ...(error !== undefined ? { error } : {}),
+  };
+}
+
 export interface PeerAdapterClientOptions {
   env?: NodeJS.ProcessEnv;
   /** Optional override path for loopback peer-adapter discovery JSON (`{ url, token }`). */
@@ -275,7 +352,27 @@ export class PeerAdapterClient implements PeerAdapterContract {
       });
       if (!response.ok) {
         const msg = await response.text().catch(() => response.statusText);
-        throw new HostedPluginError("peer_request_failed", `Peer adapter ${path} failed (${response.status}): ${msg.slice(0, 300)}`, { status: response.status >= 400 && response.status < 600 ? response.status : 502 });
+        const status = response.status >= 400 && response.status < 600 ? response.status : 502;
+        let errorCode: string | undefined;
+        let detail = msg;
+        try {
+          const parsed: unknown = JSON.parse(msg);
+          if (isRecord(parsed)) {
+            if (typeof parsed.errorCode === "string" && ERROR_CODE_RE.test(parsed.errorCode)) {
+              errorCode = parsed.errorCode;
+            }
+            if (typeof parsed.error === "string" && parsed.error.trim()) {
+              detail = parsed.error.trim();
+            }
+          }
+        } catch {
+          // Non-JSON error body; keep raw truncated text.
+        }
+        throw new PeerAdapterClientError(
+          "peer_request_failed",
+          `Peer adapter ${path} failed (${response.status}): ${detail.slice(0, 300)}`,
+          { status, ...(errorCode !== undefined ? { errorCode } : {}) },
+        );
       }
       return response;
     } finally {
@@ -376,5 +473,98 @@ export class PeerAdapterClient implements PeerAdapterContract {
       );
     }
     return result;
+  }
+
+  async delegateSession(input: PeerDelegatedSessionInput): Promise<PeerDelegatedSessionView> {
+    const payload = {
+      peerId: input.peerId,
+      prompt: input.prompt,
+      fromMachineName: input.fromMachineName,
+      ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+      ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+    };
+    const res = await this.request("/peer-adapter/sessions/delegate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const sanitized = sanitizeDelegatedSessionView(await res.json());
+    if (!sanitized) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid delegated session payload",
+        { status: 502 },
+      );
+    }
+    return sanitized;
+  }
+
+  async getDelegatedSessionStatus(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView> {
+    const res = await this.request(
+      `/peer-adapter/sessions/${encodeURIComponent(sessionId)}?peerId=${encodeURIComponent(peerId)}`,
+      { method: "GET" },
+    );
+    const sanitized = sanitizeDelegatedSessionStatus(await res.json());
+    if (!sanitized) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid delegated session status payload",
+        { status: 502 },
+      );
+    }
+    return sanitized;
+  }
+
+  async abortDelegatedSession(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }> {
+    const res = await this.request(
+      `/peer-adapter/sessions/${encodeURIComponent(sessionId)}/abort`,
+      {
+        method: "POST",
+        body: JSON.stringify({ peerId }),
+      },
+    );
+    const body: unknown = await res.json();
+    if (
+      !isRecord(body)
+      || body.ok !== true
+      || typeof body.state !== "string"
+      || !VALID_DELEGATED_STATES.has(body.state as PeerDelegatedSessionState)
+    ) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid delegated session abort payload",
+        { status: 502 },
+      );
+    }
+    return { ok: true, state: body.state as PeerDelegatedSessionState };
+  }
+
+  async approveDelegatedSession(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult> {
+    const payload = {
+      peerId: input.peerId,
+      approvalKind: input.approvalKind,
+      requestId: input.requestId,
+      allow: input.allow,
+      ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
+      ...(input.value !== undefined ? { value: input.value } : {}),
+    };
+    const res = await this.request(
+      `/peer-adapter/sessions/${encodeURIComponent(input.sessionId)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+    const body: unknown = await res.json();
+    if (!isRecord(body) || body.ok !== true) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid delegated session approve payload",
+        { status: 502 },
+      );
+    }
+    return { ok: true };
   }
 }

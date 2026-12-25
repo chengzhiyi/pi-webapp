@@ -101,6 +101,16 @@ function peerWorkflowJob(value: unknown): boolean {
     && strings(value, ["jobId", "pluginId", "action", "targetNode", "state"]);
 }
 
+const DELEGATED_STATES = ["running", "awaiting_approval", "done", "failed", "aborted"] as const;
+
+function peerDelegation(value: unknown): boolean {
+  return record(value)
+    && strings(value, ["peerId", "peerName", "sessionId", "workspaceId", "workspacePath", "title", "summary", "createdAt", "updatedAt"])
+    && (DELEGATED_STATES as readonly string[]).includes(value.state as string)
+    && optionalStrings(value, ["parentSessionId", "lastAssistantText", "error"])
+    && boolean(value.unread);
+}
+
 function peerHostSnapshot(value: unknown): boolean {
   return record(value)
     && value.protocolVersion === 1
@@ -128,7 +138,8 @@ function fleetSnapshot(value: unknown): value is FleetSnapshotView {
       && optionalStrings(machine, ["machineId", "os", "arch", "linkType", "piWebappVersion", "error"])
       && optional(machine, "rttMs", number))(value.machines)
     && array(approval => peerPendingApproval(approval) && strings(approval as RecordValue, ["peerId", "peerName"]))(value.pendingApprovals)
-    && array(peerWorkflowJob)(value.jobs);
+    && array(peerWorkflowJob)(value.jobs)
+    && optional(value, "delegations", array(peerDelegation));
 }
 
 /** Reject malformed events before they enter UI state; errors never echo wire content. */
