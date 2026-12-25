@@ -16,6 +16,7 @@ import {
   formatDelegatedTitle,
 } from "../../src/server/sessions/delegated-sessions.ts";
 import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { PeerTrustStore } from "../../src/plugins/builtin/server.ts";
 import type { BridgeEvent } from "../../src/server/transport/bridge.ts";
 
 interface HeldRequest {
@@ -585,6 +586,83 @@ test("openDelegated removes and closes the runtime if setModel throws during pos
     assert.deepEqual(afterIds, beforeIds, "failed openDelegated must not leak an un-evictable runtime");
   } finally {
     AgentSession.prototype.setModel = origSetModel;
+    await host.dispose();
+    await env.cleanup();
+    await mock.close();
+  }
+});
+
+test("onSessionClosed clears PeerTrustStore on discard, reload, idle eviction, and dispose without affecting live sessions", { timeout: 15_000 }, async () => {
+  const mock = await startMockOpenAIServer();
+  const env = await setupEnv(mock.baseUrl);
+  const trust = new PeerTrustStore();
+  const closedIds: string[] = [];
+  const host = new WorkspaceSessions(
+    () => {},
+    () => undefined,
+    () => false,
+    () => undefined,
+    undefined,
+    undefined,
+    [],
+    undefined,
+    {
+      maxRetainedIdleSessions: 0,
+      onSessionClosed: (sessionId) => {
+        closedIds.push(sessionId);
+        trust.clearSession(sessionId);
+      },
+    },
+  );
+
+  try {
+    // 1. Persisted session in wsA (becomes idle-evictable once wsB activates)
+    await host.open(env.wsA, "new");
+    const evictId = host.session!.sessionManager.getSessionId();
+    const reqA = mock.nextRequest();
+    await host.send("persist wsA");
+    (await reqA).finish("done A");
+    await waitFor(() => host.session?.isIdle === true, 5_000, "wsA idle");
+    trust.trust(evictId, "peer-1");
+
+    // 2. Background session to discard explicitly
+    const reqDiscard = mock.nextRequest();
+    const discarded = await host.openDelegated(env.wsA, {
+      workspaceId: "ws-a",
+      title: "Discard target",
+      prompt: "run discard",
+      fromMachineName: "Node A",
+    });
+    (await reqDiscard).finish("done discard");
+    await waitFor(() => host.delegatedSessionStatus(discarded.sessionId)?.state === "done", 5_000, "discard idle");
+    trust.trust(discarded.sessionId, "peer-1");
+
+    await host.discard(discarded.sessionId);
+    assert.ok(closedIds.includes(discarded.sessionId), "discard must fire onSessionClosed");
+    assert.equal(trust.isTrusted(discarded.sessionId, "peer-1"), false, "discard must clear closed session trust");
+    assert.equal(trust.isTrusted(evictId, "peer-1"), true, "discard must preserve other live sessions' trust");
+
+    // 3. Activate wsB -> evicts idle persisted wsA (maxRetainedIdleSessions = 0)
+    await host.open(env.wsB, "new");
+    const activeId = host.session!.sessionManager.getSessionId();
+    trust.trust(activeId, "peer-2");
+    assert.ok(closedIds.includes(evictId), "idle eviction must fire onSessionClosed");
+    assert.equal(trust.isTrusted(evictId, "peer-1"), false, "idle eviction must clear evicted session trust");
+    assert.equal(trust.isTrusted(activeId, "peer-2"), true, "active session trust must remain intact after evicting wsA");
+
+    // 4. Reload active session -> closes old runtime and clears its trust
+    const closedBeforeReload = closedIds.length;
+    await host.reload();
+    assert.ok(closedIds.slice(closedBeforeReload).includes(activeId), "reload must fire onSessionClosed");
+    assert.equal(trust.isTrusted(activeId, "peer-2"), false, "reload must clear reloaded session trust");
+
+    // 5. Dispose clears remaining live sessions' trust
+    trust.trust(activeId, "peer-3");
+    const closedBeforeDispose = closedIds.length;
+    await host.dispose();
+    assert.ok(closedIds.slice(closedBeforeDispose).includes(activeId), "dispose must fire onSessionClosed");
+    assert.equal(trust.isTrusted(activeId, "peer-3"), false, "dispose must clear session trust");
+  } finally {
     await host.dispose();
     await env.cleanup();
     await mock.close();

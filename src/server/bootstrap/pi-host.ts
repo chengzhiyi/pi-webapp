@@ -1027,7 +1027,14 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         if (shared.bridge === null) {
           const legacy = shared.workspaceSessions && (shared.workspaceSessions.telemetryVersion !== 2 || shared.workspaceSessions.runtimeVersion !== 4) ? shared.workspaceSessions : null;
           const retained = legacy?.session && legacy.path ? { path: legacy.path, sessionManager: legacy.session.sessionManager } : null;
-          if (legacy) { await legacy.dispose(); shared.workspaceSessions = null; }
+          if (legacy) {
+            const legacySessionIds = legacy.retainedSessions().map((session) => session.sessionId);
+            try { await legacy.dispose(); }
+            finally {
+              for (const sessionId of legacySessionIds) shared.peerTrust?.clearSession(sessionId);
+              shared.workspaceSessions = null;
+            }
+          }
           shared.workspaceSessions ??= new WorkspaceSessions((event) => {
             if (shared.selected === "sdk") shared.bridge?.publish(event);
           }, () => shared.current?.model, (cwd) => {
@@ -1043,7 +1050,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               ...baseToolHost,
               ...(peerConfigured ? { peers: peerToolDeps(), delegated } : {}),
             });
-          }, { adapter: shared.hosted!.adapter, scope: trustedScope });
+          }, { adapter: shared.hosted!.adapter, scope: trustedScope }, {
+            onSessionClosed: (sessionId) => { shared.peerTrust?.clearSession(sessionId); },
+          });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
           shared.sideChats ??= new SideChatManager({
             publish: (event) => shared.bridge?.publish(event),

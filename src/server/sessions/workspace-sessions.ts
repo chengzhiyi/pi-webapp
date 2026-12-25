@@ -100,6 +100,8 @@ const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 12;
 export interface WorkspaceSessionsOptions {
   /** Maximum number of idle non-active background sessions kept warm in memory. */
   maxRetainedIdleSessions?: number;
+  /** Invoked when a retained or background runtime closes (discard, eviction, replace, dispose). */
+  onSessionClosed?: (sessionId: string) => void;
 }
 
 export interface WorkspaceTelemetry {
@@ -130,6 +132,7 @@ export class WorkspaceSessions {
   private readonly reportError: (cause: unknown, context: DiagnosticFields) => string | undefined;
   private readonly telemetry: WorkspaceTelemetry;
   private readonly onSessionsChanged: () => void;
+  private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly customTools: WorkspaceCustomTools;
   private readonly offHosted?: () => void;
   private readonly hosted?: HostedWorkspaceOptions;
@@ -139,6 +142,7 @@ export class WorkspaceSessions {
     this.maxRetainedIdleSessions = Math.max(0, options?.maxRetainedIdleSessions ?? DEFAULT_MAX_RETAINED_IDLE_SESSIONS);
     this.publish = publish; this.fallbackModel = fallbackModel; this.isProjectTrusted = isProjectTrusted; this.reportError = reportError;
     this.onSessionsChanged = onSessionsChanged;
+    this.onSessionClosed = options?.onSessionClosed;
     this.customTools = customTools;
     this.offHosted = hosted?.adapter.onThaw(() => { for (const runtime of this.runtimes.values()) this.scheduleQueued(runtime); });
     this.telemetry = {
@@ -654,6 +658,7 @@ export class WorkspaceSessions {
   private async close(runtime: WorkspaceRuntime, reason: SessionShutdownEvent["reason"]): Promise<void> {
     if (runtime.closing) return;
     runtime.closing = true;
+    try { this.onSessionClosed?.(runtime.session.sessionManager.getSessionId()); } catch { /* ignore */ }
     runtime.tools.clear();
     runtime.waitController.abort();
     runtime.interactions.dispose();
