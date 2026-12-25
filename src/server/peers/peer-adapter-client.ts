@@ -31,6 +31,7 @@ import {
   type PeerAdapterPeer,
   type PeerAdapterRemoteOpenInput,
   type PeerAdapterRemoteOpenResult,
+  type WorkflowJobState,
   type WorkflowJobView,
 } from "#contracts/workspace-assets.ts";
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
@@ -40,6 +41,8 @@ const MAX_BLOB_CHECK_BATCH = 1024;
 const ERROR_CODE_RE = /^[\w.-]{1,80}$/;
 const VALID_WEBAPP_STATES = new Set<PeerWebappState>(["running", "stopped", "legacy", "unreachable"]);
 const VALID_DELEGATED_STATES = new Set<PeerDelegatedSessionState>(["running", "awaiting_approval", "done", "failed", "aborted"]);
+const VALID_WORKFLOW_JOB_STATES = new Set<WorkflowJobState>(["queued", "running", "done", "failed", "cancelled"]);
+const DEFAULT_BLOB_TIMEOUT_MS = 180_000;
 
 /** HTTP error thrown by `PeerAdapterClient` preserving upstream status and semantic `errorCode`. */
 export class PeerAdapterClientError extends HostedPluginError {
@@ -111,7 +114,8 @@ function isValidWorkflowJob(value: unknown): value is WorkflowJobView {
     && typeof value.pluginId === "string"
     && typeof value.action === "string"
     && typeof value.targetNode === "string"
-    && typeof value.state === "string";
+    && typeof value.state === "string"
+    && VALID_WORKFLOW_JOB_STATES.has(value.state as WorkflowJobState);
 }
 
 function isValidInstalledPlugin(value: unknown): value is PeerInstalledPluginSummary {
@@ -269,6 +273,8 @@ export interface PeerAdapterClientOptions {
   discoveryPath?: string;
   fetch?: typeof globalThis.fetch;
   timeoutMs?: number;
+  /** Timeout for binary blob transfer requests (`fetchBlob` / `pushBlob`); defaults to `options.timeoutMs ?? 180_000`. */
+  blobTimeoutMs?: number;
 }
 
 interface ResolvedEndpoint {
@@ -304,12 +310,14 @@ export class PeerAdapterClient implements PeerAdapterContract {
   private readonly discoveryPath: string;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly timeoutMs: number;
+  private readonly blobTimeoutMs: number;
 
   constructor(options: PeerAdapterClientOptions = {}) {
     this.env = options.env ?? process.env;
     this.discoveryPath = options.discoveryPath ?? this.env.PI_PEER_ADAPTER_FILE ?? defaultPeerAdapterDiscoveryPath(this.env.PI_CODING_AGENT_DIR);
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.blobTimeoutMs = options.blobTimeoutMs ?? (options.timeoutMs ?? Math.max(this.timeoutMs, DEFAULT_BLOB_TIMEOUT_MS));
   }
 
   private async resolveEndpoint(): Promise<ResolvedEndpoint | null> {
@@ -339,7 +347,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
     return (await this.resolveEndpoint()) !== null;
   }
 
-  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+  private async request(path: string, init: RequestInit = {}, timeoutMs = this.timeoutMs): Promise<Response> {
     const endpoint = await this.resolveEndpoint();
     if (!endpoint) {
       throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
@@ -348,7 +356,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
     if (endpoint.token) headers.set("Authorization", `Bearer ${endpoint.token}`);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await this.fetchImpl(`${endpoint.baseUrl}${path}`, {
         ...init,
@@ -399,7 +407,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
     const res = await this.request("/peer-adapter/blobs/fetch", {
       method: "POST",
       body: JSON.stringify(input),
-    });
+    }, this.blobTimeoutMs);
     const declaredLength = Number(res.headers.get("content-length") ?? 0);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_PEER_BLOB_BYTES) {
       throw new HostedPluginError("file_too_large", `Fetched blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
@@ -469,7 +477,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
         "Content-Type": "application/octet-stream",
       },
       body: payload as unknown as BodyInit,
-    });
+    }, this.blobTimeoutMs);
     const body: unknown = await res.json();
     if (
       !isRecord(body)

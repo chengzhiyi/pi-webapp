@@ -1121,3 +1121,70 @@ test("WorkflowJobService.runLocal does not overwrite cancelled state when cancel
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("WorkflowJobService.pushMissingInputs chunks >1024 unique hashes across multiple checkBlobs calls", async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-wf-chunk-")));
+  try {
+    await mkdir(join(cwd, "inputs"), { recursive: true });
+    const missingBytes = Buffer.from("missing-input-in-second-batch");
+    const missingSha = sha256Hex(missingBytes);
+    await writeFile(join(cwd, "inputs/tail.bin"), missingBytes);
+
+    const inputs = Array.from({ length: 1029 }, (_, idx) => ({
+      path: `inputs/item-${idx}.bin`,
+      sha256: sha256Hex(`cached-item-${idx}`),
+    }));
+    inputs.push({ path: "inputs/tail.bin", sha256: missingSha });
+
+    const batchSizes: number[] = [];
+    const pushedHashes: string[] = [];
+    const peerAdapter: PeerAdapterContract = {
+      async isConfigured() { return true; },
+      async listPeers() { return []; },
+      async fetchBlob() { throw new Error("unused"); },
+      async resolveRemoteOpen() { throw new Error("unused"); },
+      async checkBlobs(_peerId, sha256s) {
+        assert.ok(sha256s.length <= 1024, `checkBlobs batch exceeded 1024 (${sha256s.length})`);
+        batchSizes.push(sha256s.length);
+        return { missing: sha256s.filter(h => h === missingSha) };
+      },
+      async pushBlob({ sha256, bytes }) {
+        pushedHashes.push(sha256);
+        return { ok: true, sha256, bytes: bytes.byteLength };
+      },
+      async dispatchJob(input) {
+        return {
+          jobId: "wfjob_chunked_1",
+          pluginId: input.pluginId,
+          action: input.action,
+          targetNode: input.peerId,
+          state: "running",
+          progress: "Running",
+          startedAt: Date.now(),
+          endedAt: null,
+        };
+      },
+      async jobStatus() { throw new Error("unused"); },
+      async cancelJob() { throw new Error("unused"); },
+    };
+
+    const wf = new WorkflowJobService({
+      assets: new WorkspaceAssetService(),
+      peerAdapter,
+      isAllowedAction: () => true,
+      invokePluginAction: async () => ({}),
+    });
+
+    await wf.dispatch({ cwd, workspaceId: "ws-chunk", sessionId: "s-1" }, "@example/caller", {
+      pluginId: VIDEO,
+      action: "render",
+      targetNode: "peer-gpu",
+      inputs,
+    });
+
+    assert.deepEqual(batchSizes, [1024, 6]);
+    assert.deepEqual(pushedHashes, [missingSha]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

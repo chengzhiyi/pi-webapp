@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -593,5 +593,96 @@ test("HTTP bridge + HostedPluginIntegration: blobs/check, PUT & POST blobs/{sha2
     await bridge.close();
     await integration.shutdown();
     await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("putCasBlob and GET /api/workspace-assets/blobs/{hash} enforce 128 MiB MAX_PEER_BLOB_BYTES with 413", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pi-assets-cap-"));
+  const wsCwd = join(base, "ws");
+  await mkdir(wsCwd, { recursive: true });
+  const dummyPath = join(base, "dummy.bin");
+  await writeFile(dummyPath, Buffer.from("tiny-placeholder"));
+
+  let handleClosed = false;
+  const targetHash = "a".repeat(64);
+  const bridge = await startBridge({
+    ...minimalCapabilities,
+    snapshot: () => minimalSession(wsCwd),
+    send() {},
+    abort() {},
+    async newSession() {},
+    hosted: {
+      inventory: async () => ({ plugins: [] }),
+      manage: async () => ({}),
+      action: async () => ({}),
+      views: async () => ({}),
+      asset: async () => null,
+      openWorkspaceBlob: async sha => {
+        if (sha !== targetHash) return null;
+        const realHandle = await open(dummyPath, "r");
+        const origClose = realHandle.close.bind(realHandle);
+        realHandle.close = async () => {
+          handleClosed = true;
+          return origClose();
+        };
+        return { handle: realHandle, size: MAX_PEER_BLOB_BYTES + 1, mime: "application/octet-stream" };
+      },
+    },
+  }, webRoot);
+
+  try {
+    // 1. putCasBlob rejects payloads > MAX_PEER_BLOB_BYTES with 413 before hashing
+    const svc = new WorkspaceAssetService();
+    const oversized = Buffer.allocUnsafe(MAX_PEER_BLOB_BYTES + 1);
+    await assert.rejects(
+      () => svc.putCasBlob(wsCwd, targetHash, oversized),
+      (err: unknown) => (err as { code?: string; status?: number }).status === 413,
+    );
+
+    // 2. GET /api/workspace-assets/blobs/{hash} rejects > MAX_PEER_BLOB_BYTES with 413 and closes FileHandle
+    const url = new URL(bridge.url);
+    const res = await fetch(`${url.origin}/api/workspace-assets/blobs/${targetHash}`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+    });
+    assert.equal(res.status, 413);
+    assert.equal(handleClosed, true, "FileHandle must be closed when rejecting oversized blob GET");
+  } finally {
+    await bridge.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("WorkspaceAssetService.evictRemoteCasIfNeeded evicts oldest remote CAS blobs when exceeding maxCasBytes", async () => {
+  const remoteCasRoot = await mkdtemp(join(tmpdir(), "pi-remote-cas-evict-"));
+  try {
+    const svc = new WorkspaceAssetService({ remoteCasRoot, maxCasBytes: 24 });
+    const blob1 = Buffer.from("0123456789"); // 10 bytes (oldest)
+    const hash1 = sha256Hex(blob1);
+    const blob2 = Buffer.from("abcdefghij"); // 10 bytes (middle)
+    const hash2 = sha256Hex(blob2);
+    const blob3 = Buffer.from("ABCDEFGHIJ"); // 10 bytes (newest)
+    const hash3 = sha256Hex(blob3);
+
+    await svc.putRemoteJobBlob(hash1, blob1);
+    const path1 = join(remoteCasRoot, hash1.slice(0, 2), hash1);
+    await utimes(path1, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+
+    await svc.putRemoteJobBlob(hash2, blob2);
+    const path2 = join(remoteCasRoot, hash2.slice(0, 2), hash2);
+    await utimes(path2, new Date(1_700_000_010_000), new Date(1_700_000_010_000));
+
+    // Writing blob3 pushes total to 30 > 24, triggering automatic LRU eviction of oldest blob1
+    await svc.putRemoteJobBlob(hash3, blob3);
+
+    assert.equal(await svc.readRemoteJobBlob(hash1), null, "oldest remote CAS blob must be evicted");
+    assert.deepEqual(await svc.readRemoteJobBlob(hash2), blob2);
+    assert.deepEqual(await svc.readRemoteJobBlob(hash3), blob3);
+
+    // Explicit call is idempotent once within budget
+    const res = await svc.evictRemoteCasIfNeeded();
+    assert.equal(res.evicted, 0);
+    assert.equal(res.totalBytes, 20);
+  } finally {
+    await rm(remoteCasRoot, { recursive: true, force: true });
   }
 });

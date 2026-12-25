@@ -965,3 +965,102 @@ test("PeerAdapterClient.checkBlobs, pushBlob, and dispatchJob remoteWorkspaceId 
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("PeerAdapterClient rejects invalid workflowJob.state in fleet snapshots and uses blobTimeoutMs for blob transfers", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-state-timeout-"));
+  const blobPayload = Uint8Array.from([1, 2, 3, 4, 5]);
+  const blobHash = sha256Hex(Buffer.from(blobPayload));
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== "Bearer st-secret") {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const rawBody = Buffer.concat(chunks);
+
+    if (req.method === "GET" && req.url === "/peer-adapter/fleet") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        syncedAt: "2026-12-25T04:00:00Z",
+        machines: [{
+          nodeId: "peer-bad-job-state",
+          name: "Bad Job State",
+          online: true,
+          tags: [],
+          webappState: "running",
+          embeddedSupported: true,
+          snapshot: {
+            protocolVersion: 1,
+            piWebappVersion: "0.1.70",
+            embeddedStageSupported: true,
+            hostname: "bad-state.local",
+            workspaces: [],
+            sessions: [],
+            pendingApprovals: [],
+            workflowJobs: [{
+              jobId: "wfjob_bad",
+              pluginId: "@chengzhiyi/pi-video",
+              action: "render",
+              targetNode: "local",
+              state: "bogus_state",
+              progress: null,
+              startedAt: 1,
+              endedAt: null,
+            }],
+            installedPlugins: [],
+          },
+        }],
+      }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/peer-adapter/peers") {
+      await new Promise(r => setTimeout(r, 90));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ peers: [] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/fetch") {
+      await new Promise(r => setTimeout(r, 90));
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(Buffer.from(blobPayload));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/push") {
+      await new Promise(r => setTimeout(r, 90));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, sha256: req.headers["x-blob-sha256"], bytes: rawBody.length }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "st-secret" }));
+
+    // 1. Invalid workflowJob.state isolates the malformed peer snapshot
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath, timeoutMs: 40, blobTimeoutMs: 500 });
+    const fleet = await adapter.fetchFleet();
+    assert.equal(fleet.machines.length, 1);
+    assert.equal(fleet.machines[0]?.webappState, "unreachable");
+    assert.equal(fleet.machines[0]?.snapshot, null);
+    assert.equal(fleet.machines[0]?.error, "Invalid remote peer snapshot");
+
+    // 2. Normal RPC respects short timeoutMs (40ms < 90ms), while fetchBlob/pushBlob use blobTimeoutMs (500ms > 90ms)
+    await assert.rejects(() => adapter.listPeers(), /abort/i);
+    const fetched = await adapter.fetchBlob({ peerId: "peer-1", sha256: blobHash });
+    assert.deepEqual(Buffer.from(fetched.bytes), Buffer.from(blobPayload));
+    const pushed = await adapter.pushBlob({ peerId: "peer-1", sha256: blobHash, bytes: blobPayload });
+    assert.deepEqual(pushed, { ok: true, sha256: blobHash, bytes: blobPayload.byteLength });
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

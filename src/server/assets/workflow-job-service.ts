@@ -25,6 +25,7 @@ const DEFAULT_REMOTE_JOB_TTL_MS = 2 * 60 * 60_000;
 const DEFAULT_ASYNC_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_ASYNC_MAX_RUN_MS = 30 * 60_000;
 const DEFAULT_ASYNC_HEARTBEAT_TIMEOUT_MS = 60_000;
+const MAX_BLOB_CHECK_BATCH = 1024;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const MANIFEST_REL_PATH = "assets/manifest.json";
 
@@ -420,10 +421,15 @@ export class WorkflowJobService {
       }
     }
     if (!uniqueHashes.length) return;
-    const { missing } = await this.peerAdapter.checkBlobs(peerId, uniqueHashes);
-    const missingUnique = [...new Set(missing)];
+    const missingUnique = new Set<string>();
+    for (let offset = 0; offset < uniqueHashes.length; offset += MAX_BLOB_CHECK_BATCH) {
+      const batch = uniqueHashes.slice(offset, offset + MAX_BLOB_CHECK_BATCH);
+      const { missing } = await this.peerAdapter.checkBlobs(peerId, batch);
+      for (const hash of missing) {
+        if (hashToPath.has(hash)) missingUnique.add(hash);
+      }
+    }
     for (const hash of missingUnique) {
-      if (!hashToPath.has(hash)) continue;
       const hintPath = hashToPath.get(hash) || undefined;
       const bytes = await this.options.assets.readLocalBlob(scope.cwd, hash, hintPath);
       if (!bytes) {

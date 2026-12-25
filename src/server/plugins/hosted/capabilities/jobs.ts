@@ -48,6 +48,8 @@ export interface JobView {
   /** The last progress line (`… frames · about 4 s left`), when there is one. */
   progress: string | null;
   elapsedMs: number;
+  /** Epoch ms of the most recent process output or lifecycle transition (for liveness checks). */
+  heartbeatAt: number;
   /** Workspace-relative folder the job ran in. */
   folder: string;
   images?: { path: string; mimeType: string; data: string }[];
@@ -62,7 +64,7 @@ export interface ToolchainStatus {
 }
 interface Job {
   id: string; pluginId: string; root: string; folder: string; command: string; state: JobState; exitCode: number | null;
-  output: string; started: number; ended: number | null; child: ChildProcess | null; done: Promise<void>; finish(): void;
+  output: string; started: number; ended: number | null; lastActivityAt: number; child: ChildProcess | null; done: Promise<void>; finish(): void;
   view?: JobView;
 }
 interface Install { state: ToolchainStatus["state"]; progress: ToolchainStatus["progress"]; error: ToolchainStatus["error"]; ready?: Promise<string> }
@@ -491,17 +493,21 @@ export class HostedJobRunner {
     for (const svc of Object.values(def.services)) await svc.settle(this.home(def), folder);
     let finish!: () => void;
     const done = new Promise<void>(r => { finish = r; });
-    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started: Date.now(), ended: null, child: null, done, finish };
+    const started = Date.now();
+    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started, ended: null, lastActivityAt: started, child: null, done, finish };
     this.jobs.set(job.id, job);
     const child = spawn(node, [entry, ...argv], { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
     job.child = child;
-    const append = (chunk: Buffer) => { job.output = (job.output + chunk.toString("utf8").replace(ANSI, "")).slice(-MAX_OUTPUT); };
+    const append = (chunk: Buffer) => {
+      job.lastActivityAt = Date.now();
+      job.output = (job.output + chunk.toString("utf8").replace(ANSI, "")).slice(-MAX_OUTPUT);
+    };
     child.stdout!.on("data", append); child.stderr!.on("data", append);
     const timer = setTimeout(() => this.stop(job, "timed_out"), spec.maxRunMs);
     const end = (code: number | null) => {
       clearTimeout(timer);
       if (job.ended !== null) return;
-      job.ended = Date.now(); job.exitCode = code;
+      job.ended = Date.now(); job.lastActivityAt = job.ended; job.exitCode = code;
       if (job.state === "running") job.state = code === 0 ? "done" : "failed";
       // A service the command started keeps our pipes open: never wait for them to close.
       setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); job.finish(); }, 50);
@@ -531,7 +537,7 @@ export class HostedJobRunner {
   private snapshot(job: Job): JobView {
     const lines = job.output.split(/\r?\n|\r/).map(l => l.trim()).filter(Boolean);
     const progress = [...lines].reverse().find(l => /\d+\/\d+ frames|left$/.test(l)) ?? null;
-    return { jobId: job.id, command: job.command, state: job.state, exitCode: job.exitCode, output: redact(job.output), progress, elapsedMs: (job.ended ?? Date.now()) - job.started, folder: relative(job.root, job.folder) || "." };
+    return { jobId: job.id, command: job.command, state: job.state, exitCode: job.exitCode, output: redact(job.output), progress, elapsedMs: (job.ended ?? Date.now()) - job.started, heartbeatAt: job.lastActivityAt, folder: relative(job.root, job.folder) || "." };
   }
   /** What the finished command reports: images read back (bounded, re-encoded smaller when needed), files as workspace paths. */
   private async finished(job: Job): Promise<JobView> {

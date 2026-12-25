@@ -880,6 +880,9 @@ export class WorkspaceAssetService {
     if (!SHA256_RE.test(hash)) {
       throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
     }
+    if (bytes.length > MAX_PEER_BLOB_BYTES) {
+      throw new HostedPluginError("payload_too_large", "Blob exceeds maximum size", { status: 413 });
+    }
     if (sha256Buffer(bytes) !== hash) {
       throw new HostedPluginError("integrity_error", "Blob sha256 digest mismatch", { status: 422 });
     }
@@ -1121,8 +1124,46 @@ export class WorkspaceAssetService {
       }
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
       await this.writeAtomicFileUnlocked(target, bytes);
+      await this.evictRemoteCasUnlocked(root, hash);
       return { ok: true, sha256: hash, bytes: bytes.length };
     });
+  }
+
+  private async evictRemoteCasUnlocked(root: string, protectHash?: string): Promise<{ evicted: number; totalBytes: number }> {
+    const items: Array<{ path: string; hash: string; size: number; mtimeMs: number }> = [];
+    let totalBytes = 0;
+    const prefixes = await readdir(root).catch(() => []);
+    for (const prefix of prefixes) {
+      if (!/^[a-f0-9]{2}$/.test(prefix)) continue;
+      const sub = join(root, prefix);
+      const files = await readdir(sub).catch(() => []);
+      for (const name of files) {
+        if (!SHA256_RE.test(name)) continue;
+        const full = join(sub, name);
+        const info = await lstat(full).catch(() => null);
+        if (!info?.isFile()) continue;
+        totalBytes += info.size;
+        items.push({ path: full, hash: name, size: info.size, mtimeMs: info.mtimeMs });
+      }
+    }
+
+    if (totalBytes <= this.maxCasBytes) return { evicted: 0, totalBytes };
+    items.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    let evicted = 0;
+    for (const item of items) {
+      if (totalBytes <= this.maxCasBytes) break;
+      if (protectHash && item.hash === protectHash) continue;
+      await unlink(item.path).catch(() => {});
+      totalBytes -= item.size;
+      evicted += 1;
+    }
+    return { evicted, totalBytes };
+  }
+
+  /** Evicts oldest host-scoped remote-jobs CAS blobs by mtime when total size exceeds `maxCasBytes`. */
+  async evictRemoteCasIfNeeded(): Promise<{ evicted: number; totalBytes: number }> {
+    if (!this.remoteCasRoot) return { evicted: 0, totalBytes: 0 };
+    return this.enqueueRemoteCas(root => this.evictRemoteCasUnlocked(root));
   }
 
   /** Opens a read-only FileHandle for a blob in the host-scoped remote-jobs CAS, or null if absent. */

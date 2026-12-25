@@ -294,3 +294,67 @@ test("HostedPluginIntegration exposes capabilities.jobs.hasActiveJobs on its bri
   active = true;
   assert.equal(integration.handlers.hasActiveJobs?.(), true);
 });
+
+test("HostedJobRunner reports real heartbeatAt that stays constant while idle and advances on stdout/stderr activity", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "video-jobs-hb-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const srcDir = join(root, "src");
+  const pkg = join(srcDir, "package");
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "hb-tool", version: "1.0.0" }));
+  await writeFile(join(pkg, "bin.mjs"), `
+setTimeout(() => { console.log("frame 1/2"); }, 140);
+setTimeout(() => { console.error("frame 2/2"); }, 260);
+setTimeout(() => { process.exit(0); }, 340);
+`);
+  execFileSync("tar", ["--format", "ustar", "-czf", join(srcDir, "hb.tgz"), "package"], { cwd: srcDir, env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const tarball = await readFile(join(srcDir, "hb.tgz"));
+  const def: ToolchainDefinition = {
+    id: "hb",
+    packages: [{ name: "hb-tool", version: "1.0.0", integrity: integrityOf(tarball), tarball: "https://registry.npmjs.org/hb-tool/-/hb-tool-1.0.0.tgz" }],
+    entry: "hb-tool/bin.mjs",
+    node: [22, 2],
+    system: [],
+    systemHelp: "",
+    env: () => ({}),
+    prepare: [],
+    commands: { pulse: { argv: () => [], maxRunMs: 10_000, concurrency: 1 } },
+    services: {},
+  };
+  const runner = new HostedJobRunner({
+    root: join(root, "toolchains"),
+    policy: id => (id === PLUGIN ? { toolchain: "hb", commands: ["pulse"], services: [] } : undefined),
+    toolchains: new Map([["hb", def]]),
+    tarball: async () => tarball,
+  });
+  t.after(() => runner.dispose());
+  await runner.call(PLUGIN, scopeOf(root), "toolchain.prepare", {});
+  await until(async () => (await runner.call(PLUGIN, scopeOf(root), "toolchain.status", {}) as ToolchainStatus).state === "ready");
+
+  const started = await runner.call(PLUGIN, scopeOf(root), "jobs.start", { command: "pulse", waitMs: 0 }) as JobView;
+  assert.equal(started.state, "running");
+  assert.equal(typeof started.heartbeatAt, "number");
+  const hb0 = started.heartbeatAt;
+
+  // Still silent before first 140ms log: heartbeatAt must NOT advance synthetically on poll
+  await new Promise(r => setTimeout(r, 50));
+  const idlePoll = await runner.call(PLUGIN, scopeOf(root), "jobs.status", { jobId: started.jobId, waitMs: 0 }) as JobView;
+  assert.equal(idlePoll.state, "running");
+  assert.equal(idlePoll.heartbeatAt, hb0, "heartbeatAt must stay constant while process produces no output");
+
+  // Wait until stdout activity arrives and confirm heartbeatAt advances
+  let afterOutput = idlePoll;
+  await until(async () => {
+    afterOutput = await runner.call(PLUGIN, scopeOf(root), "jobs.status", { jobId: started.jobId, waitMs: 0 }) as JobView;
+    return afterOutput.output.includes("frame 1/2");
+  }, 5_000);
+  assert.ok(afterOutput.heartbeatAt > hb0, `expected heartbeatAt (${afterOutput.heartbeatAt}) > initial (${hb0}) after stdout output`);
+
+  // Wait for completion and confirm final heartbeatAt >= afterOutput.heartbeatAt
+  let finished = afterOutput;
+  await until(async () => {
+    finished = await runner.call(PLUGIN, scopeOf(root), "jobs.status", { jobId: started.jobId, waitMs: 500 }) as JobView;
+    return finished.state === "done";
+  }, 5_000);
+  assert.ok(finished.heartbeatAt >= afterOutput.heartbeatAt);
+});

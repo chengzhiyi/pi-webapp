@@ -703,6 +703,13 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           try {
             opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
             if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
+            if (opened.size > MAX_PEER_BLOB_BYTES) {
+              const handleToClose = opened.handle;
+              opened = null;
+              await handleToClose.close().catch(() => {});
+              json(res, 413, { error: "资产对象超过大小限制" });
+              return;
+            }
             const responseHeaders = {
               "Content-Type": opened.mime,
               "Content-Length": String(opened.size),
