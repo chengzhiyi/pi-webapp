@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
+import { PEER_DELEGATE_APPROVAL } from "#contracts/fleet.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { ExecuteApprovals } from "../../src/server/plugins/hosted/capabilities/execute-approvals.ts";
 import { PeerHostDelegationService } from "../../src/server/peers/peer-host-delegation.ts";
+import { buildPeerHostSnapshot, filterRemotePendingInteractions, isRemoteApprovableInteraction } from "../../src/server/peers/peer-host-snapshot.ts";
 import { InteractionAlreadyResolvedError } from "../../src/server/sessions/workspace-sessions.ts";
 import { WorkspaceRegistry, workspaceRegistryPath } from "../../src/server/workspaces/workspaces.ts";
 
@@ -330,6 +333,162 @@ test("PeerHostDelegationService.approve routes interaction and hosted_execute ap
       approvalKind: "hosted_execute",
       requestId: execApproval.id,
       allow: false,
+    }),
+    (error: { status?: number; errorCode?: string }) => {
+      assert.equal(error.status, 409);
+      assert.equal(error.errorCode, "already_resolved");
+      return true;
+    },
+  );
+});
+
+test("PEER_DELEGATE_APPROVAL is excluded from remote snapshots and rejected with 403 local_approval_required", async () => {
+  const peerConsent = makeInteraction({
+    requestId: "req-delegate-sdk",
+    sessionId: "sess-sdk",
+    pluginId: BUILTIN_IDS.peers,
+    kind: PEER_DELEGATE_APPROVAL,
+    data: { title: "Allow delegation", summary: "Run tests on Mac Mini" },
+  });
+  const peerConsentTui = makeInteraction({
+    requestId: "req-delegate-tui",
+    sessionId: "sess-tui",
+    pluginId: BUILTIN_IDS.peers,
+    kind: PEER_DELEGATE_APPROVAL,
+    data: { title: "Allow TUI delegation", summary: "Run build on Mac Mini" },
+  });
+  const terminalApproval = makeInteraction({
+    requestId: "req-term-1",
+    sessionId: "sess-sdk",
+    pluginId: BUILTIN_IDS.terminal,
+    kind: "terminal_input_approval",
+    data: { title: "Run command", summary: "npm test" },
+  });
+
+  // 1. Filtering helper & remote snapshot exclude PEER_DELEGATE_APPROVAL while keeping terminal_input_approval
+  assert.equal(isRemoteApprovableInteraction(peerConsent), false);
+  assert.equal(isRemoteApprovableInteraction(terminalApproval), true);
+  const filtered = filterRemotePendingInteractions([peerConsent, terminalApproval, peerConsentTui]);
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0]!.requestId, "req-term-1");
+  assert.equal(filtered[0]!.pluginId, BUILTIN_IDS.terminal);
+
+  const snapshot = await buildPeerHostSnapshot({
+    piWebappVersion: "0.1.68",
+    hostname: "host-a",
+    workspaces: async () => ({
+      activeId: "ws-1",
+      items: [{ id: "ws-1", path: "/work/app", title: "App" }],
+      sessions: [{ id: "sess-sdk", workspaceId: "ws-1", path: null, name: "Main", modified: "2026-12-25T00:00:00.000Z" }],
+    }),
+    pendingApprovals: () => filtered,
+    workflowJobs: () => [],
+    installedPlugins: () => [],
+  });
+  assert.equal(snapshot.pendingApprovals.length, 1);
+  assert.equal(snapshot.pendingApprovals[0]!.requestId, "req-term-1");
+  assert.equal(snapshot.sessions[0]!.pendingApprovalCount, 1);
+
+  // 2. PeerHostDelegationService.approve rejects pending PEER_DELEGATE_APPROVAL with 403 local_approval_required
+  const sdkPending = [peerConsent];
+  const tuiPending = [peerConsentTui];
+  let sdkResolveCalls = 0;
+  let tuiResolveCalls = 0;
+  const service = new PeerHostDelegationService({
+    workspaces: { list: () => [], get: () => undefined, add: async () => { throw new Error("unused"); } },
+    sessions: {
+      openDelegated: async () => { throw new Error("unused"); },
+      delegatedSessionStatus: () => null,
+      abortDelegated: async () => null,
+      pendingInteractions: () => sdkPending,
+      resolveInteraction: () => {
+        sdkResolveCalls++;
+        throw new InteractionAlreadyResolvedError();
+      },
+    },
+    foregroundInteractions: {
+      pending: (sessionId) => tuiPending.filter(item => item.sessionId === sessionId),
+      resolve: () => {
+        tuiResolveCalls++;
+        throw new Error("Interaction expired or session changed");
+      },
+    },
+    hostedApprovals: new ExecuteApprovals(),
+    ensureScratchWorkspace: async () => "/tmp/unused",
+  });
+
+  const assertLocalApprovalRequired = (error: { status?: number; errorCode?: string }) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.errorCode, "local_approval_required");
+    return true;
+  };
+
+  // SDK pending: explicit pluginId
+  await assert.rejects(
+    () => service.approve("sess-sdk", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-sdk",
+      pluginId: BUILTIN_IDS.peers,
+      allow: true,
+      value: { allow: true, trustForSession: true },
+    }),
+    assertLocalApprovalRequired,
+  );
+  // SDK pending: omitted pluginId
+  await assert.rejects(
+    () => service.approve("sess-sdk", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-sdk",
+      allow: true,
+      value: { allow: true, trustForSession: true },
+    }),
+    assertLocalApprovalRequired,
+  );
+  // TUI foreground pending: explicit pluginId
+  await assert.rejects(
+    () => service.approve("sess-tui", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-tui",
+      pluginId: BUILTIN_IDS.peers,
+      allow: true,
+      value: { allow: true, trustForSession: true },
+    }),
+    assertLocalApprovalRequired,
+  );
+  // TUI foreground pending: omitted pluginId
+  await assert.rejects(
+    () => service.approve("sess-tui", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-tui",
+      allow: true,
+    }),
+    assertLocalApprovalRequired,
+  );
+
+  assert.equal(sdkResolveCalls, 0, "SDK resolveInteraction must never be called for PEER_DELEGATE_APPROVAL");
+  assert.equal(tuiResolveCalls, 0, "foreground resolve must never be called for PEER_DELEGATE_APPROVAL");
+  assert.equal(sdkPending.length, 1, "SDK PEER_DELEGATE_APPROVAL must remain pending");
+  assert.equal(tuiPending.length, 1, "TUI PEER_DELEGATE_APPROVAL must remain pending");
+
+  // Missing / already-resolved PEER_DELEGATE_APPROVAL still returns 409 already_resolved
+  await assert.rejects(
+    () => service.approve("sess-sdk", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-missing",
+      pluginId: BUILTIN_IDS.peers,
+      allow: true,
+    }),
+    (error: { status?: number; errorCode?: string }) => {
+      assert.equal(error.status, 409);
+      assert.equal(error.errorCode, "already_resolved");
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => service.approve("sess-sdk", {
+      approvalKind: "interaction",
+      requestId: "req-delegate-missing",
+      allow: true,
     }),
     (error: { status?: number; errorCode?: string }) => {
       assert.equal(error.status, 409);

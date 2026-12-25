@@ -668,3 +668,88 @@ test("onSessionClosed clears PeerTrustStore on discard, reload, idle eviction, a
     await mock.close();
   }
 });
+
+test("reopening or reloading a persisted delegated session preserves hop<=1 without pinning it", { timeout: 15_000 }, async () => {
+  const mock = await startMockOpenAIServer();
+  const env = await setupEnv(mock.baseUrl);
+  const toolCalls: Array<{ delegated: boolean }> = [];
+  const host = new WorkspaceSessions(
+    () => {},
+    () => undefined,
+    () => false,
+    () => undefined,
+    undefined,
+    undefined,
+    ({ delegated }) => {
+      toolCalls.push({ delegated });
+      return [makeTool("peer_delegate"), makeTool("helper_tool")];
+    },
+    undefined,
+    { maxRetainedIdleSessions: 0 },
+  );
+
+  let hostReopened: WorkspaceSessions | null = null;
+  try {
+    await host.open(env.wsA, "new");
+    const reqPromise = mock.nextRequest();
+    const opened = await host.openDelegated(env.wsA, {
+      workspaceId: "ws-a",
+      title: "Persisted delegated task",
+      prompt: "run delegated task",
+      fromMachineName: "MacBook Pro",
+      parentSessionId: "parent-persist",
+    });
+    const req = await reqPromise;
+    req.finish("Finished task.");
+    await waitFor(() => host.delegatedSessionStatus(opened.sessionId)?.state === "done", 5_000, "delegated done");
+
+    const sessionFile = host.retainedSessions().find(item => item.sessionId === opened.sessionId)?.path;
+    assert.ok(sessionFile, "delegated session must persist a .jsonl file");
+
+    // 1. Activate the delegated session and reload() it in place -> peer_delegate must remain absent.
+    await host.open(env.wsA, { sessionId: opened.sessionId });
+    const callsBeforeReload = toolCalls.length;
+    await host.reload();
+    assert.deepEqual(toolCalls.slice(callsBeforeReload), [{ delegated: true }]);
+    assert.equal(host.session!.getActiveToolNames().includes("peer_delegate"), false, "reload() must keep peer_delegate disabled for delegated session");
+    assert.equal(host.session!.getActiveToolNames().includes("helper_tool"), true, "non-delegate custom tools stay active after reload()");
+
+    // Reloading dropped the in-memory runtime.delegated tracking state (not re-pinned as an active delegation).
+    assert.equal(host.delegatedSessionStatus(opened.sessionId)?.sessionId, opened.sessionId);
+    const reloadedRuntime = (host as unknown as { runtimes: Map<string, { delegated?: unknown }> }).runtimes.get(opened.sessionId)!;
+    assert.equal(reloadedRuntime.delegated, undefined, "reload() must not re-initialize runtime.delegated");
+
+    // 2. Reopen the persisted .jsonl file in a fresh WorkspaceSessions instance -> peer_delegate must stay absent and runtime.delegated stays undefined.
+    const reopenedCalls: Array<{ delegated: boolean }> = [];
+    hostReopened = new WorkspaceSessions(
+      () => {},
+      () => undefined,
+      () => false,
+      () => undefined,
+      undefined,
+      undefined,
+      ({ delegated }) => {
+        reopenedCalls.push({ delegated });
+        return [makeTool("peer_delegate"), makeTool("helper_tool")];
+      },
+      undefined,
+      { maxRetainedIdleSessions: 0 },
+    );
+    await hostReopened.open(env.wsA, { sessionFile });
+    assert.deepEqual(reopenedCalls, [{ delegated: true }]);
+    assert.equal(hostReopened.session!.getActiveToolNames().includes("peer_delegate"), false, "reopening persisted delegated .jsonl must keep peer_delegate disabled");
+    assert.equal(hostReopened.session!.getActiveToolNames().includes("helper_tool"), true, "non-delegate custom tools stay active after reopen");
+    assert.equal(hostReopened.delegatedSessionStatus(opened.sessionId), null, "reopened historical session must not populate recentDelegations");
+
+    // Historical reopened session must also be normally evictable (not pinned by runtime.delegated).
+    await hostReopened.open(env.wsB, "new");
+    assert.deepEqual(reopenedCalls, [{ delegated: true }, { delegated: false }]);
+    assert.equal(hostReopened.session!.getActiveToolNames().includes("peer_delegate"), true, "unrelated session keeps peer_delegate");
+    assert.equal(hostReopened.retainedSessions().some(item => item.sessionId === opened.sessionId), false, "reopened historical delegated session must remain normally evictable");
+  } finally {
+    await hostReopened?.dispose();
+    await host.dispose();
+    await env.cleanup();
+    await mock.close();
+  }
+});

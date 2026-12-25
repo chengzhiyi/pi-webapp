@@ -11,6 +11,7 @@ import type {
 } from "#contracts/fleet.ts";
 import type { ExecuteApproval } from "../plugins/hosted/capabilities/execute-approvals.ts";
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
+import { isRemoteApprovableInteraction } from "./peer-host-snapshot.ts";
 import {
   InteractionAlreadyResolvedError,
   type DelegatedOpenResult,
@@ -203,13 +204,27 @@ export class PeerHostDelegationService {
         .find(req => req.requestId === input.requestId && (input.pluginId === undefined || req.pluginId === input.pluginId));
       try {
         if (foregroundMatch && this.deps.foregroundInteractions) {
+          if (!isRemoteApprovableInteraction(foregroundMatch)) {
+            throw new PeerHostDelegationError(
+              "local_approval_required",
+              "Delegation consent approvals must be decided locally",
+              403,
+            );
+          }
           this.deps.foregroundInteractions.resolve(sessionId, foregroundMatch.pluginId, input.requestId, value);
           return { ok: true };
         }
-        const resolvedPluginId = input.pluginId ?? this.deps.sessions
+        const sdkMatch = this.deps.sessions
           .pendingInteractions?.()
-          .find(req => req.sessionId === sessionId && req.requestId === input.requestId)
-          ?.pluginId;
+          .find(req => req.sessionId === sessionId && req.requestId === input.requestId && (input.pluginId === undefined || req.pluginId === input.pluginId));
+        if (sdkMatch && !isRemoteApprovableInteraction(sdkMatch)) {
+          throw new PeerHostDelegationError(
+            "local_approval_required",
+            "Delegation consent approvals must be decided locally",
+            403,
+          );
+        }
+        const resolvedPluginId = input.pluginId ?? sdkMatch?.pluginId;
         if (!resolvedPluginId) {
           throw new PeerHostDelegationError("already_resolved", "Interaction already resolved or expired", 409);
         }

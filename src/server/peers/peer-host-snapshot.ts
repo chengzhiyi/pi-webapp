@@ -1,11 +1,13 @@
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import type { WorkspaceListView } from "#contracts/bridge-contract.ts";
-import type {
-  PeerHostSnapshot,
-  PeerInstalledPluginSummary,
-  PeerPendingApproval,
-  PeerSessionSummary,
+import {
+  PEER_DELEGATE_APPROVAL,
+  type PeerHostSnapshot,
+  type PeerInstalledPluginSummary,
+  type PeerPendingApproval,
+  type PeerSessionSummary,
 } from "#contracts/fleet.ts";
+import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import type { WorkflowJobView } from "#contracts/workspace-assets.ts";
 
 type WorkspaceSessionWithOptionalDelegated = WorkspaceListView["sessions"][number] & {
@@ -26,6 +28,14 @@ export interface PeerHostSnapshotDeps {
         | ReadonlyMap<string, NonNullable<PeerSessionSummary["delegated"]>>
         | Record<string, NonNullable<PeerSessionSummary["delegated"]>>
       >;
+}
+
+export function isRemoteApprovableInteraction(interaction: Pick<WebInteraction, "pluginId" | "kind">): boolean {
+  return !(interaction.pluginId === BUILTIN_IDS.peers && interaction.kind === PEER_DELEGATE_APPROVAL);
+}
+
+export function filterRemotePendingInteractions(interactions: readonly WebInteraction[]): PeerPendingApproval[] {
+  return interactions.filter(isRemoteApprovableInteraction).map(interactionToPeerApproval);
 }
 
 export function interactionToPeerApproval(interaction: WebInteraction): PeerPendingApproval {

@@ -34,7 +34,7 @@ import type { WorkflowJobService } from "../assets/workflow-job-service.ts";
 import { defaultPeerAdapterDiscoveryPath, PeerAdapterClient } from "../peers/peer-adapter-client.ts";
 import { FleetCoordinator } from "../peers/fleet-coordinator.ts";
 import { PeerHostDelegationService } from "../peers/peer-host-delegation.ts";
-import { buildPeerHostSnapshot, executeApprovalToPeerApproval, interactionToPeerApproval } from "../peers/peer-host-snapshot.ts";
+import { buildPeerHostSnapshot, executeApprovalToPeerApproval, filterRemotePendingInteractions } from "../peers/peer-host-snapshot.ts";
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
@@ -1149,9 +1149,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               workspaces: workspaceList,
               pendingApprovals: () => {
                 const tuiPending = shared.current
-                  ? (shared.interactions?.pending(shared.current.sessionManager.getSessionId()) ?? []).map(interactionToPeerApproval)
+                  ? filterRemotePendingInteractions(shared.interactions?.pending(shared.current.sessionManager.getSessionId()) ?? [])
                   : [];
-                const sdkPending = (shared.workspaceSessions?.pendingInteractions() ?? []).map(interactionToPeerApproval);
+                const sdkPending = filterRemotePendingInteractions(shared.workspaceSessions?.pendingInteractions() ?? []);
                 const executePending = (shared.hostedApprovals?.pending() ?? []).map(executeApprovalToPeerApproval);
                 return [...tuiPending, ...sdkPending, ...executePending];
               },

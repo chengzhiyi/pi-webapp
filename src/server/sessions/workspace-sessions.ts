@@ -30,7 +30,7 @@ import type { ModelNetworkDiagnostic } from "#shared/network/model-network.mjs";
 import type { HostedAgentAdapter } from "../plugins/hosted/runtime/agent-adapter.ts";
 import type { HostedScope } from "@chengzhiyi/pi-web-protocol";
 import type { PeerDelegatedSessionState } from "#contracts/fleet.ts";
-import { interactionToPeerApproval } from "../peers/peer-host-snapshot.ts";
+import { filterRemotePendingInteractions } from "../peers/peer-host-snapshot.ts";
 import {
   DELEGATED_ENTRY_TYPE,
   DELEGATED_RETENTION_MS,
@@ -478,7 +478,8 @@ export class WorkspaceSessions {
         : useSettingsDefault
           ? undefined
           : this.active?.session.model ?? this.fallbackModel();
-      const isDelegated = Boolean(delegatedSpec);
+      const persistedDelegated = delegatedSpec ?? extractDelegatedMetadata(manager.getBranch());
+      const isDelegated = Boolean(persistedDelegated);
       const rawCustomTools = typeof this.customTools === "function"
         ? await this.customTools({ delegated: isDelegated })
         : this.customTools;
@@ -639,7 +640,7 @@ export class WorkspaceSessions {
         runtime.detached.restoreTools = session.getActiveToolNames();
         session.setActiveToolsByName(READ_ONLY_TOOLS);
       }
-      if (runtime.delegated) {
+      if (isDelegated) {
         const activeTools = session.getActiveToolNames();
         if (activeTools.includes("peer_delegate")) {
           session.setActiveToolsByName(activeTools.filter(name => name !== "peer_delegate"));
@@ -921,7 +922,7 @@ export class WorkspaceSessions {
   private delegatedStatusOf(runtime: WorkspaceRuntime, options?: { clearPending?: boolean }): DelegatedStatusRecord {
     const d = runtime.delegated!;
     const sessionId = runtime.session.sessionManager.getSessionId();
-    const pendingApprovals = options?.clearPending ? [] : runtime.interactions.pending(sessionId).map(interactionToPeerApproval);
+    const pendingApprovals = options?.clearPending ? [] : filterRemotePendingInteractions(runtime.interactions.pending(sessionId));
     const state: PeerDelegatedSessionState = d.state === "running" && !d.completedAt && pendingApprovals.length > 0
       ? "awaiting_approval"
       : d.state;
