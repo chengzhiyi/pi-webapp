@@ -81,9 +81,10 @@ test("official policies keep their reviewed capabilities and design launcher met
       scene3d_inspect_world: "inspect_world",
       scene3d_look: "look",
       scene3d_bundle: "bundle",
+      scene3d_render: "render_offline",
     },
     readonlyActions: ["guide", "read", "video_handoff", "inspect_world", "look"],
-    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
+    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload", "render_status", "render_frame", "render_sequence", "render_job_status", "render_cancel"],
     checkpointActions: ["sync", "get", "list"],
     contribution: {
       entry: { label: "3D Stage", description: { zh: "3D 交互舞台、动效编排与视频导出", en: "Interactive 3D stage, motion & video export" }, kind: "workspace", category: "design" },
@@ -94,6 +95,14 @@ test("official policies keep their reviewed capabilities and design launcher met
       fileHandlers: [{ extensions: [".pi3d", ".glb"], mode: "default", panelKind: "editor" }],
     },
     browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
+    jobs: {
+      toolchain: "blender",
+      commands: ["probe", "render_frame", "render_sequence"],
+      services: [],
+      scripts: {
+        render: "dist/blender-bridge.py",
+      },
+    },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },

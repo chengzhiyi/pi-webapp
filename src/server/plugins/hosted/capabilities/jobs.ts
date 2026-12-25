@@ -8,10 +8,17 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import type { HostedScope } from "@chengzhiyi/pi-web-protocol";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { extractHostedArchive, MAX_ARCHIVE_BYTES } from "../lifecycle/archive.ts";
-import { TOOLCHAINS, type ToolchainDefinition, type ToolchainPackage, type ToolchainService } from "./toolchains.ts";
+import { regularFile, RESOURCE_LIMITS, sha256, type HostedPackage } from "../state/resources.ts";
+import { TOOLCHAINS, type ToolchainCommandContext, type ToolchainDefinition, type ToolchainPackage, type ToolchainService } from "./toolchains.ts";
 
-/** Reviewed, host-owned: which toolchain a plugin may run, which of its commands and services. */
-export interface JobsPolicy { toolchain: string; commands: readonly string[]; services: readonly string[] }
+/** Reviewed, host-owned: which toolchain a plugin may run, which of its commands, services, and integrity-checked scripts. */
+export interface JobsPolicy {
+  toolchain: string;
+  commands: readonly string[];
+  services: readonly string[];
+  /** Optional host-reviewed map of script key -> package-relative script path (verified against `resources.json` SHA-256). */
+  scripts?: Readonly<Record<string, string>>;
+}
 export interface HostedServicePortEntry {
   pluginId: string;
   service: string;
@@ -35,6 +42,10 @@ export interface JobRunnerOptions {
   browserDownloadHost?: string;
   /** Extra folders searched for system executables (ffmpeg) after PATH. */
   searchPath?: readonly string[];
+  /** Optional override for resolving a system-binary toolchain's executable (`null` forces missing, useful in tests). */
+  systemBinaries?: Readonly<Record<string, string | null>>;
+  /** Optional override for resolving host-reviewed script paths in unit tests without a full HostedPackage. */
+  resolveScript?(pluginId: string, relPath: string): Promise<string>;
   keepAliveMs?: number;
   /** A download that receives nothing for this long is retried from where it stopped (default 60 s). */
   idleMs?: number;
@@ -61,6 +72,10 @@ export interface ToolchainStatus {
   progress: { receivedBytes: number; totalBytes: number | null; package: string } | null;
   missing: string[];
   error: { code: string; message: string } | null;
+  /** Detected semantic version string for `system-binary` toolchains, when available. */
+  version?: string | null;
+  /** Platform installation hint for optional system binaries. */
+  help?: string;
 }
 interface Job {
   id: string; pluginId: string; root: string; folder: string; command: string; state: JobState; exitCode: number | null;
@@ -158,7 +173,13 @@ export class HostedJobRunner {
     await writeFile(this.servicesFile(def), JSON.stringify({ ...all, [name]: { port } }));
   }
 
-  async call(pluginId: string, scope: HostedScope, method: string, raw: unknown): Promise<unknown> {
+  async call(
+    pluginId: string,
+    scope: HostedScope,
+    method: string,
+    raw: unknown,
+    pkg?: Pick<HostedPackage, "root" | "resources">,
+  ): Promise<unknown> {
     if (this.closed) throw new HostedPluginError("hosted_unavailable", "Jobs are shutting down", { status: 503 });
     await this.loaded;
     const policy = this.options.policy(pluginId) ?? deny("No reviewed jobs policy for this plugin");
@@ -167,11 +188,15 @@ export class HostedJobRunner {
     switch (method) {
       case "toolchain.status": return this.status(toolchain);
       case "projects.list": return { projects: await this.projects(toolchain, scope) };
-      case "toolchain.prepare": { void this.ready(toolchain).catch(() => {}); return this.status(toolchain); }
+      case "toolchain.prepare": {
+        if (toolchain.kind === "system-binary") return this.status(toolchain);
+        void this.ready(toolchain).catch(() => {});
+        return this.status(toolchain);
+      }
       case "jobs.start": {
         const command = typeof input.command === "string" && policy.commands.includes(input.command) ? input.command : deny("Command is not reviewed for this plugin");
         const args = (input.args && typeof input.args === "object" && !Array.isArray(input.args) ? input.args : {}) as Record<string, unknown>;
-        const job = await this.start(pluginId, scope, toolchain, command, args, await this.folder(scope, input.folder));
+        const job = await this.start(pluginId, scope, policy, toolchain, command, args, await this.folder(scope, input.folder), pkg);
         return this.wait(job, input.waitMs);
       }
       case "jobs.status": return this.wait(this.own(pluginId, scope, input.jobId), input.waitMs);
@@ -335,7 +360,137 @@ export class HostedJobRunner {
     if (!r) { r = { state: "missing", progress: null, error: null }; this.installs.set(def.id, r); }
     return r;
   }
+  private compareSemver(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+    for (let i = 0; i < 3; i++) {
+      if (a[i]! !== b[i]!) return a[i]! - b[i]!;
+    }
+    return 0;
+  }
+  private async resolveSystemBinaryPath(def: ToolchainDefinition): Promise<string | null> {
+    const bin = def.binary;
+    if (!bin) return null;
+    if (this.options.systemBinaries && Object.hasOwn(this.options.systemBinaries, def.id)) {
+      const override = this.options.systemBinaries[def.id];
+      if (!override) return null;
+      try {
+        await access(override, constants.X_OK);
+        if ((await stat(override)).isFile()) return override;
+      } catch {
+        return null;
+      }
+      return null;
+    }
+    try {
+      return await this.executable(def, bin.executable);
+    } catch {
+      /* check platform candidates */
+    }
+    const candidates = bin.candidates?.[process.platform] ?? [];
+    for (const file of candidates) {
+      if (!file || !isAbsolute(file)) continue;
+      try {
+        await access(file, constants.X_OK);
+        if ((await stat(file)).isFile()) return file;
+      } catch {
+        /* next candidate */
+      }
+    }
+    return null;
+  }
+  private async probeSystemBinary(def: ToolchainDefinition): Promise<{
+    executable: string | null;
+    version: string | null;
+    parsedVersion: readonly [number, number, number] | null;
+    versionError: { code: string; message: string } | null;
+  }> {
+    const bin = def.binary;
+    if (!bin) return { executable: null, version: null, parsedVersion: null, versionError: { code: "toolchain_invalid", message: "Missing system binary configuration" } };
+    const executable = await this.resolveSystemBinaryPath(def);
+    if (!executable) return { executable: null, version: null, parsedVersion: null, versionError: null };
+    if (!bin.versionArgs?.length) return { executable, version: null, parsedVersion: null, versionError: null };
+    const out = await new Promise<{ code: number | null; text: string }>(done => {
+      let text = "";
+      const child = spawn(executable, [...bin.versionArgs!], { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH ?? "" }, windowsHide: true });
+      const add = (c: Buffer) => { text = (text + c.toString("utf8")).slice(-8192); };
+      child.stdout?.on("data", add);
+      child.stderr?.on("data", add);
+      const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, 10_000);
+      child.once("exit", code => { clearTimeout(timer); done({ code, text }); });
+      child.once("error", err => { clearTimeout(timer); done({ code: null, text: err.message }); });
+    });
+    if (out.code !== 0) {
+      return {
+        executable,
+        version: null,
+        parsedVersion: null,
+        versionError: { code: "toolchain_probe_failed", message: `${def.id} failed version probe (exit ${out.code ?? "error"}): ${out.text.replace(ANSI, "").trim().slice(0, 300)}` },
+      };
+    }
+    const parsed = bin.parseVersion ? bin.parseVersion(out.text) : null;
+    const version = parsed ? parsed.join(".") : null;
+    if (bin.minVersion) {
+      if (!parsed) {
+        return {
+          executable,
+          version: null,
+          parsedVersion: null,
+          versionError: { code: "toolchain_version_unsupported", message: `Could not parse ${def.id} version (requires >= ${bin.minVersion.join(".")}).` },
+        };
+      }
+      if (this.compareSemver(parsed, bin.minVersion) < 0) {
+        return {
+          executable,
+          version,
+          parsedVersion: parsed,
+          versionError: { code: "toolchain_version_unsupported", message: `${def.id} ${version} is unsupported; requires ${bin.minVersion.join(".")} or newer (${def.systemHelp}).` },
+        };
+      }
+    }
+    return { executable, version, parsedVersion: parsed, versionError: null };
+  }
+  private async resolvePolicyScripts(
+    pluginId: string,
+    policy: JobsPolicy,
+    pkg?: Pick<HostedPackage, "root" | "resources">,
+  ): Promise<ReadonlyMap<string, string>> {
+    const resolved = new Map<string, string>();
+    const entries = Object.entries(policy.scripts ?? {});
+    if (!entries.length) return resolved;
+    for (const [key, relPath] of entries) {
+      if (this.options.resolveScript) {
+        resolved.set(key, await this.options.resolveScript(pluginId, relPath));
+        continue;
+      }
+      if (!pkg) {
+        throw new HostedPluginError("capability_denied", `Verified package context is required to run reviewed script "${key}"`, { status: 403 });
+      }
+      const normalized = relPath.startsWith("./") ? relPath.slice(2) : relPath;
+      const item = pkg.resources.get(normalized);
+      if (!item) {
+        throw new HostedPluginError("capability_denied", `Reviewed script "${normalized}" is missing from verified package resources`, { status: 403 });
+      }
+      const bytes = await regularFile(pkg.root, normalized, Math.min(item.bytes, RESOURCE_LIMITS.other));
+      if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) {
+        throw new HostedPluginError("resource_changed", `Reviewed script "${normalized}" failed integrity verification`, { status: 403 });
+      }
+      resolved.set(key, resolve(pkg.root, normalized));
+    }
+    return resolved;
+  }
   private async status(def: ToolchainDefinition): Promise<ToolchainStatus> {
+    if (def.kind === "system-binary") {
+      const probed = await this.probeSystemBinary(def);
+      const missing: string[] = [];
+      if (!probed.executable && def.binary) missing.push(def.binary.executable);
+      for (const name of def.system) await this.executable(def, name).catch(() => missing.push(name));
+      if (!probed.executable) {
+        return { toolchain: def.id, state: "missing", progress: null, missing, error: null, version: null, help: def.systemHelp };
+      }
+      if (probed.versionError) {
+        return { toolchain: def.id, state: "error", progress: null, missing, error: probed.versionError, version: probed.version, help: def.systemHelp };
+      }
+      return { toolchain: def.id, state: missing.length ? "missing" : "ready", progress: null, missing, error: null, version: probed.version, help: def.systemHelp };
+    }
     const r = this.record(def);
     if (r.state === "missing" && await this.installed(def)) r.state = "ready";
     const missing: string[] = [];
@@ -468,7 +623,20 @@ export class HostedJobRunner {
     }
     return env;
   }
-  private async environment(def: ToolchainDefinition): Promise<{ node: string; entry: string; env: NodeJS.ProcessEnv }> {
+  private async environment(def: ToolchainDefinition): Promise<{ executable: string; prefixArgs: string[]; env: NodeJS.ProcessEnv }> {
+    if (def.kind === "system-binary") {
+      const probed = await this.probeSystemBinary(def);
+      if (!probed.executable) {
+        throw new HostedPluginError("toolchain_missing", `${def.binary?.executable ?? def.id} was not found on this computer (${def.systemHelp}).`, { status: 412 });
+      }
+      if (probed.versionError) {
+        throw new HostedPluginError(probed.versionError.code, probed.versionError.message, { status: 412 });
+      }
+      const env = await this.env(def);
+      const binDir = dirname(probed.executable);
+      env.PATH = [...new Set([binDir, ...(env.PATH ? env.PATH.split(delimiter) : []), ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])])].join(delimiter);
+      return { executable: probed.executable, prefixArgs: [], env };
+    }
     const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
     if (major < def.node[0] || major === def.node[0] && minor < def.node[1]) throw new HostedPluginError("toolchain_missing", `${def.id} needs Node ${def.node.join(".")} or newer; the host runs ${process.versions.node}`, { status: 412 });
     const r = this.record(def);
@@ -479,16 +647,33 @@ export class HostedJobRunner {
       throw new HostedPluginError("toolchain_not_ready", `${def.id} is being installed${status.progress ? ` (${status.progress.package}: ${Math.round(status.progress.receivedBytes / 1048576)} MB${status.progress.totalBytes ? ` of ${Math.round(status.progress.totalBytes / 1048576)} MB` : ""})` : ""}; try again shortly`, { status: 409 });
     }
     const modules = await this.ready(def);
-    return { node: process.execPath, entry: join(modules, def.entry), env: await this.env(def) };
+    return { executable: process.execPath, prefixArgs: [join(modules, def.entry)], env: await this.env(def) };
   }
 
   // ── jobs ────────────────────────────────────────────────────────────────────────────────────────
-  private async start(pluginId: string, scope: HostedScope, def: ToolchainDefinition, command: string, args: Record<string, unknown>, folder: string): Promise<Job> {
+  private async start(
+    pluginId: string,
+    scope: HostedScope,
+    policy: JobsPolicy,
+    def: ToolchainDefinition,
+    command: string,
+    args: Record<string, unknown>,
+    folder: string,
+    pkg?: Pick<HostedPackage, "root" | "resources">,
+  ): Promise<Job> {
     const spec = def.commands[command] ?? deny("Unknown command");
-    const argv = spec.argv(args);
+    const verifiedScripts = await this.resolvePolicyScripts(pluginId, policy, pkg);
+    const cmdCtx: ToolchainCommandContext = {
+      script: (key: string) => {
+        const resolvedPath = verifiedScripts.get(key);
+        if (!resolvedPath) deny(`Script "${key}" is not reviewed for this plugin`);
+        return resolvedPath!;
+      },
+    };
+    const argv = spec.argv(args, cmdCtx);
     const running = [...this.jobs.values()].filter(j => j.pluginId === pluginId && j.command === command && j.state === "running").length;
     if (running >= spec.concurrency) throw new HostedPluginError("job_busy", `A ${command} job is already running`, { status: 409 });
-    const { node, entry, env } = await this.environment(def);
+    const { executable, prefixArgs, env } = await this.environment(def);
     // Studio merges an outside write with the person's edits when it settles the project: before anything reads it.
     for (const svc of Object.values(def.services)) await svc.settle(this.home(def), folder);
     let finish!: () => void;
@@ -496,7 +681,7 @@ export class HostedJobRunner {
     const started = Date.now();
     const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started, ended: null, lastActivityAt: started, child: null, done, finish };
     this.jobs.set(job.id, job);
-    const child = spawn(node, [entry, ...argv], { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
+    const child = spawn(executable, [...prefixArgs, ...argv], { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
     job.child = child;
     const append = (chunk: Buffer) => {
       job.lastActivityAt = Date.now();
@@ -536,7 +721,18 @@ export class HostedJobRunner {
   }
   private snapshot(job: Job): JobView {
     const lines = job.output.split(/\r?\n|\r/).map(l => l.trim()).filter(Boolean);
-    const progress = [...lines].reverse().find(l => /\d+\/\d+ frames|left$/.test(l)) ?? null;
+    const def = this.toolchains.get(this.options.policy(job.pluginId)?.toolchain ?? "");
+    const customProgress = def?.commands[job.command]?.progress;
+    let progress: string | null = null;
+    if (customProgress) {
+      for (let idx = lines.length - 1; idx >= 0; idx--) {
+        const hit = customProgress(lines[idx]!);
+        if (hit) { progress = hit; break; }
+      }
+    }
+    if (!progress) {
+      progress = [...lines].reverse().find(l => /\d+\/\d+ frames|left$/.test(l)) ?? null;
+    }
     return { jobId: job.id, command: job.command, state: job.state, exitCode: job.exitCode, output: redact(job.output), progress, elapsedMs: (job.ended ?? Date.now()) - job.started, heartbeatAt: job.lastActivityAt, folder: relative(job.root, job.folder) || "." };
   }
   /** What the finished command reports: images read back (bounded, re-encoded smaller when needed), files as workspace paths. */
@@ -553,7 +749,10 @@ export class HostedJobRunner {
       const real = await inside(path);
       if (!real) continue;
       let bytes: Buffer = await readFile(real), mimeType = "image/png";
-      if (bytes.length > MAX_IMAGE_BYTES) { bytes = await this.smaller(def, real); mimeType = "image/jpeg"; }
+      if (bytes.length > MAX_IMAGE_BYTES) {
+        const shrunk = await this.smaller(def, real).catch(() => null);
+        if (shrunk) { bytes = shrunk; mimeType = "image/jpeg"; }
+      }
       if (bytes.length <= MAX_IMAGE_BYTES) view.images.push({ path: relative(job.root, real), mimeType, data: bytes.toString("base64") });
     }
     view.files = [];
@@ -573,9 +772,10 @@ export class HostedJobRunner {
   /** Starts (or reuses) the toolchain's service for a folder, on the host's kept port, and keeps it alive while the host runs. */
   private async ensure(pluginId: string, scope: HostedScope, def: ToolchainDefinition, name: string, folder: string) {
     const svc: ToolchainService = def.services[name] ?? deny("Unknown service");
+    const policy = this.options.policy(pluginId) ?? deny("No reviewed jobs policy for this plugin");
     const key = `${def.id}:${name}`;
     const root = await realpath(scope.cwd);
-    const job = await this.start(pluginId, scope, def, svc.start, { folder: relative(root, folder) || "." }, root);
+    const job = await this.start(pluginId, scope, policy, def, svc.start, { folder: relative(root, folder) || "." }, root);
     const view = await this.wait(job, MAX_WAIT_MS);
     const address = svc.address(job.output);
     const service = this.services.get(key)!;

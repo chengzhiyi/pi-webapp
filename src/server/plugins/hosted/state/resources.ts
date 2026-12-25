@@ -9,7 +9,7 @@ export const RESOURCE_LIMITS = { files: 4096, total: 128 * 1024 * 1024, js: 16 *
 const mimeByExtension: Record<string, string[]> = {
   js: ["text/javascript", "application/javascript"], mjs: ["text/javascript", "application/javascript"], cjs: ["text/javascript", "application/javascript"], css: ["text/css"],
   html: ["text/html"], json: ["application/json"], woff2: ["font/woff2"], woff: ["font/woff"],
-  png: ["image/png"], svg: ["image/svg+xml"], txt: ["text/plain"],
+  png: ["image/png"], svg: ["image/svg+xml"], txt: ["text/plain"], py: ["text/x-python", "text/plain"],
   ttf: ["font/ttf"], otf: ["font/otf"], wasm: ["application/wasm"],
 };
 export interface HostedPackage {
@@ -123,8 +123,8 @@ export async function hostedAsset(pkg: HostedPackage, encodedPath: string, diges
   try { path = decodeURIComponent(encodedPath); } catch { return null; }
   if (!hostedAssetPath(`./${path}`)) return null;
   const item = pkg.resources.get(path);
-  // Backend entries are verified but never served to the browser.
-  if (!item || path === pkg.manifest.backend.entry.slice(2)) return null;
+  // Backend entries and host-executed scripts are verified but never served to the browser.
+  if (!item || path === pkg.manifest.backend.entry.slice(2) || path.endsWith(".py")) return null;
   const bytes = await regularFile(pkg.root, path, item.bytes);
   if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) throw new HostedPluginError("resource_changed", "Installed resource integrity mismatch");
   return { bytes, mime: item.mime };

@@ -1,0 +1,315 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { HostedJobRunner, type JobsPolicy, type JobView, type ToolchainStatus } from "../../src/server/plugins/hosted/capabilities/jobs.ts";
+import { BLENDER, parseBlenderVersion } from "../../src/server/plugins/hosted/capabilities/toolchains/blender.ts";
+import { parseCatalog } from "../../src/server/plugins/hosted/catalog/catalog-schema.ts";
+import { OFFICIAL_ENTRIES } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
+import { hostedAsset, type HostedPackage } from "../../src/server/plugins/hosted/state/resources.ts";
+
+const PLUGIN = "@chengzhiyi/pi-3d";
+const scopeOf = (cwd: string) => ({ cwd, sessionId: "s1", workspaceId: "w1" });
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
+
+async function makeFakeBlender(dir: string, versionText: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const binPath = join(dir, "fake-blender");
+  const script = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const argv = process.argv.slice(2);
+if (argv.includes("--version")) {
+  console.log(${JSON.stringify(versionText)});
+  process.exit(0);
+}
+const sepIdx = argv.indexOf("--");
+const pre = sepIdx >= 0 ? argv.slice(0, sepIdx) : argv;
+const post = sepIdx >= 0 ? argv.slice(sepIdx + 1) : [];
+const pyIdx = pre.indexOf("--python");
+const scriptPath = pyIdx >= 0 ? pre[pyIdx + 1] : null;
+const getArg = (flag) => {
+  const i = post.indexOf(flag);
+  return i >= 0 ? post[i + 1] : undefined;
+};
+const mode = getArg("--mode");
+if (getArg("--scene") === "sleep.pi3d") {
+  console.log("PI3D_PROGRESS frame 1/10 (10%)");
+  setTimeout(() => {}, 60000);
+  return;
+}
+if (mode === "frame") {
+  const out = getArg("--output");
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, Buffer.from(${JSON.stringify(PNG.toString("base64"))}, "base64"));
+  console.log("PI3D_PROGRESS frame 1/1 (100%)");
+  console.log("PI3D_OUTPUT_IMAGE " + out);
+  console.log("PI3D_OUTPUT_IMAGE ../outside.png");
+  console.log("PI3D_OUTPUT_FILE " + out);
+  console.log("SCRIPT_USED " + scriptPath);
+  console.log("ARGV_JSON " + JSON.stringify({ pre, post, envKeys: Object.keys(process.env) }));
+  process.exit(0);
+}
+if (mode === "sequence") {
+  const outDir = getArg("--output-dir");
+  const mp4 = getArg("--mp4-output");
+  fs.mkdirSync(outDir, { recursive: true });
+  const framePath = path.join(outDir, "frame_0001.png");
+  fs.writeFileSync(framePath, Buffer.from(${JSON.stringify(PNG.toString("base64"))}, "base64"));
+  console.log("PI3D_PROGRESS frame 1/2 (50%)");
+  console.log("PI3D_OUTPUT_IMAGE " + framePath);
+  if (mp4) {
+    fs.mkdirSync(path.dirname(mp4), { recursive: true });
+    fs.writeFileSync(mp4, Buffer.from("fake-mp4"));
+    console.log("PI3D_OUTPUT_FILE " + mp4);
+  }
+  process.exit(0);
+}
+console.error("Unexpected invocation: " + JSON.stringify(argv));
+process.exit(2);
+`;
+  await writeFile(binPath, script, "utf8");
+  await chmod(binPath, 0o755);
+  return binPath;
+}
+
+async function makeVerifiedPackage(root: string, scriptContent: string): Promise<HostedPackage> {
+  await mkdir(join(root, "dist"), { recursive: true });
+  const scriptBytes = Buffer.from(scriptContent, "utf8");
+  await writeFile(join(root, "dist", "blender-bridge.py"), scriptBytes);
+  const hash = createHash("sha256").update(scriptBytes).digest("hex");
+  return {
+    id: PLUGIN,
+    version: "0.1.14",
+    root,
+    digest: "d".repeat(64),
+    manifest: {
+      apiVersion: 2,
+      hostRange: ">=0.1.0",
+      runtimeProtocol: 1,
+      backend: { entry: "./dist/runtime.js" },
+      frontend: { document: "./dist/frame.html", controller: "./dist/controller.html" },
+      resourcesManifest: "./dist/resources.json",
+      dataSchemaVersion: 1,
+      supportedDataSchemas: [1],
+      capabilities: ["state", "workspace", "jobs"],
+    },
+    resources: new Map([
+      ["dist/blender-bridge.py", { path: "dist/blender-bridge.py", bytes: scriptBytes.length, sha256: hash, mime: "text/x-python" }],
+    ]),
+  };
+}
+
+test("parseBlenderVersion parses Blender 4.2+ and 5.x version output", () => {
+  assert.deepEqual(parseBlenderVersion("Blender 4.2.3\n\tbuild date: 2024-10-14"), [4, 2, 3]);
+  assert.deepEqual(parseBlenderVersion("Blender 5.3.1\n\tbuild date: 2026-12-08"), [5, 3, 1]);
+  assert.deepEqual(parseBlenderVersion("Blender 4.5"), [4, 5, 0]);
+  assert.equal(parseBlenderVersion("Not blender"), null);
+});
+
+test("blender system-binary toolchain: missing, unsupported version, integrity-checked bridge script, injection rejection, cancel & outputs", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-jobs-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+  await mkdir(join(root, "outside"), { recursive: true });
+  await symlink(join(root, "outside"), join(workspace, "link"));
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_frame", "render_sequence"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const pkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+
+  // 1. Missing Blender: graceful status + install help, never triggers npm download
+  const missingRunner = new HostedJobRunner({
+    root: join(root, "tc-missing"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: null },
+  });
+  t.after(() => missingRunner.dispose());
+  const missingStatus = (await missingRunner.call(PLUGIN, scopeOf(workspace), "toolchain.status", {}, pkg)) as ToolchainStatus;
+  assert.equal(missingStatus.state, "missing");
+  assert.deepEqual(missingStatus.missing, ["blender"]);
+  assert.equal(missingStatus.version, null);
+  assert.match(missingStatus.help ?? "", /brew install --cask blender/);
+  await assert.rejects(
+    missingRunner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "probe", waitMs: 5000 }, pkg),
+    (e: { code?: string }) => e.code === "toolchain_missing",
+  );
+
+  // 2. Outdated Blender (< 4.2): rejected cleanly with toolchain_version_unsupported
+  const oldBin = await makeFakeBlender(join(root, "bin-old"), "Blender 3.6.5\n");
+  const oldRunner = new HostedJobRunner({
+    root: join(root, "tc-old"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: oldBin },
+  });
+  t.after(() => oldRunner.dispose());
+  const oldStatus = (await oldRunner.call(PLUGIN, scopeOf(workspace), "toolchain.status", {}, pkg)) as ToolchainStatus;
+  assert.equal(oldStatus.state, "error");
+  assert.equal(oldStatus.version, "3.6.5");
+  assert.equal(oldStatus.error?.code, "toolchain_version_unsupported");
+  await assert.rejects(
+    oldRunner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "probe", waitMs: 5000 }, pkg),
+    (e: { code?: string }) => e.code === "toolchain_version_unsupported",
+  );
+
+  // 3. Ready Blender (>= 4.2): runs reviewed render_frame & render_sequence with integrity-checked script
+  await mkdir(join(root, "bin-ok"), { recursive: true });
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n\tbuild platform: Darwin\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+  const okStatus = (await runner.call(PLUGIN, scopeOf(workspace), "toolchain.status", {}, pkg)) as ToolchainStatus;
+  assert.equal(okStatus.state, "ready");
+  assert.equal(okStatus.version, "5.3.1");
+  assert.deepEqual(okStatus.missing, []);
+
+  // Hosted asset route must never expose .py scripts to browser frames
+  assert.equal(await hostedAsset(pkg, "dist/blender-bridge.py", pkg.digest), null);
+
+  // Valid frame render
+  process.env.PI_SECRET_LEAK_TEST = "secret-value";
+  const frameView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: {
+        scene: "scenes/demo.pi3d",
+        output: "scenes/demo.png",
+        engine: "cycles",
+        width: 640,
+        height: 360,
+        samples: 16,
+        time: 1.25,
+        // Extra untrusted fields must be ignored (never injected as --python-expr or script path)
+        pythonExpr: "import os; os.system('id')",
+        script: "/tmp/evil.py",
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  delete process.env.PI_SECRET_LEAK_TEST;
+
+  assert.equal(frameView.state, "done", frameView.output);
+  assert.equal(frameView.progress, "frame 1/1 (100%)");
+  assert.equal(frameView.images?.length, 1);
+  assert.equal(frameView.images?.[0]?.path, "scenes/demo.png");
+  assert.deepEqual(frameView.files, ["scenes/demo.png"]);
+  assert.match(frameView.output, /SCRIPT_USED .*dist\/blender-bridge\.py/);
+  const argvLine = frameView.output.split("\n").find(l => l.startsWith("ARGV_JSON "));
+  assert.ok(argvLine);
+  const parsed = JSON.parse(argvLine!.slice("ARGV_JSON ".length)) as { pre: string[]; post: string[]; envKeys: string[] };
+  assert.ok(parsed.pre.includes("--background"));
+  assert.ok(parsed.pre.includes("--factory-startup"));
+  assert.ok(parsed.pre.includes("--disable-autoexec"));
+  assert.ok(!parsed.pre.includes("--python-expr"));
+  assert.ok(!parsed.post.some(a => a.includes("evil.py") || a.includes("os.system")));
+  assert.ok(!parsed.envKeys.includes("PI_SECRET_LEAK_TEST"));
+
+  // Valid sequence render
+  const seqView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_sequence",
+      args: {
+        scene: "scenes/demo.pi3d",
+        outputDir: "scenes/frames",
+        mp4Output: "scenes/demo.mp4",
+        engine: "eevee",
+        width: 640,
+        height: 360,
+        fps: 24,
+        startTime: 0,
+        endTime: 1,
+        samples: 8,
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(seqView.state, "done", seqView.output);
+  assert.equal(seqView.images?.[0]?.path, "scenes/frames/frame_0001.png");
+  assert.deepEqual(seqView.files, ["scenes/demo.mp4"]);
+
+  // 4. Security edges: path traversal, bad extensions, leading dashes, symlink folder escape, unreviewed command/plugin
+  for (const badArgs of [
+    { scene: "../escape.pi3d", output: "scenes/out.png" },
+    { scene: "/etc/passwd.pi3d", output: "scenes/out.png" },
+    { scene: "-evil.pi3d", output: "scenes/out.png" },
+    { scene: "scenes/evil.py", output: "scenes/out.png" },
+    { scene: "scenes/demo.pi3d", output: "../escape.png" },
+    { scene: "scenes/demo.pi3d", output: "scenes/out.py" },
+    { scene: "scenes/demo.pi3d", output: "scenes/out.png", engine: "python" },
+    { scene: "scenes/demo.pi3d", output: "scenes/out.png", width: 99999 },
+  ]) {
+    await assert.rejects(
+      runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "render_frame", args: badArgs, waitMs: 5000 }, pkg),
+      (e: { code?: string }) => e.code === "invalid_input",
+      JSON.stringify(badArgs),
+    );
+  }
+  await assert.rejects(
+    runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "render_frame", folder: "link", args: { scene: "demo.pi3d", output: "out.png" } }, pkg),
+    /workspace|folder/i,
+  );
+  await assert.rejects(
+    runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "arbitrary_exec" }, pkg),
+    /not reviewed/i,
+  );
+  await assert.rejects(
+    runner.call("@other/plugin", scopeOf(workspace), "jobs.start", { command: "probe" }, pkg),
+    /No reviewed jobs policy/i,
+  );
+
+  // 5. Missing verified package or tampered script on disk must be rejected before spawning Blender
+  await assert.rejects(
+    runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "render_frame", args: { scene: "scenes/demo.pi3d", output: "scenes/out.png" } }),
+    (e: { code?: string }) => e.code === "capability_denied",
+  );
+  await writeFile(join(pkgRoot, "dist", "blender-bridge.py"), "# tampered!\n", "utf8");
+  await assert.rejects(
+    runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "render_frame", args: { scene: "scenes/demo.pi3d", output: "scenes/out.png" } }, pkg),
+    (e: { code?: string }) => e.code === "resource_changed",
+  );
+
+  // Restore clean script for cancellation test
+  await writeFile(join(pkgRoot, "dist", "blender-bridge.py"), "# verified blender bridge\n", "utf8");
+  const running = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    { command: "render_frame", args: { scene: "sleep.pi3d", output: "scenes/sleep.png" } },
+    pkg,
+  )) as JobView;
+  assert.equal(running.state, "running");
+  assert.equal(runner.hasActiveJobs(), true);
+  const cancelled = (await runner.call(PLUGIN, scopeOf(workspace), "jobs.cancel", { jobId: running.jobId }, pkg)) as JobView;
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(runner.hasActiveJobs(), false);
+});
+
+test("catalog-schema rejects invalid jobs.scripts paths", () => {
+  const source = structuredClone(OFFICIAL_ENTRIES.find(e => e.id === PLUGIN)!) as unknown as Record<string, unknown>;
+  const policy = source.policy as Record<string, unknown>;
+  const jobs = policy.jobs as Record<string, unknown>;
+  jobs.scripts = { render: "../outside.py" };
+  assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), /jobs\.scripts\.render/);
+  jobs.scripts = { render: "dist/not-python.js" };
+  assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), /jobs\.scripts\.render/);
+  assert.equal(BLENDER.id, "blender");
+});
