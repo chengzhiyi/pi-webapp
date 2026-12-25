@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceRegistry, ensureScratchWorkspaceDirectory, scratchWorkspacePath } from "../../src/server/workspaces/workspaces.ts";
@@ -72,5 +72,34 @@ test("ensures a dedicated canonical scratch workspace directory for quick chats"
     assert.equal(registry.list().length, 1);
   } finally {
     await rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("flush waits for in-flight mutations including their async path validation and ignores rejected operations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-workspaces-flush-"));
+  try {
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await Promise.all([mkdir(first), mkdir(second)]);
+    const file = join(root, "registry", "workspaces.json");
+    const registry = new WorkspaceRegistry(file);
+    await registry.load();
+    await registry.flush();
+
+    // Launch mutations without awaiting them; flush must drain even operations still in realpath/stat.
+    const pendingAdd = registry.add(first);
+    const pendingDiscover = registry.discover([second]);
+    const pendingRemove = registry.remove("missing-id");
+    pendingRemove.catch(() => {});
+
+    await registry.flush();
+
+    const saved = JSON.parse(await readFile(file, "utf8")) as { items: Array<{ path: string }> };
+    assert.deepEqual(new Set(saved.items.map((item) => item.path)), new Set([await realpath(first), await realpath(second)]));
+    await pendingAdd;
+    await pendingDiscover;
+    await assert.rejects(pendingRemove, /工作区不存在/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

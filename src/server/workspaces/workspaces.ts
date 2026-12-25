@@ -31,6 +31,7 @@ export class WorkspaceRegistry {
   private items: WorkspaceView[] = [];
   private hiddenPaths: string[] = [];
   private mutationChain: Promise<void> = Promise.resolve();
+  private readonly pending = new Set<Promise<void>>();
   private readonly file: string;
 
   constructor(file: string) { this.file = file; }
@@ -59,55 +60,59 @@ export class WorkspaceRegistry {
 
   get(id: string): WorkspaceView | undefined { return this.items.find((item) => item.id === id); }
 
-  async add(path: string, create = false): Promise<WorkspaceView> {
-    if (!isAbsolute(path) || path.includes("\0")) throw new Error("请输入完整的目录路径");
-    if (create) await mkdir(path, { recursive: true });
-    const canonical = await realpath(path);
-    if (!(await stat(canonical)).isDirectory()) throw new Error("路径不是目录");
-    return this.mutate(async () => {
-      const hiddenPaths = this.hiddenPaths.filter((item) => item !== canonical);
-      const existing = this.items.find((item) => item.path === canonical);
-      if (existing) {
-        if (hiddenPaths.length !== this.hiddenPaths.length) {
-          await this.save(this.items, hiddenPaths);
-          this.hiddenPaths = hiddenPaths;
+  add(path: string, create = false): Promise<WorkspaceView> {
+    return this.track((async () => {
+      if (!isAbsolute(path) || path.includes("\0")) throw new Error("请输入完整的目录路径");
+      if (create) await mkdir(path, { recursive: true });
+      const canonical = await realpath(path);
+      if (!(await stat(canonical)).isDirectory()) throw new Error("路径不是目录");
+      return this.mutate(async () => {
+        const hiddenPaths = this.hiddenPaths.filter((item) => item !== canonical);
+        const existing = this.items.find((item) => item.path === canonical);
+        if (existing) {
+          if (hiddenPaths.length !== this.hiddenPaths.length) {
+            await this.save(this.items, hiddenPaths);
+            this.hiddenPaths = hiddenPaths;
+          }
+          return existing;
         }
-        return existing;
-      }
-      const workspace = { id: randomUUID(), path: canonical, title: basename(canonical) || canonical };
-      const next = [workspace, ...this.items];
-      await this.save(next, hiddenPaths);
-      this.items = next;
-      this.hiddenPaths = hiddenPaths;
-      return workspace;
-    });
+        const workspace = { id: randomUUID(), path: canonical, title: basename(canonical) || canonical };
+        const next = [workspace, ...this.items];
+        await this.save(next, hiddenPaths);
+        this.items = next;
+        this.hiddenPaths = hiddenPaths;
+        return workspace;
+      });
+    })());
   }
 
   /** Add directories found in Pi's saved sessions without undoing sidebar removals. */
-  async discover(paths: string[]): Promise<void> {
-    const canonical = (await Promise.all([...new Set(paths)].filter(isAbsolute).map(async (path) => {
-      try {
-        const resolved = await realpath(path);
-        return (await stat(resolved)).isDirectory() ? resolved : null;
-      } catch { return null; }
-    }))).filter((path): path is string => path !== null);
-    await this.mutate(async () => {
-      const known = new Set([...this.items.map((item) => item.path), ...this.hiddenPaths]);
-      const added: WorkspaceView[] = [];
-      for (const path of canonical) {
-        if (known.has(path)) continue;
-        known.add(path);
-        added.push({ id: randomUUID(), path, title: basename(path) || path });
-      }
-      if (added.length === 0) return;
-      const next = [...this.items, ...added];
-      await this.save(next, this.hiddenPaths);
-      this.items = next;
-    });
+  discover(paths: string[]): Promise<void> {
+    return this.track((async () => {
+      const canonical = (await Promise.all([...new Set(paths)].filter(isAbsolute).map(async (path) => {
+        try {
+          const resolved = await realpath(path);
+          return (await stat(resolved)).isDirectory() ? resolved : null;
+        } catch { return null; }
+      }))).filter((path): path is string => path !== null);
+      await this.mutate(async () => {
+        const known = new Set([...this.items.map((item) => item.path), ...this.hiddenPaths]);
+        const added: WorkspaceView[] = [];
+        for (const path of canonical) {
+          if (known.has(path)) continue;
+          known.add(path);
+          added.push({ id: randomUUID(), path, title: basename(path) || path });
+        }
+        if (added.length === 0) return;
+        const next = [...this.items, ...added];
+        await this.save(next, this.hiddenPaths);
+        this.items = next;
+      });
+    })());
   }
 
-  async remove(id: string): Promise<void> {
-    await this.mutate(async () => {
+  remove(id: string): Promise<void> {
+    return this.track(this.mutate(async () => {
       const workspace = this.get(id);
       if (!workspace) throw new Error("工作区不存在");
       const next = this.items.filter((item) => item.id !== id);
@@ -115,7 +120,24 @@ export class WorkspaceRegistry {
       await this.save(next, hiddenPaths);
       this.items = next;
       this.hiddenPaths = hiddenPaths;
+    }));
+  }
+
+  /** Wait for every in-flight mutation (including async path validation) to settle. */
+  async flush(): Promise<void> {
+    while (this.pending.size > 0) {
+      await Promise.all([...this.pending]);
+    }
+    await this.mutationChain;
+  }
+
+  private track<T>(operation: Promise<T>): Promise<T> {
+    let done!: Promise<void>;
+    done = operation.then(() => {}, () => {}).finally(() => {
+      this.pending.delete(done);
     });
+    this.pending.add(done);
+    return operation;
   }
 
   private mutate<T>(action: () => Promise<T>): Promise<T> {

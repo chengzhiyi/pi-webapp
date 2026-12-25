@@ -853,6 +853,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
         shared.activeWorkspaceId = workspace.id;
         await publishWorkspaces();
       }).catch((error: unknown) => {
+        if (shared.tuiGeneration !== generation) return;
         shared.bridge?.publish({ type: "error", message: error instanceof Error ? error.message : "无法注册当前工作区", errorCode: "unexpected_error", errorId: shared.bridge.reportError?.(error, { stage: "workspace_register" }) });
       });
     }
@@ -981,6 +982,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (shared.warmupTimer) { clearTimeout(shared.warmupTimer); shared.warmupTimer = null; }
     if (bridge) await bridge.close();
     else await telemetry?.close();
+    const workspaces = shared.workspaces;
+    shared.workspaces = null;
+    await workspaces?.flush();
   });
 
   const openWeb = async (ctx: ExtensionContext | ExtensionCommandContext): Promise<void> => {
