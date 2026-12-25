@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access } from "node:fs/promises";
+import { access, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
@@ -226,20 +226,58 @@ export class HostedPluginIntegration {
         if (local) return local;
         return assets ? assets.openRemoteAssetStream(scope.cwd, scope.workspaceId, relativePath) : null;
       },
+      checkWorkspaceBlobs: async (sha256s, sessionId) => {
+        const assets = this.options.capabilities?.assets;
+        if (!assets) throw new HostedPluginError("hosted_unavailable", "Workspace assets service is unavailable", { status: 503 });
+        if (sessionId) {
+          const scope = this.scope(sessionId);
+          return assets.checkBlobs(scope.cwd, sha256s);
+        }
+        if (assets.hasRemoteCas) {
+          return assets.checkRemoteJobBlobs(sha256s);
+        }
+        const scope = this.options.scheduledScope?.("host") ?? null;
+        if (scope) return assets.checkBlobs(scope.cwd, sha256s);
+        return assets.checkRemoteJobBlobs(sha256s);
+      },
       openWorkspaceBlob: async (sha256, sessionId) => {
         const assets = this.options.capabilities?.assets;
         if (!assets) return null;
-        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
-        if (!scope) return null;
-        const handle = await assets.ensureBlobAvailable(scope.cwd, scope.workspaceId, sha256);
-        if (!handle) return null;
-        const info = await handle.stat();
-        return { handle, size: info.size, mime: "application/octet-stream" };
+        const toStream = async (handle: FileHandle | null) => {
+          if (!handle) return null;
+          try {
+            const info = await handle.stat();
+            return { handle, size: info.size, mime: "application/octet-stream" };
+          } catch (error) {
+            await handle.close().catch(() => {});
+            throw error;
+          }
+        };
+        if (sessionId) {
+          const scope = this.scope(sessionId);
+          const handle = (await assets.ensureBlobAvailable(scope.cwd, scope.workspaceId, sha256))
+            ?? (await assets.openRemoteJobBlob(sha256));
+          return toStream(handle);
+        }
+        let handle = await assets.openRemoteJobBlob(sha256);
+        if (!handle) {
+          const scope = this.options.scheduledScope?.("host") ?? null;
+          if (scope) handle = await assets.ensureBlobAvailable(scope.cwd, scope.workspaceId, sha256);
+        }
+        return toStream(handle);
       },
       putWorkspaceBlob: async (sha256, sessionId, bytes) => {
         const assets = this.options.capabilities?.assets;
         if (!assets) throw new HostedPluginError("hosted_unavailable", "Workspace assets service is unavailable", { status: 503 });
-        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (sessionId) {
+          const scope = this.scope(sessionId);
+          await assets.putCasBlob(scope.cwd, sha256, bytes);
+          return { ok: true, sha256, bytes: bytes.length };
+        }
+        if (assets.hasRemoteCas) {
+          return assets.putRemoteJobBlob(sha256, bytes);
+        }
+        const scope = this.options.scheduledScope?.("host") ?? null;
         if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
         await assets.putCasBlob(scope.cwd, sha256, bytes);
         return { ok: true, sha256, bytes: bytes.length };

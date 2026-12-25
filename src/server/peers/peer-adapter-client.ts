@@ -20,18 +20,23 @@ import type {
   PeerWebappState,
 } from "#contracts/fleet.ts";
 import type { WorkspaceView } from "#contracts/bridge-contract.ts";
-import type {
-  PeerAdapterBlobFetchInput,
-  PeerAdapterContract,
-  PeerAdapterJobDispatchInput,
-  PeerAdapterPeer,
-  PeerAdapterRemoteOpenInput,
-  PeerAdapterRemoteOpenResult,
-  WorkflowJobView,
+import {
+  MAX_PEER_BLOB_BYTES,
+  type PeerAdapterBlobCheckResult,
+  type PeerAdapterBlobFetchInput,
+  type PeerAdapterBlobPushInput,
+  type PeerAdapterBlobPushResult,
+  type PeerAdapterContract,
+  type PeerAdapterJobDispatchInput,
+  type PeerAdapterPeer,
+  type PeerAdapterRemoteOpenInput,
+  type PeerAdapterRemoteOpenResult,
+  type WorkflowJobView,
 } from "#contracts/workspace-assets.ts";
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const MAX_BLOB_CHECK_BATCH = 1024;
 const ERROR_CODE_RE = /^[\w.-]{1,80}$/;
 const VALID_WEBAPP_STATES = new Set<PeerWebappState>(["running", "stopped", "legacy", "unreachable"]);
 const VALID_DELEGATED_STATES = new Set<PeerDelegatedSessionState>(["running", "awaiting_approval", "done", "failed", "aborted"]);
@@ -395,7 +400,14 @@ export class PeerAdapterClient implements PeerAdapterContract {
       method: "POST",
       body: JSON.stringify(input),
     });
+    const declaredLength = Number(res.headers.get("content-length") ?? 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_PEER_BLOB_BYTES) {
+      throw new HostedPluginError("file_too_large", `Fetched blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > MAX_PEER_BLOB_BYTES) {
+      throw new HostedPluginError("file_too_large", `Fetched blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
+    }
     const actual = createHash("sha256").update(bytes).digest("hex");
     if (actual !== input.sha256) {
       throw new HostedPluginError("integrity_error", `Fetched blob sha256 mismatch (expected ${input.sha256}, got ${actual})`, { status: 422 });
@@ -403,10 +415,92 @@ export class PeerAdapterClient implements PeerAdapterContract {
     return { bytes };
   }
 
+  async checkBlobs(peerId: string, sha256s: string[]): Promise<PeerAdapterBlobCheckResult> {
+    if (typeof peerId !== "string" || !peerId.trim()) {
+      throw new HostedPluginError("invalid_input", "Invalid peerId", { status: 400 });
+    }
+    if (!Array.isArray(sha256s) || sha256s.length > MAX_BLOB_CHECK_BATCH) {
+      throw new HostedPluginError("invalid_input", `Blob check batch must contain at most ${MAX_BLOB_CHECK_BATCH} digests`, { status: 400 });
+    }
+    for (const digest of sha256s) {
+      if (typeof digest !== "string" || !SHA256_RE.test(digest)) {
+        throw new HostedPluginError("invalid_input", "Invalid blob sha256", { status: 400 });
+      }
+    }
+    const res = await this.request("/peer-adapter/blobs/check", {
+      method: "POST",
+      body: JSON.stringify({ peerId, sha256s }),
+    });
+    const body: unknown = await res.json();
+    if (
+      !isRecord(body)
+      || !Array.isArray(body.missing)
+      || !body.missing.every((digest): digest is string => typeof digest === "string" && SHA256_RE.test(digest))
+    ) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid blob check payload",
+        { status: 502 },
+      );
+    }
+    return { missing: body.missing };
+  }
+
+  async pushBlob(input: PeerAdapterBlobPushInput): Promise<PeerAdapterBlobPushResult> {
+    if (typeof input.peerId !== "string" || !input.peerId.trim()) {
+      throw new HostedPluginError("invalid_input", "Invalid peerId", { status: 400 });
+    }
+    if (!SHA256_RE.test(input.sha256)) {
+      throw new HostedPluginError("invalid_input", "Invalid blob sha256", { status: 400 });
+    }
+    if (input.bytes.byteLength > MAX_PEER_BLOB_BYTES) {
+      throw new HostedPluginError("file_too_large", `Blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
+    }
+    const actual = createHash("sha256").update(input.bytes).digest("hex");
+    if (actual !== input.sha256) {
+      throw new HostedPluginError("integrity_error", `Blob sha256 mismatch (expected ${input.sha256}, got ${actual})`, { status: 422 });
+    }
+    const payload = Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength);
+    const res = await this.request("/peer-adapter/blobs/push", {
+      method: "POST",
+      headers: {
+        "X-Peer-Id": input.peerId,
+        "X-Blob-Sha256": input.sha256,
+        "Content-Type": "application/octet-stream",
+      },
+      body: payload as unknown as BodyInit,
+    });
+    const body: unknown = await res.json();
+    if (
+      !isRecord(body)
+      || body.ok !== true
+      || body.sha256 !== input.sha256
+      || typeof body.bytes !== "number"
+      || !Number.isSafeInteger(body.bytes)
+      || body.bytes !== input.bytes.byteLength
+    ) {
+      throw new PeerAdapterClientError(
+        "peer_request_failed",
+        "Peer adapter returned an invalid blob push payload",
+        { status: 502 },
+      );
+    }
+    return { ok: true, sha256: input.sha256, bytes: body.bytes };
+  }
+
   async dispatchJob(input: PeerAdapterJobDispatchInput): Promise<WorkflowJobView> {
+    const payload = {
+      peerId: input.peerId,
+      workspaceId: input.workspaceId,
+      pluginId: input.pluginId,
+      action: input.action,
+      ...(input.params !== undefined ? { params: input.params } : {}),
+      inputManifest: input.inputManifest,
+      ...(input.remoteWorkspaceId !== undefined ? { remoteWorkspaceId: input.remoteWorkspaceId } : {}),
+    };
     const res = await this.request("/peer-adapter/jobs/dispatch", {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify(payload),
     });
     return (await res.json()) as WorkflowJobView;
   }

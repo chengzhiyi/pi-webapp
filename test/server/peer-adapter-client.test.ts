@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
+import { MAX_PEER_BLOB_BYTES } from "../../src/contracts/workspace-assets.ts";
 import { PeerAdapterClient, PeerAdapterClientError } from "../../src/server/peers/peer-adapter-client.ts";
 import { WorkspaceAssetService } from "../../src/server/assets/workspace-asset-service.ts";
 import { WorkflowJobService } from "../../src/server/assets/workflow-job-service.ts";
@@ -810,6 +811,155 @@ test("PeerAdapterClient throws PeerAdapterClientError preserving HTTP status and
         return true;
       },
     );
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("PeerAdapterClient.checkBlobs, pushBlob, and dispatchJob remoteWorkspaceId enforce validation, headers, integrity, and size caps", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-blobs-"));
+  const binaryPayload = Uint8Array.from([0x00, 0xff, 0x10, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const binaryHash = sha256Hex(Buffer.from(binaryPayload));
+  const otherHash = "a".repeat(64);
+  const seenRequests: Array<{
+    method?: string;
+    url?: string;
+    contentType?: string;
+    peerIdHeader?: string;
+    sha256Header?: string;
+    rawBody: Buffer;
+  }> = [];
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== "Bearer blob-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const rawBody = Buffer.concat(chunks);
+    seenRequests.push({
+      method: req.method,
+      url: req.url,
+      contentType: req.headers["content-type"],
+      peerIdHeader: typeof req.headers["x-peer-id"] === "string" ? req.headers["x-peer-id"] : undefined,
+      sha256Header: typeof req.headers["x-blob-sha256"] === "string" ? req.headers["x-blob-sha256"] : undefined,
+      rawBody,
+    });
+
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/check") {
+      const body = JSON.parse(rawBody.toString("utf8")) as { peerId: string; sha256s: string[] };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ missing: body.sha256s.filter(h => h === binaryHash) }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/push") {
+      const sha = req.headers["x-blob-sha256"];
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, sha256: sha, bytes: rawBody.length }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/jobs/dispatch") {
+      const body = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        jobId: "wfjob_remote_ws",
+        pluginId: body.pluginId,
+        action: body.action,
+        targetNode: body.peerId,
+        state: "queued",
+        progress: null,
+        startedAt: Date.now(),
+        endedAt: null,
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "blob-secret" }));
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath });
+
+    // 1. checkBlobs validates digest format & batch cap (1024) before making network calls
+    await assert.rejects(
+      () => adapter.checkBlobs("peer_gpu", ["invalid-digest"]),
+      (err: unknown) => (err as { code?: string; status?: number }).status === 400,
+    );
+    await assert.rejects(
+      () => adapter.checkBlobs("peer_gpu", Array.from({ length: 1025 }, () => otherHash)),
+      (err: unknown) => (err as { code?: string; status?: number }).status === 400,
+    );
+    assert.equal(seenRequests.length, 0);
+
+    const checkRes = await adapter.checkBlobs("peer_gpu", [otherHash, binaryHash]);
+    assert.deepEqual(checkRes, { missing: [binaryHash] });
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0]?.method, "POST");
+    assert.equal(seenRequests[0]?.url, "/peer-adapter/blobs/check");
+    assert.equal(seenRequests[0]?.contentType, "application/json");
+    assert.deepEqual(JSON.parse(seenRequests[0]!.rawBody.toString("utf8")), {
+      peerId: "peer_gpu",
+      sha256s: [otherHash, binaryHash],
+    });
+
+    // 2. pushBlob validates digest format (400), size cap (413), and local sha256 integrity (422) before network call
+    await assert.rejects(
+      () => adapter.pushBlob({ peerId: "peer_gpu", sha256: "bad", bytes: binaryPayload }),
+      (err: unknown) => (err as { status?: number }).status === 400,
+    );
+    await assert.rejects(
+      () => adapter.pushBlob({ peerId: "peer_gpu", sha256: otherHash, bytes: binaryPayload }),
+      (err: unknown) => (err as { code?: string; status?: number }).code === "integrity_error" && (err as { status?: number }).status === 422,
+    );
+    const oversized = new Uint8Array(MAX_PEER_BLOB_BYTES + 1);
+    await assert.rejects(
+      () => adapter.pushBlob({ peerId: "peer_gpu", sha256: otherHash, bytes: oversized }),
+      (err: unknown) => (err as { status?: number }).status === 413,
+    );
+    assert.equal(seenRequests.length, 1, "failed pushBlob preflight checks must not hit the network");
+
+    const pushRes = await adapter.pushBlob({
+      peerId: "peer_gpu",
+      sha256: binaryHash,
+      bytes: binaryPayload,
+    });
+    assert.deepEqual(pushRes, { ok: true, sha256: binaryHash, bytes: binaryPayload.byteLength });
+    assert.equal(seenRequests.length, 2);
+    assert.equal(seenRequests[1]?.method, "POST");
+    assert.equal(seenRequests[1]?.url, "/peer-adapter/blobs/push");
+    assert.equal(seenRequests[1]?.contentType, "application/octet-stream");
+    assert.equal(seenRequests[1]?.peerIdHeader, "peer_gpu");
+    assert.equal(seenRequests[1]?.sha256Header, binaryHash);
+    assert.deepEqual(seenRequests[1]?.rawBody, Buffer.from(binaryPayload));
+
+    // 3. dispatchJob forwards optional remoteWorkspaceId when provided
+    await adapter.dispatchJob({
+      peerId: "peer_gpu",
+      workspaceId: "ws-local",
+      remoteWorkspaceId: "ws-remote-studio",
+      pluginId: "@chengzhiyi/pi-video",
+      action: "render",
+      params: { fps: 30 },
+      inputManifest: [{ path: "scene.pi3d", sha256: binaryHash }],
+    });
+    assert.equal(seenRequests.length, 3);
+    assert.deepEqual(JSON.parse(seenRequests[2]!.rawBody.toString("utf8")), {
+      peerId: "peer_gpu",
+      workspaceId: "ws-local",
+      remoteWorkspaceId: "ws-remote-studio",
+      pluginId: "@chengzhiyi/pi-video",
+      action: "render",
+      params: { fps: 30 },
+      inputManifest: [{ path: "scene.pi3d", sha256: binaryHash }],
+    });
   } finally {
     server.close();
     await rm(cwd, { recursive: true, force: true });

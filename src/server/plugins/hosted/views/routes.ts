@@ -27,6 +27,8 @@ export interface HostedBridgeHandlers {
   asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
   /** Capability-qualified read-only workspace binary/text asset stream; null when token, session, or file is absent. */
   workspaceAsset?(rawPath: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Check which sha256 blobs are missing from the target workspace or host remote-jobs CAS. */
+  checkWorkspaceBlobs?(sha256s: string[], sessionId?: string): Promise<{ missing: string[] }>;
   /** Open a CAS blob by sha256 for loopback/peer transfer. */
   openWorkspaceBlob?(sha256: string, sessionId?: string): Promise<HostedWorkspaceAssetStream | null>;
   /** Store a verified CAS blob by sha256 from loopback/peer transfer. */

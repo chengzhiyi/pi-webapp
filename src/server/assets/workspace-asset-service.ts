@@ -1,11 +1,12 @@
 import { constants } from "node:fs";
 import {
-  copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile,
+  copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, unlink, writeFile,
   type FileHandle,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import {
+  MAX_PEER_BLOB_BYTES,
   MAX_POSTER_BYTES,
   WORKSPACE_ASSETS_SCHEMA,
   type AssetsListInput,
@@ -29,6 +30,7 @@ const CAS_BLOBS_REL = ".pi/cache/blobs";
 const CAS_POSTERS_REL = ".pi/cache/posters";
 const DEFAULT_MAX_CAS_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const DEFAULT_MAX_INDEX_FILE_BYTES = 256 * 1024 * 1024; // 256 MiB
+const MAX_BLOB_CHECK_BATCH = 1024;
 const MAX_SCAN_DEPTH = 5;
 const MAX_SCAN_ENTRIES = 1000;
 const MAX_SCAN_DIRS = 3000;
@@ -81,6 +83,8 @@ export interface WorkspaceAssetServiceOptions {
   maxCasBytes?: number;
   maxIndexFileBytes?: number;
   peerAdapter?: PeerAdapterContract;
+  /** Optional host-scoped CAS directory for isolated remote workflow jobs (no workspace required). */
+  remoteCasRoot?: string;
 }
 
 function sha256Buffer(data: Buffer): string {
@@ -135,16 +139,81 @@ export class WorkspaceAssetService {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly maxCasBytes: number;
   private readonly maxIndexFileBytes: number;
+  private readonly remoteCasRoot?: string;
   private peerAdapter?: PeerAdapterContract;
 
   constructor(options: WorkspaceAssetServiceOptions = {}) {
     this.maxCasBytes = options.maxCasBytes ?? DEFAULT_MAX_CAS_BYTES;
     this.maxIndexFileBytes = options.maxIndexFileBytes ?? DEFAULT_MAX_INDEX_FILE_BYTES;
+    this.remoteCasRoot = options.remoteCasRoot;
     this.peerAdapter = options.peerAdapter;
+  }
+
+  get hasRemoteCas(): boolean {
+    return Boolean(this.remoteCasRoot);
   }
 
   setPeerAdapter(adapter: PeerAdapterContract | undefined): void {
     this.peerAdapter = adapter;
+  }
+
+  private async enqueueRemoteCas<T>(fn: (root: string) => Promise<T>): Promise<T> {
+    if (!this.remoteCasRoot) {
+      throw new HostedPluginError("hosted_unavailable", "Remote jobs CAS is not configured", { status: 503 });
+    }
+    const configured = this.remoteCasRoot;
+    const key = `remote-cas:${resolve(configured)}`;
+    const prev = this.queues.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      await mkdir(configured, { recursive: true, mode: 0o700 });
+      const root = await realpath(configured);
+      return fn(root);
+    });
+    this.queues.set(key, run);
+    void run.then(
+      () => { if (this.queues.get(key) === run) this.queues.delete(key); },
+      () => { if (this.queues.get(key) === run) this.queues.delete(key); },
+    );
+    return run;
+  }
+
+  private validateSha256Batch(sha256s: readonly string[]): string[] {
+    if (!Array.isArray(sha256s) || sha256s.length > MAX_BLOB_CHECK_BATCH) {
+      throw new HostedPluginError("invalid_input", `Blob check batch must contain at most ${MAX_BLOB_CHECK_BATCH} digests`, { status: 400 });
+    }
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const digest of sha256s) {
+      if (typeof digest !== "string" || !SHA256_RE.test(digest)) {
+        throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+      }
+      if (!seen.has(digest)) {
+        seen.add(digest);
+        unique.push(digest);
+      }
+    }
+    return unique;
+  }
+
+  private async writeAtomicFileUnlocked(dest: string, bytes: Buffer): Promise<void> {
+    const dir = dirname(dest);
+    const tmp = join(dir, `.blob-${randomUUID()}.tmp`);
+    const handle = await open(tmp, "wx", 0o600);
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      await unlink(tmp).catch(() => {});
+      throw error;
+    }
+    await handle.close();
+    try {
+      await rename(tmp, dest);
+    } catch (error) {
+      await unlink(tmp).catch(() => {});
+      throw error;
+    }
   }
 
   private async enqueue<T>(cwd: string, fn: (root: string) => Promise<T>): Promise<T> {
@@ -306,28 +375,19 @@ export class WorkspaceAssetService {
   }
 
   private async writeCasBlobUnlocked(root: string, hash: string, bytes: Buffer): Promise<void> {
+    const target = this.casBlobPath(root, hash);
     const actual = sha256Buffer(bytes);
     if (actual !== hash) {
       throw new HostedPluginError("integrity_error", "Blob sha256 digest mismatch", { status: 422 });
     }
-    const target = this.casBlobPath(root, hash);
     try {
-      const existing = await stat(target);
+      const existing = await lstat(target);
       if (existing.isFile() && existing.size === bytes.length) return;
     } catch {
       /* write new blob */
     }
-    const dir = dirname(target);
-    await mkdir(dir, { recursive: true });
-    const tmp = join(dir, `.blob-${randomUUID()}.tmp`);
-    const handle = await open(tmp, "wx", 0o600);
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await rename(tmp, target);
+    await mkdir(dirname(target), { recursive: true });
+    await this.writeAtomicFileUnlocked(target, bytes);
     await this.ensureGitignoreUnlocked(root);
   }
 
@@ -817,9 +877,298 @@ export class WorkspaceAssetService {
   }
 
   async putCasBlob(cwd: string, hash: string, bytes: Buffer): Promise<void> {
+    if (!SHA256_RE.test(hash)) {
+      throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+    }
+    if (sha256Buffer(bytes) !== hash) {
+      throw new HostedPluginError("integrity_error", "Blob sha256 digest mismatch", { status: 422 });
+    }
     return this.enqueue(cwd, async root => {
       await this.writeCasBlobUnlocked(root, hash, bytes);
     });
+  }
+
+  /** Checks which sha256 blobs are absent from both workspace CAS and verified live indexed files. */
+  async checkBlobs(cwd: string, sha256s: readonly string[]): Promise<{ missing: string[] }> {
+    const unique = this.validateSha256Batch(sha256s);
+    if (!unique.length) return { missing: [] };
+    const root = await realpath(cwd);
+    let manifest: WorkspaceAssetManifest | null = null;
+    const missing: string[] = [];
+
+    for (const hash of unique) {
+      const casInfo = await lstat(this.casBlobPath(root, hash)).catch(() => null);
+      if (casInfo?.isFile()) continue;
+
+      manifest ??= await this.readManifestUnlocked(root, "");
+      let foundLive = false;
+      for (const candidate of manifest.assets) {
+        if (candidate.sha256 !== hash || candidate.origin.kind !== "local") continue;
+        const full = await this.resolveRegularFile(root, candidate.path).catch(() => null);
+        if (!full) continue;
+        const hashed = await this.hashFileUnlocked(full).catch(() => null);
+        if (hashed?.sha256 === hash) {
+          foundLive = true;
+          break;
+        }
+      }
+      if (!foundLive) missing.push(hash);
+    }
+
+    return { missing };
+  }
+
+  private async readVerifiedRegularFile(fullPath: string, expectedHash: string): Promise<Buffer | null> {
+    let handle: FileHandle;
+    try {
+      handle = await open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      if (isMissing(error)) return null;
+      return null;
+    }
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > this.maxIndexFileBytes) return null;
+      const bytes = await handle.readFile();
+      return sha256Buffer(bytes) === expectedHash ? bytes : null;
+    } catch {
+      return null;
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
+  /** Reads a verified local blob by sha256 from workspace CAS, an optional workspace-relative `hintPath`, or live indexed files. */
+  async readLocalBlob(cwd: string, hash: string, hintPath?: string): Promise<Buffer | null> {
+    if (!SHA256_RE.test(hash)) {
+      throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+    }
+    const root = await realpath(cwd);
+
+    const fromCas = await this.readVerifiedRegularFile(this.casBlobPath(root, hash), hash);
+    if (fromCas) return fromCas;
+
+    if (hintPath) {
+      const fullHint = await this.resolveRegularFile(root, hintPath).catch(() => null);
+      if (fullHint) {
+        const fromHint = await this.readVerifiedRegularFile(fullHint, hash);
+        if (fromHint) return fromHint;
+      }
+    }
+
+    const manifest = await this.readManifestUnlocked(root, "");
+    for (const candidate of manifest.assets) {
+      if (candidate.sha256 !== hash || candidate.origin.kind !== "local") continue;
+      const full = await this.resolveRegularFile(root, candidate.path).catch(() => null);
+      if (!full) continue;
+      const fromLive = await this.readVerifiedRegularFile(full, hash);
+      if (fromLive) return fromLive;
+    }
+
+    return null;
+  }
+
+  /**
+   * Materializes a verified remote job output onto local workspace disk without silently
+   * overwriting existing differing user files, storing CAS + `remoteProvenance` in `assets/manifest.json`.
+   */
+  async materializeRemoteAsset(
+    cwd: string,
+    workspaceId: string,
+    input: { path: string; sha256: string; ownerNode: string; jobId: string; data: Buffer },
+  ): Promise<{ localPath: string; sha256: string; bytes: number; conflictRenamed: boolean; entry: WorkspaceAssetEntry }> {
+    if (!SHA256_RE.test(input.sha256)) {
+      throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+    }
+    if (typeof input.ownerNode !== "string" || !input.ownerNode.trim()) {
+      throw new HostedPluginError("invalid_input", "Invalid ownerNode", { status: 400 });
+    }
+    if (typeof input.jobId !== "string" || !input.jobId.trim()) {
+      throw new HostedPluginError("invalid_input", "Invalid jobId", { status: 400 });
+    }
+    if (sha256Buffer(input.data) !== input.sha256) {
+      throw new HostedPluginError("integrity_error", "Materialized asset sha256 digest mismatch", { status: 422 });
+    }
+    const safePath = this.assertSafeRelativePath(input.path);
+    if (safePath === MANIFEST_REL_PATH) {
+      throw new HostedPluginError("invalid_path", "Cannot materialize directly over assets/manifest.json", { status: 403 });
+    }
+
+    return this.enqueue(cwd, async root => {
+      const primaryDest = await this.resolveSafeWriteTarget(root, safePath);
+      await this.writeCasBlobUnlocked(root, input.sha256, input.data);
+
+      const writeConfined = async (dest: string) => {
+        const parentDir = dirname(dest);
+        await mkdir(parentDir, { recursive: true });
+        const realParent = await realpath(parentDir);
+        if (realParent !== root && !realParent.startsWith(`${root}${sep}`)) {
+          throw new HostedPluginError("invalid_path", "Materialized path escapes workspace", { status: 403 });
+        }
+        await this.writeAtomicFileUnlocked(dest, input.data);
+      };
+
+      let localPath = safePath;
+      let conflictRenamed = false;
+      const primaryInfo = await lstat(primaryDest).catch(error => (isMissing(error) ? null : Promise.reject(error)));
+      if (!primaryInfo) {
+        await writeConfined(primaryDest);
+      } else {
+        const existingHash = await this.hashFileUnlocked(primaryDest);
+        if (existingHash.sha256 !== input.sha256) {
+          const slashIdx = safePath.lastIndexOf("/");
+          const dirPart = slashIdx === -1 ? "" : safePath.slice(0, slashIdx);
+          const basePart = slashIdx === -1 ? safePath : safePath.slice(slashIdx + 1);
+          const extPart = extname(basePart);
+          const stemPart = extPart ? basePart.slice(0, -extPart.length) : basePart;
+          const alnum = input.jobId.replace(/[^a-zA-Z0-9]/g, "");
+          const shortJobId = alnum.slice(-8) || input.sha256.slice(0, 8);
+
+          let resolvedConflict = false;
+          for (let attempt = 1; attempt <= 1000; attempt++) {
+            const suffix = attempt === 1 ? "" : `-${attempt}`;
+            const candidateName = `${stemPart}-remote-${shortJobId}${suffix}${extPart}`;
+            const candidateRel = dirPart ? `${dirPart}/${candidateName}` : candidateName;
+            const candidateDest = await this.resolveSafeWriteTarget(root, candidateRel);
+            const candInfo = await lstat(candidateDest).catch(error => (isMissing(error) ? null : Promise.reject(error)));
+            if (!candInfo) {
+              await writeConfined(candidateDest);
+              localPath = candidateRel;
+              conflictRenamed = true;
+              resolvedConflict = true;
+              break;
+            }
+            const candHash = await this.hashFileUnlocked(candidateDest);
+            if (candHash.sha256 === input.sha256) {
+              localPath = candidateRel;
+              conflictRenamed = true;
+              resolvedConflict = true;
+              break;
+            }
+          }
+          if (!resolvedConflict) {
+            throw new HostedPluginError("file_conflict", "Unable to allocate conflict-safe materialized path", { status: 409 });
+          }
+        }
+      }
+
+      const manifest = await this.readManifestUnlocked(root, workspaceId);
+      const existing = manifest.assets.find(a => a.path === localPath);
+      const posterSource = existing?.proxyPoster && existing.sha256 === input.sha256
+        ? existing.proxyPoster
+        : manifest.assets.find(a => a.path === safePath && a.sha256 === input.sha256 && a.proxyPoster)?.proxyPoster;
+      const ext = extname(localPath).toLowerCase();
+      const entry: WorkspaceAssetEntry = {
+        assetId: existing?.assetId ?? deriveAssetId(localPath),
+        path: localPath,
+        title: existing?.title ?? basename(localPath),
+        category: existing?.category ?? inferCategory(localPath, ext),
+        mime: MIME_BY_EXT[ext] ?? "application/octet-stream",
+        bytes: input.data.length,
+        sha256: input.sha256,
+        ...(posterSource ? { proxyPoster: posterSource } : {}),
+        origin: { kind: "local", ownerNode: "local", sourceUri: null },
+        remoteProvenance: {
+          ownerNode: input.ownerNode.trim(),
+          jobId: input.jobId.trim(),
+          sha256: input.sha256,
+        },
+        updatedAt: Date.now(),
+      };
+      manifest.assets = [...manifest.assets.filter(a => a.path !== localPath), entry].sort((a, b) => a.path.localeCompare(b.path));
+      await this.writeManifestUnlocked(root, manifest);
+
+      return {
+        localPath,
+        sha256: input.sha256,
+        bytes: input.data.length,
+        conflictRenamed,
+        entry,
+      };
+    });
+  }
+
+  /** Checks which sha256 blobs are absent from the host-scoped remote-jobs CAS. */
+  async checkRemoteJobBlobs(sha256s: readonly string[]): Promise<{ missing: string[] }> {
+    const unique = this.validateSha256Batch(sha256s);
+    if (!unique.length) return { missing: [] };
+    if (!this.remoteCasRoot) return { missing: unique };
+    const missing: string[] = [];
+    for (const hash of unique) {
+      const target = join(this.remoteCasRoot, hash.slice(0, 2), hash);
+      const info = await lstat(target).catch(() => null);
+      if (!info?.isFile()) missing.push(hash);
+    }
+    return { missing };
+  }
+
+  /** Verifies and atomically writes a blob into the host-scoped remote-jobs CAS (`<remoteCasRoot>/<prefix>/<hash>`). */
+  async putRemoteJobBlob(hash: string, bytes: Buffer): Promise<{ ok: true; sha256: string; bytes: number }> {
+    if (!SHA256_RE.test(hash)) {
+      throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+    }
+    if (bytes.length > MAX_PEER_BLOB_BYTES) {
+      throw new HostedPluginError("file_too_large", `Blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
+    }
+    if (sha256Buffer(bytes) !== hash) {
+      throw new HostedPluginError("integrity_error", "Blob sha256 digest mismatch", { status: 422 });
+    }
+    return this.enqueueRemoteCas(async root => {
+      const target = join(root, hash.slice(0, 2), hash);
+      const existing = await lstat(target).catch(() => null);
+      if (existing?.isFile() && existing.size === bytes.length) {
+        return { ok: true, sha256: hash, bytes: bytes.length };
+      }
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      await this.writeAtomicFileUnlocked(target, bytes);
+      return { ok: true, sha256: hash, bytes: bytes.length };
+    });
+  }
+
+  /** Opens a read-only FileHandle for a blob in the host-scoped remote-jobs CAS, or null if absent. */
+  async openRemoteJobBlob(hash: string): Promise<FileHandle | null> {
+    if (!this.remoteCasRoot || !SHA256_RE.test(hash)) return null;
+    const target = join(this.remoteCasRoot, hash.slice(0, 2), hash);
+    let handle: FileHandle;
+    try {
+      handle = await open(target, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      if (isMissing(error)) return null;
+      throw error;
+    }
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) {
+        await handle.close().catch(() => {});
+        return null;
+      }
+      return handle;
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Reads and verifies a blob from the host-scoped remote-jobs CAS, or null if absent. */
+  async readRemoteJobBlob(hash: string): Promise<Buffer | null> {
+    if (!SHA256_RE.test(hash)) {
+      throw new HostedPluginError("invalid_input", "Invalid sha256 digest", { status: 400 });
+    }
+    const handle = await this.openRemoteJobBlob(hash);
+    if (!handle) return null;
+    try {
+      const info = await handle.stat();
+      if (info.size > MAX_PEER_BLOB_BYTES) {
+        throw new HostedPluginError("file_too_large", `Blob exceeds ${MAX_PEER_BLOB_BYTES} byte limit`, { status: 413 });
+      }
+      const bytes = await handle.readFile();
+      if (sha256Buffer(bytes) !== hash) {
+        throw new HostedPluginError("integrity_error", "Remote job blob sha256 digest mismatch", { status: 422 });
+      }
+      return bytes;
+    } finally {
+      await handle.close().catch(() => {});
+    }
   }
 
   async openCasBlob(cwd: string, hash: string): Promise<FileHandle | null> {
