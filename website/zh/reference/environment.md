@@ -12,10 +12,8 @@
 | `PI_WEBAPP_AUTO_OPEN` | 未设置 | 对**后台启动器**：`0` 会阻止它打开浏览器。对 **`pi` 终端界面**：`1` 会在 Pi 启动时自动运行 `/web`。其他取值都不起作用。 |
 | `PI_WEBAPP_LISTEN_HOST` | `127.0.0.1` | 对 **`pi` 终端界面**：只支持 `127.0.0.1` 或 `0.0.0.0`。需要 [Docker 本地端口映射](../use-from-pi#fixed-ports-and-docker)时使用 `0.0.0.0`。用 `pi-webapp` 命令启动时改用 `--host`。 |
 | `PI_WEBAPP_LISTEN_PORT` | 由系统分配 | 对 **`pi` 终端界面**：指定 `1` 到 `65535` 的固定端口。未设置或留空时自动分配。端口无效或不可用时会报错，不会换用其他端口。用 `pi-webapp` 命令启动时改用 `--port`。 |
-| `PI_WEB_SENTRY_ENABLED` | 未设置（关闭） | `true` 会开启 Sentry 错误上报。其他任何值都保持关闭。 |
-| `PI_WEB_SENTRY_DSN` | 内置项目 | 开启上报时报告发往哪里。单独设置没有作用。 |
-| `PI_WEB_SENTRY_BROWSER_DSN`、`PI_WEB_SENTRY_NODE_DSN` | `PI_WEB_SENTRY_DSN` 的值 | 同上，只是分别为页面和服务单独设置。 |
-| `PI_WEB_SENTRY_ENVIRONMENT` | `production` | 附加在报告上的环境标签。 |
+| `PI_WEB_TELEMETRY_ENABLED` | 未设置 | `false` 会强制关闭匿名错误诊断，即使已登录 Pi Hub。`true` 会在开发构建中启用它。仍会读取旧的 `PI_WEB_SENTRY_ENABLED` 变量名。 |
+| `PI_WEB_TELEMETRY_ENVIRONMENT` | `production` | 附加在报告上的环境标签。仍会读取旧的 `PI_WEB_SENTRY_ENVIRONMENT` 变量名。 |
 | `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`（小写形式也会读取） | 未设置 | 后台启动器的 Pi 进程发出的 HTTP(S) 请求（包括模型请求）所用的网络代理设置。 |
 | `SHELL`（Windows：`COMSPEC`） | `/bin/sh`（Windows：`cmd.exe`） | 终端工具启动的程序。 |
 | `PI_WEBAPP_PLUGIN_DEV_ROOTS` | 未设置 | 仅用于插件开发：要加载并监视的、受信任的本地插件源码目录。见[开发者](../developers)。 |
@@ -34,7 +32,7 @@ PI_WEBAPP_AUTO_OPEN=0 npx pi-webapp
 PI_WEBAPP_AUTO_OPEN=1 pi
 ```
 
-**错误上报。** 除非设置 `PI_WEB_SENTRY_ENABLED=true`，否则 Sentry 上报是关闭的。DSN 即使是从你的环境里继承来的，也无法启用它。开启之后会收集什么，见[安全与隐私](../security#error-reporting)。
+**错误上报。** 退出 Pi Hub 登录期间，匿名错误诊断处于关闭状态。登录后默认开启；可在 **Pi 设置 → Pi Hub → 匿名错误诊断** 中关闭，或设置 `PI_WEB_TELEMETRY_ENABLED=false`。开启之后会收集什么，见[安全与隐私](../security#error-reporting)。
 
 **网络代理。** 启动之前设置，例如：
 

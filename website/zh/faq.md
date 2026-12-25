@@ -66,7 +66,7 @@ npm 包自带一个固定的、经过测试的 Pi 版本，并用它来运行服
 
 ### pi-webapp 会发送遥测数据吗？
 
-默认不会。除非你设置 `PI_WEB_SENTRY_ENABLED=true`，否则错误上报是关闭的。你的消息只会发给你选定的模型提供方，不会发给别人（[安全与隐私](./security#what-leaves-your-machine)）。
+未登录 Pi Hub 时不会。未登录期间错误诊断保持关闭，也不会向其他任何地方发送内容。登录 Pi Hub 后，匿名错误诊断默认开启；可在 **Pi 设置 → Pi Hub → 匿名错误诊断** 中关闭，或设置 `PI_WEB_TELEMETRY_ENABLED=false`。你的消息只会发给你选定的模型提供方，不会发给别人（[安全与隐私](./security#what-leaves-your-machine)）。
 
 ### 怎么卸载？
 

@@ -44,7 +44,7 @@ These documents describe how pi-webapp is built and released. They aren't part o
 - [Hosted plugin runtime](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/hosted-plugin-runtime.md) and [installation](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/hosted-plugin-installation.md)
 - [Release channels](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/release-channels.md)
 - [Desktop builds](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/desktop.md) and [macOS test installation](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/desktop-testing.md)
-- [Sentry operations](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/sentry.md)
+- [Privacy-first diagnostics](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/diagnostics.md)
 - [Design decisions](https://github.com/chengzhiyi/pi-webapp/tree/main/docs/decisions)
 
 ## Work on these docs

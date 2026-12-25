@@ -66,7 +66,7 @@ Nothing. It's only hidden from the sidebar. Add the folder again to bring it bac
 
 ### Does pi-webapp send telemetry?
 
-Not by default. Error reporting is off unless you set `PI_WEB_SENTRY_ENABLED=true`. Your messages go to the model provider you chose and to nobody else ([Security and privacy](./security#what-leaves-your-machine)).
+Not unless you sign in to Pi Hub. While you are signed out, error diagnostics stay off and nothing else is sent. When you sign in to Pi Hub, anonymized error diagnostics are on; turn them off in **Settings → Pi Hub → Anonymous Diagnostics** or with `PI_WEB_TELEMETRY_ENABLED=false`. Your messages go to the model provider you chose and to nobody else ([Security and privacy](./security#what-leaves-your-machine)).
 
 ### How do I uninstall it?
 

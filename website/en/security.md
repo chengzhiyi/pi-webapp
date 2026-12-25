@@ -7,7 +7,7 @@ This page explains what pi-webapp can and cannot protect, where your data lives,
 - The service listens on your own machine only (`127.0.0.1`) and requires a random access token that is in the address you open.
 - **It is not a sandbox.** The agent and every terminal run with your user's permissions and can read, change and delete whatever you can.
 - Your credentials and chat history stay in Pi's data folder on your disk.
-- Messages and attachments go to the model provider you chose. By default nothing else is sent anywhere, and error reporting is off.
+- Messages and attachments go to the model provider you chose. By default nothing else is sent anywhere; error diagnostics stay off until you sign in to Pi Hub.
 
 ## Network exposure and the access token
 
@@ -74,17 +74,17 @@ Attachments you upload are copied under `pi-web/attachments/`. Removing a worksp
 | --- | --- | --- |
 | Your messages, tool output, attached files | Your model provider | Every request. They follow that provider's data policy. |
 | Package and release downloads | The npm registry, GitHub | When you start with `npx`, check for or install an update, or download a plugin such as Excalidraw, OpenPencil or Video (and OpenFilm's headless browser). |
-| Error reports | Sentry | **Never, unless you turn them on.** |
+| Error reports | Pi Hub | **Only while you are signed in to Pi Hub**, unless you turn them off. |
 
 A local web page does not mean local inference. If you need nothing to leave the machine, point a custom provider at a model server that runs on it ([Models and providers](./models#custom-provider)).
 
 ### Error reporting
 
-Sentry error reporting is **off by default**. A configured destination (DSN) alone doesn't enable it; it needs `PI_WEB_SENTRY_ENABLED=true` in the environment of the process that starts the service. If you never set that, nothing is reported, and you don't have to set anything to stay opted out.
+pi-webapp does not include a third-party telemetry SDK. Error diagnostics are **off by default**: while you are signed out of Pi Hub, nothing is reported.
 
-When enabled, reports are limited to sanitized stack traces, event breadcrumbs and state summaries. Conversations, file contents, attachments, credentials, request bodies and session recordings are not collected on purpose, but arbitrary error text can't be classified perfectly, so keep private data out of error messages. The details are in the [Sentry notes](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/sentry.md).
+When you sign in to Pi Hub, anonymized error diagnostics are enabled. You can turn them off at any time in **Settings → Pi Hub → Anonymous Diagnostics**, or force them off with `PI_WEB_TELEMETRY_ENABLED=false` in the environment of the process that starts the service. If you turn them off, nothing is reported, and you don't have to set anything else.
 
-If you ever set it and want it off again, unset the variable or set it to `false`, then [restart the service](./reference/environment#changing-the-environment).
+When enabled, reports are limited to sanitized stack traces, event breadcrumbs and state summaries and sent to the Pi Hub you are signed in to. The browser bundle never holds your Pi Hub device token. Conversations, file contents, attachments, credentials, request bodies and session recordings are not collected on purpose, but arbitrary error text can't be classified perfectly, so keep private data out of error messages. The details are in the [diagnostics notes](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/diagnostics.md).
 
 ## Plugins, packages and extensions
 
@@ -95,4 +95,4 @@ If you ever set it and want it off again, unset the variable or set it to `false
 
 ## Report a vulnerability or a bug safely
 
-Open an [issue](https://github.com/chengzhiyi/pi-webapp/issues) for ordinary bugs. Don't post tokens, access URLs, `auth.json`, private keys or private conversations in a public issue; reduce the problem to a minimal example first. This project doesn't publish a private security contact yet, so for a vulnerability that would be dangerous to disclose publicly, open an issue that describes the area but leaves out the exploit details and asks for a private channel.
+Open an [issue](https://github.com/chengzhiyi/pi-webapp/issues) for ordinary bugs. Don't post tokens, access URLs, `auth.json`, private keys or private conversations in a public issue; reduce the problem to a minimal example first. For a security problem, report it privately through [GitHub's private vulnerability reporting](https://github.com/chengzhiyi/pi-webapp/security/advisories/new); see the [security policy](https://github.com/chengzhiyi/pi-webapp/blob/main/SECURITY.md).

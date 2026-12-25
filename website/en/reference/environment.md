@@ -12,10 +12,8 @@ Set a variable in the environment of the process that **starts** the service: th
 | `PI_WEBAPP_AUTO_OPEN` | unset | With the **background launcher**: `0` stops it from opening a browser. With the **`pi` terminal interface**: `1` runs `/web` automatically when Pi starts. Any other value does nothing. |
 | `PI_WEBAPP_LISTEN_HOST` | `127.0.0.1` | With the **`pi` terminal interface**: only `127.0.0.1` or `0.0.0.0` is supported. Use `0.0.0.0` for [local Docker port mappings](../use-from-pi#fixed-ports-and-docker). With `pi-webapp`, use `--host` instead. |
 | `PI_WEBAPP_LISTEN_PORT` | OS-assigned | With the **`pi` terminal interface**: a fixed port from `1` to `65535`. Unset or empty means automatic. An invalid or unavailable port fails without falling back. With `pi-webapp`, use `--port` instead. |
-| `PI_WEB_SENTRY_ENABLED` | unset (off) | `true` turns on Sentry error reporting. Anything else keeps it off. |
-| `PI_WEB_SENTRY_DSN` | built-in project | Where reports go when reporting is enabled. Has no effect on its own. |
-| `PI_WEB_SENTRY_BROWSER_DSN`, `PI_WEB_SENTRY_NODE_DSN` | the value of `PI_WEB_SENTRY_DSN` | The same, set separately for the page and the service. |
-| `PI_WEB_SENTRY_ENVIRONMENT` | `production` | Label attached to reports. |
+| `PI_WEB_TELEMETRY_ENABLED` | unset | `false` forces anonymous error diagnostics off, even while signed in to Pi Hub. `true` enables them in development builds. The legacy `PI_WEB_SENTRY_ENABLED` name is still read. |
+| `PI_WEB_TELEMETRY_ENVIRONMENT` | `production` | Label attached to reports. The legacy `PI_WEB_SENTRY_ENVIRONMENT` name is still read. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (lowercase also read) | unset | Proxy settings for the outgoing HTTP(S) requests of the background launcher's Pi process, including model requests. |
 | `SHELL` (Windows: `COMSPEC`) | `/bin/sh` (Windows: `cmd.exe`) | The program the Terminal tool starts. |
 | `PI_WEBAPP_PLUGIN_DEV_ROOTS` | unset | For plugin development only: folders of trusted local plugin sources to load and watch. See [Developers](../developers). |
@@ -34,7 +32,7 @@ PI_WEBAPP_AUTO_OPEN=0 npx pi-webapp
 PI_WEBAPP_AUTO_OPEN=1 pi
 ```
 
-**Error reporting.** Sentry reporting is off unless `PI_WEB_SENTRY_ENABLED=true`. A DSN, even one inherited from your environment, can't enable it. What is collected when it is on is described in [Security and privacy](../security#error-reporting).
+**Error reporting.** Anonymous error diagnostics are off while you are signed out of Pi Hub. While you are signed in they are on by default; turn them off in **Settings → Pi Hub → Anonymous Diagnostics** or with `PI_WEB_TELEMETRY_ENABLED=false`. What is collected is described in [Security and privacy](../security#error-reporting).
 
 **Proxies.** Set them before starting, for example:
 

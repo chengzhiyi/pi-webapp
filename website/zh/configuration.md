@@ -23,7 +23,7 @@ pi-webapp 自己的设置不多。你想改的东西，大多在 **Pi 设置** �
 | 移动 Pi 的数据目录 | `PI_CODING_AGENT_DIR`（[环境变量](./reference/environment)） | `~/.pi/agent` |
 | 启动时不要打开浏览器 | `PI_WEBAPP_AUTO_OPEN=0` | 会打开 |
 | 使用网络代理 | `HTTPS_PROXY` 等变量 | 无 |
-| 开启错误上报 | `PI_WEB_SENTRY_ENABLED=true` | 关闭 |
+| 关闭匿名错误诊断 | **Pi 设置 → Pi Hub → 匿名错误诊断**，或设置 `PI_WEB_TELEMETRY_ENABLED=false`（[安全与隐私](./security#error-reporting)） | 登录 Pi Hub 时开启 |
 | 终端里使用别的 Shell | `SHELL`（Windows：`COMSPEC`） | 你的登录 Shell |
 
 ## “Pi 设置”对话框

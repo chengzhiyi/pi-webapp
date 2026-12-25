@@ -23,7 +23,7 @@ pi-webapp has few settings of its own. Most things you'd want to change are in t
 | Move Pi's data folder | `PI_CODING_AGENT_DIR` ([Environment variables](./reference/environment)) | `~/.pi/agent` |
 | Stop the browser opening on start | `PI_WEBAPP_AUTO_OPEN=0` | Opens |
 | Use a proxy | `HTTPS_PROXY` and friends | None |
-| Turn error reporting on | `PI_WEB_SENTRY_ENABLED=true` | Off |
+| Turn anonymous error diagnostics off | **Settings → Pi Hub → Anonymous Diagnostics**, or `PI_WEB_TELEMETRY_ENABLED=false` ([Security and privacy](./security#error-reporting)) | On while signed in to Pi Hub |
 | Use a different shell in the terminal | `SHELL` (Windows: `COMSPEC`) | Your login shell |
 
 ## The Pi Settings dialog

@@ -7,7 +7,7 @@
 - 服务只监听你自己的机器（`127.0.0.1`），并且需要一个随机访问令牌，这个令牌就在你打开的地址里。
 - **它不是沙箱。** 代理和每个终端都以你的用户权限运行，能读取、修改和删除你能操作的任何东西。
 - 你的凭据和会话历史保存在你磁盘上 Pi 的数据目录里。
-- 你的消息和附件会发给你选定的模型提供方。默认情况下不会向其他任何地方发送东西，错误上报也是关闭的。
+- 你的消息和附件会发给你选定的模型提供方。默认情况下不会向其他任何地方发送东西；在你登录 Pi Hub 之前，错误诊断保持关闭。
 
 ## 网络暴露与访问令牌
 
@@ -74,17 +74,17 @@ ssh -L 52395:127.0.0.1:52395 you@remote-host
 | --- | --- | --- |
 | 你的消息、工具输出、附加的文件 | 你的模型提供方 | 每次请求。适用该提供方的数据政策。 |
 | 包和版本的下载 | npm 仓库、GitHub | 用 `npx` 启动、检查或安装更新，或下载 Excalidraw、OpenPencil、Video 这类插件（以及 OpenFilm 的无头浏览器）时。 |
-| 错误报告 | Sentry | **除非你打开，否则从不发送。** |
+| 错误报告 | Pi Hub | **仅在你登录 Pi Hub 时**，除非你关闭它。 |
 
 本地网页不等于本地推理。如果你需要什么都不离开本机，就把自定义提供方指向运行在本机上的模型服务（[模型与提供方](./models#custom-provider)）。
 
 ### 错误上报 {#error-reporting}
 
-Sentry 错误上报**默认关闭**。仅仅配置了上报目的地（DSN）并不会启用它；它需要在启动服务的进程的环境里设置 `PI_WEB_SENTRY_ENABLED=true`。如果你从不设置它，就不会上报任何东西，也不需要你做任何设置来保持退出状态。
+pi-webapp 不包含第三方遥测 SDK。错误诊断**默认关闭**：在你退出 Pi Hub 登录期间，不会上报任何内容。
 
-开启之后，上报内容仅限于经过脱敏的堆栈跟踪、事件面包屑和状态摘要。对话、文件内容、附件、凭据、请求体和会话录屏不会被有意收集，但任意的错误文本无法被完美分类，所以请不要把私密数据写进错误信息里。详情见 [Sentry 说明](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/sentry.md)。
+登录 Pi Hub 后，匿名错误诊断会开启。你可以随时在 **Pi 设置 → Pi Hub → 匿名错误诊断** 中关闭，也可以在启动服务的进程环境里设置 `PI_WEB_TELEMETRY_ENABLED=false` 强制关闭。关闭之后不会上报任何内容，也不需要再做其他设置。
 
-如果你设置过又想关掉，取消这个变量或设为 `false`，然后[重启服务](./reference/environment#changing-the-environment)。
+开启之后，上报内容仅限于经过脱敏的堆栈跟踪、事件面包屑和状态摘要，并发送到你登录的 Pi Hub。浏览器端代码不会持有你的 Pi Hub 设备令牌。对话、文件内容、附件、凭据、请求体和会话录屏不会被有意收集，但任意的错误文本无法被完美分类，所以请不要把私密数据写进错误信息里。详情见[诊断说明](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/diagnostics.md)。
 
 ## 插件、包和扩展
 
@@ -95,4 +95,4 @@ Sentry 错误上报**默认关闭**。仅仅配置了上报目的地（DSN）并
 
 ## 安全地报告漏洞或问题
 
-普通的缺陷请提 [issue](https://github.com/chengzhiyi/pi-webapp/issues)。不要在公开的 issue 里贴令牌、访问地址、`auth.json`、私钥或私密对话；先把问题缩减成一个最小示例。本项目目前没有公开的私密安全联系方式，所以如果某个漏洞公开披露会有危险，请开一个 issue 描述涉及的范围，但不要写出利用细节，并请求一个私密沟通渠道。
+普通的缺陷请提 [issue](https://github.com/chengzhiyi/pi-webapp/issues)。不要在公开的 issue 里贴令牌、访问地址、`auth.json`、私钥或私密对话；先把问题缩减成一个最小示例。安全问题请通过 [GitHub 私密漏洞报告](https://github.com/chengzhiyi/pi-webapp/security/advisories/new) 私下提交，详见[安全策略](https://github.com/chengzhiyi/pi-webapp/blob/main/SECURITY.md)。

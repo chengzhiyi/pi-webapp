@@ -44,7 +44,7 @@ pi-webapp 以本地模块化宿主方式运行，自上而下分为五层：启�
 - [托管插件运行时](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/hosted-plugin-runtime.md)和[安装](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/hosted-plugin-installation.md)
 - [发布通道](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/release-channels.md)
 - [桌面构建](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/desktop.md)和 [macOS 测试安装](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/desktop-testing.md)
-- [Sentry 运维](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/sentry.md)
+- [隐私优先的诊断](https://github.com/chengzhiyi/pi-webapp/blob/main/docs/diagnostics.md)
 - [设计决策](https://github.com/chengzhiyi/pi-webapp/tree/main/docs/decisions)
 
 ## 参与这套文档
