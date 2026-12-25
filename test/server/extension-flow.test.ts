@@ -1,7 +1,7 @@
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -297,10 +297,15 @@ test("web keeps a fresh Pi sender after creating a session", async () => {
     const tuiSession = await fetch(`${tuiBridge.origin}/api/session`, { headers: { Authorization: `Bearer ${tuiBridge.hash.slice(1)}` } });
     assert.equal((await tuiSession.json()).sessionId, "new");
   } finally {
+    await (shared as unknown as { hosted?: { shutdown(): Promise<void> } }).hosted?.shutdown();
+    (shared as unknown as { hosted?: unknown }).hosted = undefined;
     await (shared.workspaceSessions as { dispose(): Promise<void> } | null)?.dispose();
     shared.workspaceSessions = null;
     await shared.bridge?.close();
     shared.bridge = null;
+    const workspaces = (shared as unknown as { workspaces: WorkspaceRegistry | null }).workspaces;
+    (shared as unknown as { workspaces: WorkspaceRegistry | null }).workspaces = null;
+    await workspaces?.flush();
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     await rm(temporary, { recursive: true, force: true });
@@ -425,6 +430,98 @@ test("consecutive POST /api/config updates on initial TUI session refresh comman
     const cmds = await cmdsRes.json() as Array<{ name: string }>;
     assert.ok(!cmds.some((c) => c.name === "web" || c.name === "web-dev-reload" || c.name === "web-prepare-stop" || c.name === "web-refresh-context"), "internal web commands must stay hidden from /api/commands");
   } finally {
+    await (shared as unknown as { hosted?: { shutdown(): Promise<void> } }).hosted?.shutdown();
+    (shared as unknown as { hosted?: unknown }).hosted = undefined;
+    await shared.workspaceSessions?.dispose();
+    shared.workspaceSessions = null;
+    await shared.bridge?.close();
+    shared.bridge = null;
+    const workspaces = shared.workspaces as WorkspaceRegistry | null;
+    shared.workspaces = null;
+    await workspaces?.flush();
+    shared.commandContext = null;
+    shared.current = null;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("session_shutdown drains pending workspace registration and clears the registry for subsequent agent dirs", async () => {
+  const rootOne = await mkdtemp(join(tmpdir(), "pi-web-shutdown-drain-1-"));
+  const rootTwo = await mkdtemp(join(tmpdir(), "pi-web-shutdown-drain-2-"));
+  const initialDir = join(rootOne, "initial");
+  const switchedDir = join(rootOne, "switched");
+  const nextDir = join(rootTwo, "next");
+  await Promise.all([mkdir(initialDir), mkdir(switchedDir), mkdir(nextDir)]);
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const shared = (globalThis as Record<symbol, { bridge: Bridge | null; workspaceSessions: { dispose(): Promise<void> } | null; workspaces: WorkspaceRegistry | null; commandContext: unknown; current: unknown }>)[Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`)];
+  shared.workspaces = null;
+
+  const mountHost = () => {
+    const handlers = new ExtensionHandlers();
+    let webCommand: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+    const makeCtx = (cwd: string, sessionId: string) => ({
+      cwd,
+      model: undefined,
+      thinkingLevel: "medium",
+      sessionManager: {
+        getSessionId: () => sessionId,
+        getSessionName: () => undefined,
+        getBranch: () => [],
+      },
+      isIdle: () => true,
+      isProjectTrusted: () => true,
+      getContextUsage: () => undefined,
+      ui: { notify() {}, setStatus() {} },
+    }) as unknown as ExtensionCommandContext;
+
+    piWeb({
+      events: createEventBus(),
+      registerTool() {},
+      on(event: string, handler: (event: unknown, ctx: unknown) => void) { return handlers.set(event, handler); },
+      getActiveTools: () => [],
+      setActiveTools() {},
+      getAllTools: () => [],
+      getCommands: () => [],
+      registerCommand(name: string, definition: { handler: typeof webCommand }) { if (name === "web") webCommand = definition.handler; },
+      getSessionName: () => undefined,
+      sendUserMessage() {},
+    } as unknown as ExtensionAPI, async () => true);
+
+    assert.ok(webCommand);
+    return { handlers, webCommand, makeCtx };
+  };
+
+  try {
+    process.env.PI_CODING_AGENT_DIR = join(rootOne, "agent");
+    const first = mountHost();
+    await first.webCommand("", first.makeCtx(initialDir, "session-1"));
+    assert.ok(shared.workspaces);
+
+    // session_start triggers a fire-and-forget workspaces.add(switchedDir); shutting down immediately must drain it.
+    await first.handlers.get("session_start")?.({ type: "session_start" }, first.makeCtx(switchedDir, "session-2"));
+    await first.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "exit" }, first.makeCtx(switchedDir, "session-2"));
+
+    assert.equal(shared.workspaces, null, "full session_shutdown must clear shared.workspaces");
+    const canonicalSwitched = await realpath(switchedDir);
+    const savedOne = JSON.parse(await readFile(join(rootOne, "agent", "pi-web", "workspaces.json"), "utf8")) as { items: Array<{ path: string }> };
+    assert.ok(savedOne.items.some((item) => item.path === canonicalSwitched), "session_shutdown must drain pending workspaces.add writes before returning");
+
+    // Removing the first agent dir immediately after shutdown must not race with lingering workspace writes.
+    await rm(rootOne, { recursive: true, force: true });
+
+    // A subsequent startup with a new PI_CODING_AGENT_DIR must bind a fresh registry instead of reusing the closed one.
+    process.env.PI_CODING_AGENT_DIR = join(rootTwo, "agent");
+    const second = mountHost();
+    await second.handlers.get("session_start")?.({ type: "session_start" }, second.makeCtx(nextDir, "session-3"));
+    await second.webCommand("", second.makeCtx(nextDir, "session-3"));
+    await second.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "exit" }, second.makeCtx(nextDir, "session-3"));
+
+    assert.equal(shared.workspaces, null);
+    const savedTwo = JSON.parse(await readFile(join(rootTwo, "agent", "pi-web", "workspaces.json"), "utf8")) as { items: Array<{ path: string }> };
+    assert.deepEqual(savedTwo.items.map((item) => item.path), [await realpath(nextDir)]);
+  } finally {
     await shared.workspaceSessions?.dispose();
     shared.workspaceSessions = null;
     await shared.bridge?.close();
@@ -434,6 +531,7 @@ test("consecutive POST /api/config updates on initial TUI session refresh comman
     shared.current = null;
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    await rm(temporary, { recursive: true, force: true });
+    await rm(rootOne, { recursive: true, force: true });
+    await rm(rootTwo, { recursive: true, force: true });
   }
 });
