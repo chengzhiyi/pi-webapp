@@ -109,6 +109,36 @@ export async function postPeerJson<T>(path: string, body: object, signal?: Abort
   return parsed as T;
 }
 
+export interface FleetOrderingGuard {
+  startRequest(): number;
+  shouldApplyRequest(seq: number): boolean;
+  recordEvent(): number;
+}
+
+/** Monotonic request/event guard so an earlier GET finishing first never drops a newer forced refresh. */
+export function createFleetOrderingGuard(): FleetOrderingGuard {
+  let latestSeq = 0;
+  let appliedSeq = 0;
+  return {
+    startRequest() {
+      latestSeq += 1;
+      return latestSeq;
+    },
+    shouldApplyRequest(seq: number) {
+      if (seq > appliedSeq) {
+        appliedSeq = seq;
+        return true;
+      }
+      return false;
+    },
+    recordEvent() {
+      latestSeq += 1;
+      appliedSeq = latestSeq;
+      return latestSeq;
+    },
+  };
+}
+
 export async function fetchFleetSnapshot(
   options?: { force?: boolean },
   signal?: AbortSignal,
@@ -149,12 +179,13 @@ export function usePiBridge() {
   const [fleet, setFleet] = useState<FleetSnapshotView>(EMPTY_FLEET);
   const fleetRef = useRef<FleetSnapshotView>(EMPTY_FLEET);
   fleetRef.current = fleet;
-  const fleetVersionRef = useRef(0);
+  const fleetOrderingRef = useRef<FleetOrderingGuard | null>(null);
+  if (!fleetOrderingRef.current) fleetOrderingRef.current = createFleetOrderingGuard();
   const refreshFleet = useCallback(async (options?: { force?: boolean }): Promise<FleetSnapshotView> => {
-    const version = fleetVersionRef.current;
+    const ordering = fleetOrderingRef.current!;
+    const seq = ordering.startRequest();
     const value = await fetchFleetSnapshot(options);
-    if (fleetVersionRef.current === version) {
-      fleetVersionRef.current += 1;
+    if (ordering.shouldApplyRequest(seq)) {
       fleetRef.current = value;
       setFleet(value);
       return value;
@@ -183,10 +214,10 @@ export function usePiBridge() {
         void get<WorkspaceListView>("/api/workspaces", signal).then((value) => {
           if (acceptsWorkspaceBootstrap()) setWorkspaces(value);
         }).catch(() => {});
-        const fleetVersion = fleetVersionRef.current;
+        const ordering = fleetOrderingRef.current!;
+        const fleetSeq = ordering.startRequest();
         void fetchFleetSnapshot(undefined, signal).then((value) => {
-          if (!signal.aborted && fleetVersionRef.current === fleetVersion) {
-            fleetVersionRef.current += 1;
+          if (!signal.aborted && ordering.shouldApplyRequest(fleetSeq)) {
             fleetRef.current = value;
             setFleet(value);
           }
@@ -234,7 +265,7 @@ export function usePiBridge() {
           setWorkspaces(event.value);
         }
         if (event.type === "fleet") {
-          fleetVersionRef.current += 1;
+          fleetOrderingRef.current!.recordEvent();
           fleetRef.current = event.snapshot;
           setFleet(event.snapshot);
         }

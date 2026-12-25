@@ -241,14 +241,20 @@ function parseDelegationResultText(text: string): ParsedDelegateResult {
   return result;
 }
 
+function resultPlainText(result: ViewMessage | undefined): string {
+  if (!result) return "";
+  return result.blocks
+    .filter((block) => block.kind === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
 function parseResult(result: (ViewMessage & { details?: unknown }) | undefined): ParsedDelegateResult {
   if (!result) return {};
   const fromDetails = parseDetailsObject(result.details);
   if (fromDetails) return fromDetails;
-  const text = result.blocks
-    .filter((block) => block.kind === "text")
-    .map((block) => block.text)
-    .join("\n");
+  const text = resultPlainText(result);
   if (!text) return {};
   return parseDelegationResultText(text);
 }
@@ -327,7 +333,11 @@ export function PeerDelegateToolCard({
 
   const summary = liveRecord?.summary?.trim() || parsedResult.summary?.trim() || "";
   const lastAssistantText = liveRecord?.lastAssistantText?.trim() || parsedResult.lastAssistantText?.trim() || "";
-  const errorText = liveRecord?.error?.trim() || parsedResult.error?.trim() || "";
+  const rawErrorText = liveRecord?.error?.trim() || parsedResult.error?.trim() || "";
+  const isPreSessionError = Boolean(result?.isError && !parsedResult.status && !sessionId);
+  const errorText = isPreSessionError
+    ? (resultPlainText(result) || rawErrorText)
+    : rawErrorText;
 
   const previewText = effectiveState === "failed"
     ? errorText || summary
@@ -353,7 +363,11 @@ export function PeerDelegateToolCard({
     : null;
 
   const showSummarize = Boolean(recordForHandback && isTerminalState(effectiveState));
-  const showInspect = Boolean(peerId);
+  const showInspect = Boolean(
+    peerId
+    && !(result?.isError && !sessionId)
+    && (sessionId || matchedMachine),
+  );
   const workspaceLabel = workspacePath?.trim() || workspaceId?.trim() || t.scratch;
   const dotState = stateDotKind(effectiveState);
 

@@ -30,6 +30,11 @@ interface BridgeExports {
   PeerHttpError: new (message: string, status: number, errorCode?: string, reason?: string) => HttpError & {
     errorCode?: string;
   };
+  createFleetOrderingGuard: () => {
+    startRequest(): number;
+    shouldApplyRequest(seq: number): boolean;
+    recordEvent(): number;
+  };
   postPeerJson: <T>(path: string, body: object, signal?: AbortSignal) => Promise<T>;
   fetchFleetSnapshot: (options?: { force?: boolean }, signal?: AbortSignal) => Promise<FleetSnapshotView>;
   resetAccessTokenCacheForTest: () => void;
@@ -91,7 +96,7 @@ async function loadUiModule(): Promise<PeerCoordinationUiExports> {
 
 async function loadBridgeModule(): Promise<BridgeExports> {
   const entry = [
-    `export { PeerHttpError, postPeerJson, fetchFleetSnapshot } from ${JSON.stringify(join(repoRoot, "src/client/bridge/pi-bridge.ts"))};`,
+    `export { PeerHttpError, createFleetOrderingGuard, postPeerJson, fetchFleetSnapshot } from ${JSON.stringify(join(repoRoot, "src/client/bridge/pi-bridge.ts"))};`,
     `export { resetAccessTokenCacheForTest } from ${JSON.stringify(join(repoRoot, "src/client/bridge/access-token.ts"))};`,
   ].join("\n");
   const result = await build({
@@ -498,9 +503,62 @@ test("PeerDelegateToolCard tracks live fleet status, offers manual summarize whe
   assert.match(abortedHtml, /Cancelled by user\./);
   assert.match(abortedHtml, /把结果汇总到当前对话/);
   assert.match(abortedHtml, /切去远端看现场/);
+
+  // Declined / pre-session error (plain-text isError: true with no status/sessionId) shows error text and hides inspect button
+  const declinedMessage = 'The user declined delegating "Run integration tests" to peer "mac-mini"; nothing was sent.';
+  const declinedResult: ViewMessage = {
+    id: "msg-res-declined",
+    role: "tool",
+    timestamp: "2026-12-25T00:06:00.000Z",
+    toolCallId: "tc-declined",
+    toolName: "peer_delegate",
+    isError: true,
+    blocks: [{ kind: "text", text: declinedMessage }],
+  };
+  const declinedHtml = renderToStaticMarkup(
+    createElement(PeerDelegateToolCard, {
+      call: callBlock,
+      result: declinedResult,
+      running: false,
+      fleet: makeFleet(),
+      locale: "zh",
+      onSummarizeToChat: () => {},
+      onOpenRemoteSession: () => {},
+    }),
+  );
+  assert.match(declinedHtml, /失败/);
+  assert.match(declinedHtml, /The user declined delegating/);
+  assert.match(declinedHtml, /nothing was sent\./);
+  assert.doesNotMatch(declinedHtml, /切去远端看现场/);
+  assert.doesNotMatch(declinedHtml, /把结果汇总到当前对话/);
+
+  // Pre-session call with unknown peerId (no matchedMachine and no sessionId) also hides inspect button
+  const unknownPeerCall: ViewBlock = {
+    kind: "toolCall",
+    toolCallId: "tc-unknown",
+    toolName: "peer_delegate",
+    text: JSON.stringify({
+      peerId: "ambiguous-name",
+      title: "Build app",
+      prompt: "npm run build",
+    }),
+  };
+  const unknownPeerHtml = renderToStaticMarkup(
+    createElement(PeerDelegateToolCard, {
+      call: unknownPeerCall,
+      result: undefined,
+      running: true,
+      fleet: makeFleet(),
+      locale: "zh",
+      onSummarizeToChat: () => {},
+      onOpenRemoteSession: () => {},
+    }),
+  );
+  assert.match(unknownPeerHtml, /运行中/);
+  assert.doesNotMatch(unknownPeerHtml, /切去远端看现场/);
 });
 
-test("bridge postPeerJson propagates structured status/errorCode (409 already_resolved) and fetchFleetSnapshot supports force refresh", async () => {
+function withFakeBrowserEnv(run: (info: { requestedUrls: string[]; getTelemetryReports: () => number }) => Promise<void>): Promise<void> {
   const originalWindow = (globalThis as { window?: unknown }).window;
   const originalLocation = (globalThis as { location?: unknown }).location;
   const originalSessionStorage = (globalThis as { sessionStorage?: unknown }).sessionStorage;
@@ -545,7 +603,45 @@ test("bridge postPeerJson propagates structured status/errorCode (409 already_re
     return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
 
-  try {
+  return run({ requestedUrls, getTelemetryReports: () => telemetryReports }).finally(() => {
+    globalThis.fetch = originalFetch;
+    Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "location", { value: originalLocation, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "sessionStorage", { value: originalSessionStorage, configurable: true, writable: true });
+  });
+}
+
+test("createFleetOrderingGuard lets later force refresh win when earlier GET finishes first, while blocking stale GETs after newer events", async () => {
+  await withFakeBrowserEnv(async () => {
+    const bridge = await loadBridgeModule();
+    const guard = bridge.createFleetOrderingGuard();
+
+    // Earlier onConnected GET starts (seq 1), then later refreshFleet({ force: true }) starts (seq 2).
+    const onConnectedSeq = guard.startRequest();
+    const forceRefreshSeq = guard.startRequest();
+
+    // Cached onConnected GET resolves first -> applies.
+    assert.equal(guard.shouldApplyRequest(onConnectedSeq), true);
+    // Newer refreshFleet({ force: true }) resolves second -> MUST still apply (not dropped).
+    assert.equal(guard.shouldApplyRequest(forceRefreshSeq), true);
+
+    // Overlapping reverse completion: earlier GET (seq 3) resolves after newer GET (seq 4).
+    const olderSeq = guard.startRequest();
+    const newerSeq = guard.startRequest();
+    assert.equal(guard.shouldApplyRequest(newerSeq), true);
+    assert.equal(guard.shouldApplyRequest(olderSeq), false);
+
+    // Live SSE fleet event arriving while a GET is in flight blocks that stale GET, but allows subsequent GETs.
+    const inFlightSeq = guard.startRequest();
+    guard.recordEvent();
+    assert.equal(guard.shouldApplyRequest(inFlightSeq), false);
+    const afterEventSeq = guard.startRequest();
+    assert.equal(guard.shouldApplyRequest(afterEventSeq), true);
+  });
+});
+
+test("bridge postPeerJson propagates structured status/errorCode (409 already_resolved) and fetchFleetSnapshot supports force refresh", async () => {
+  await withFakeBrowserEnv(async ({ requestedUrls, getTelemetryReports }) => {
     const bridge = await loadBridgeModule();
     bridge.resetAccessTokenCacheForTest();
 
@@ -560,7 +656,7 @@ test("bridge postPeerJson propagates structured status/errorCode (409 already_re
         return true;
       },
     );
-    assert.equal(telemetryReports, 0, "expected 409 already_resolved must not emit error telemetry");
+    assert.equal(getTelemetryReports(), 0, "expected 409 already_resolved must not emit error telemetry");
 
     const readRes = await bridge.postPeerJson<{ ok: true }>("/api/peers/delegations/read", {
       peerId: "node-mini",
@@ -572,10 +668,5 @@ test("bridge postPeerJson propagates structured status/errorCode (409 already_re
     await bridge.fetchFleetSnapshot({ force: true });
     assert.ok(requestedUrls.includes("/api/peers/fleet"));
     assert.ok(requestedUrls.includes("/api/peers/fleet?refresh=1"));
-  } finally {
-    globalThis.fetch = originalFetch;
-    Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true, writable: true });
-    Object.defineProperty(globalThis, "location", { value: originalLocation, configurable: true, writable: true });
-    Object.defineProperty(globalThis, "sessionStorage", { value: originalSessionStorage, configurable: true, writable: true });
-  }
+  });
 });
