@@ -125,6 +125,7 @@ interface Props {
   onResume: () => Promise<void>;
   models: ModelOption[];
   modelsStatus: ModelsStatus;
+  heroStarters?: ReactNode;
   onConfigureModels: () => void;
   onSetModel: (provider: string, id: string) => Promise<void>;
   onSetThinkingLevel: (level: string) => Promise<void>;
@@ -1168,7 +1169,7 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
   return { working, label, elapsedSeconds, tail, queued, latestReply };
 }
 
-export function PiConversation({ floating = null, composerFill, composerSelectionAttach, leadingControl, rightbarControl, composerInteraction, projectPicker, session, fleet, streaming, connection, error, onDismissError, onSend, onRestoreSelectionRef, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction, onWorkbenchCommand }: Props) {
+export function PiConversation({ floating = null, composerFill, composerSelectionAttach, leadingControl, rightbarControl, composerInteraction, heroStarters, projectPicker, session, fleet, streaming, connection, error, onDismissError, onSend, onRestoreSelectionRef, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction, onWorkbenchCommand }: Props) {
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
@@ -1504,6 +1505,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
               {empty && <HeroShell t={heroText} renderSlot={(_key: string, _props: unknown, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null} />}
               {!floating && composerInteraction}
               <PiInputBar composerFill={composerFill} composerSelectionAttach={composerSelectionAttach} projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} fleet={fleet} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} onWorkbenchCommand={onWorkbenchCommand} />
+              {empty && !floating && heroStarters}
             </div>
           </div>
           {showLatest && <div className={chatCss.toBottomSlot}>

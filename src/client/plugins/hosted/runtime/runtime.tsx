@@ -409,17 +409,19 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   } });
   const [approvals, setApprovals] = useState<HostedExecuteApproval[]>([]);
   const [inactivePlugins, setInactivePlugins] = useState<string[]>([]);
+  const [catalogOffline, setCatalogOffline] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
   const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); return; }
+    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); setCatalogOffline(false); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
       setCards(previous => retainHostedCards(catalog.plugins, previous));
       setCardsById(new Map(catalog.plugins.map(card => [card.pluginId, card])));
+      setCatalogOffline(Boolean(catalog.offline));
       setApprovals(catalog.approvals ?? []);
       // Only authoritative disabled/uninstalled state retires owned tabs. Pending
       // updates and failed reads must leave the mounted editor and undo intact.
@@ -439,5 +441,5 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));
   }, []);
-  return { plugins: connected ? plugins : [], cardsById, inactivePlugins, recovery, controllers, error, approvals, decide };
+  return { plugins: connected ? plugins : [], cardsById, catalogOffline, inactivePlugins, recovery, controllers, error, approvals, decide };
 }

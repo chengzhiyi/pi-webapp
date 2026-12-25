@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { WebLocalizedText } from "@chengzhiyi/pi-web-protocol";
-import type { ConfigKind, ConfigScope, ConfigView, CustomProviderInput, LoginMethod, LoginView, ProviderModelChange, ProviderModelsView, ProviderView } from "../bridge/pi-bridge.ts";
+import type { ConfigKind, ConfigScope, ConfigView, CustomProviderInput, LoginMethod, LoginView, ModelOption, ProviderModelChange, ProviderModelsView, ProviderView } from "../bridge/pi-bridge.ts";
 import type { SettingsSectionContribution } from "../../contracts/workbench.ts";
 import { PluginBoundary } from "../plugins/plugin-runtime.tsx";
 import { PiProviderSettings } from "./PiProviderSettings.tsx";
@@ -18,6 +18,8 @@ import "./pi-settings.css";
 interface Props extends AppUpdateActions {
   onBack: () => void;
   setupMode?: boolean;
+  currentModel?: string | null;
+  onSetModel?: (provider: string, id: string) => Promise<void>;
   initialSection?: string;
   pluginSections?: readonly { pluginId: string; section: SettingsSectionContribution }[];
   invokePluginAction: (pluginId: string, action: string, input?: Record<string, unknown>) => Promise<unknown>;
@@ -33,7 +35,7 @@ interface Props extends AppUpdateActions {
   getActiveProviderLogin: () => Promise<LoginView | null>;
   respondProviderLogin: (id: string, value: string) => Promise<void>;
   cancelProviderLogin: (id: string) => Promise<void>;
-  refreshModels: () => Promise<void>;
+  refreshModels: () => Promise<ModelOption[] | undefined>;
 }
 
 export function PiSettings(props: Props) {
@@ -111,7 +113,7 @@ export function PiSettings(props: Props) {
   const activePluginSection = pluginSections.find(({ section }) => section.id === effectiveActive);
   return <SettingsPanel title={t("Pi 设置", "Pi Settings")} sections={sections} activeId={effectiveActive} onSelect={(id) => { setActive(id); setError(""); }} onClose={onBack}>
     {effectiveActive === "general" && <div className="pi-settings-content"><h2>{t("通用设置", "General")}</h2><p className="pi-settings-intro">{t("调整网页的显示方式。", "Choose how the web interface appears.")}</p><div className="pi-settings-general"><LanguageRow /><AppearanceRow /><UpdateRow getUpdate={props.getUpdate} getRunningVersion={props.getRunningVersion} setUpdateChannel={props.setUpdateChannel} cancelUpdate={props.cancelUpdate} update={props.update} /><HelpRow /></div></div>}
-    {effectiveActive === "models" && <PiProviderSettings setupMode={props.setupMode} onReturnToConversation={onBack} getProviders={props.getProviders} getProviderModels={props.getProviderModels} updateProviderModel={props.updateProviderModel} logoutProvider={props.logoutProvider} addCustomProvider={props.addCustomProvider} startLogin={props.startProviderLogin} getLogin={props.getProviderLogin} getActiveLogin={props.getActiveProviderLogin} respondLogin={props.respondProviderLogin} cancelLogin={props.cancelProviderLogin} refreshModels={props.refreshModels} />}
+    {effectiveActive === "models" && <PiProviderSettings setupMode={props.setupMode} currentModel={props.currentModel} onSetModel={props.onSetModel} onReturnToConversation={onBack} getProviders={props.getProviders} getProviderModels={props.getProviderModels} updateProviderModel={props.updateProviderModel} logoutProvider={props.logoutProvider} addCustomProvider={props.addCustomProvider} startLogin={props.startProviderLogin} getLogin={props.getProviderLogin} getActiveLogin={props.getActiveProviderLogin} respondLogin={props.respondProviderLogin} cancelLogin={props.cancelProviderLogin} refreshModels={props.refreshModels} />}
     {section && <div className="pi-settings-content" key={section.kind}>
       <h2>{section.title}</h2><p className="pi-settings-intro">{section.hint} {t("添加或移除后会重新加载 Pi 资源。", "Pi resources reload after you add or remove one.")}</p>
       {error && <p className="pi-settings-error" role="alert">{error}</p>}

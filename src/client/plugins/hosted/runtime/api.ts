@@ -14,6 +14,7 @@ export const hostedApi = {
   catalog: (signal?: AbortSignal) => hostedRequest<HostedPluginCatalog>("", undefined, signal),
   manage: (input: HostedManageInput) => hostedRequest<HostedPluginCatalog>("/manage", input),
   action: (input: HostedActionInput) => hostedRequest<unknown>("/action", input),
+  activateTools: (sessionId: string, pluginId: string) => hostedRequest<{ ok: true; activated: boolean }>("/activate-tools", { sessionId, pluginId }),
   decide: (id: string, decision: "allow" | "deny") => hostedRequest<HostedPluginCatalog>("/approvals", { id, decision }),
   secret: (pluginId: string, name: string, value: string | null) => hostedRequest<HostedPluginCatalog>("/secrets", { pluginId, name, value }),
   signIn: (input: { auth: "start"; pluginId: string; name: string } | { auth: "poll" | "cancel"; deviceId: string }) => hostedRequest<{ deviceId: string; userCode: string; verificationUri: string; interval: number; expiresIn: number } & { status?: "pending" | "denied" | "expired" | "granted" | "cancelled"; catalog?: HostedPluginCatalog }>("/secrets", input),

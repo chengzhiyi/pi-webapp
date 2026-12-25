@@ -14,6 +14,8 @@ export interface HostedBridgeHandlers {
   /** checkpointOnly is set by the host's restart fence, never parsed from JSON. */
   action(input: HostedActionInput, options?: { checkpointOnly: boolean }): Promise<unknown>;
   views(input: Record<string, unknown>): Promise<unknown>;
+  /** Eagerly expose a live hosted plugin's deferred tools in an authenticated session. */
+  activateTools?(input: { sessionId: string; pluginId: string }): Promise<{ ok: true; activated: boolean }>;
   /** Answers a pending plugin execute-approval request; returns the refreshed catalog. */
   decide?(id: string, allow: boolean): unknown | Promise<unknown>;
   /** Stores (string) or removes (null) a declared plugin secret. The value is never returned. */
@@ -40,7 +42,7 @@ export interface HostedBridgeHandlers {
   /** Inspect whether a hosted plugin is enabled and authorized to attach/restore selection references. */
   selectionRefPolicy?(pluginId: string): { available: boolean; authorized: boolean; name?: string; panels?: readonly string[] };
 }
-export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets"];
+export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
 export async function hostedApi(host: HostedBridgeHandlers | undefined, path: string, input: unknown, options?: { draining: boolean }): Promise<unknown> {
   if (!host) throw new HostedPluginError("hosted_unavailable", "Hosted plugin integration is not available in this runtime", {status: 503});
@@ -91,6 +93,12 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
     if (body.reopenEditors !== undefined && typeof body.reopenEditors !== "boolean") throw new HostedPluginError("invalid_input", "Invalid editor reopen consent", {status:400});
     if (body.updatePolicy !== undefined && !["notify", "automatic", "pinned"].includes(body.updatePolicy as string) || body.operation === "policy" && (typeof body.updatePolicy !== "string" || body.updatePolicy === "pinned" && !body.version)) throw new HostedPluginError("invalid_input", "Invalid update policy or missing exact pin", {status:400});
     return host.manage({pluginId: body.pluginId,operation:body.operation as Parameters<HostedBridgeHandlers["manage"]>[0]["operation"],...(typeof body.registry === "string" ? {registry: body.registry} : {}),...(typeof body.downloadId === "string" ? {downloadId:body.downloadId} : {}),...(typeof body.updatePolicy === "string" ? {updatePolicy:body.updatePolicy as HostedManageInput["updatePolicy"]} : {}),...(typeof body.version === "string" ? {version:body.version} : {}),...(typeof body.targetVersion === "string" ? {targetVersion:body.targetVersion} : {}),...(typeof body.reopenEditors === "boolean" ? {reopenEditors:body.reopenEditors} : {})});
+  }
+  if (path === "/api/hosted-plugins/activate-tools") {
+    if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; plugin tool activation is fenced", { status: 409 });
+    if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 200) throw new HostedPluginError("invalid_input", "Invalid session identity", { status: 400 });
+    if (!host.activateTools) throw new HostedPluginError("hosted_unavailable", "Plugin tool activation is not available in this runtime", { status: 503 });
+    return host.activateTools({ sessionId: body.sessionId, pluginId: body.pluginId });
   }
   if (path === "/api/hosted-plugins/action") {
     if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 200 || !Number.isSafeInteger(body.generation) || Number(body.generation) < 1 || typeof body.action !== "string" || !/^[\w.-]{1,80}$/.test(body.action)) throw new HostedPluginError("invalid_input", "Invalid plugin action request", {status: 400});

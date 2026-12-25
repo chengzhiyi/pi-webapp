@@ -169,6 +169,15 @@ export class HostedPluginIntegration {
         return { status: "granted", catalog: await this.inventory() };
       },
       decide: (id, allow) => { if (!this.options.approvals) throw new HostedPluginError("hosted_unavailable", "Approvals are not available", { status: 503 }); this.options.approvals.decide(id, allow); return this.inventory(); },
+      activateTools: async ({ sessionId, pluginId }) => {
+        const scope = this.scope(sessionId);
+        const live = this.manager.tools.some(tool => tool.pluginId === pluginId);
+        if (!live || this.recovery.has(pluginId)) {
+          throw new HostedPluginError("plugin_unavailable", `Plugin ${pluginId} is not active`, { status: 409 });
+        }
+        const activated = this.adapter.activatePluginTools(scope.sessionId, pluginId);
+        return { ok: true as const, activated };
+      },
       action: (input, options) => this.action(input, options?.checkpointOnly),
       views: async body => {
         if (body.operation === "list-pending") {
@@ -485,6 +494,7 @@ export class HostedPluginIntegration {
     return { ...(this.devWatcher ? { dev: this.devWatcher.info() } : {}), plugins: inventory.plugins.map(p => {
       const doc = this.documents.get(p.id);
       const policy = this.trusted.get(p.id);
+      const catalogEntry = this.manager.installer.catalog.find(plugin => plugin.id === p.id);
       const activeReady = !!(p.enabled && p.assetBase && doc && policy);
       const hasWorkspaceFiles = Boolean(policy?.workspace?.files?.length);
       const servedManifest = activeReady ? this.manager.servedManifest(p.id) as { capabilities?: unknown } | null : null;
@@ -515,7 +525,8 @@ export class HostedPluginIntegration {
         installedVersions: p.installedVersions,
         viewBarrierPending,
         description: p.description, ...(secrets.has(p.id) ? { secrets: secrets.get(p.id) } : {}),
-        icon: this.manager.installer.catalog.find(plugin => plugin.id === p.id)?.icon,
+        ...(catalogEntry?.starter ? { starter: structuredClone(catalogEntry.starter) } : {}),
+        icon: catalogEntry?.icon,
         ...(activeReady && p.iconPath ? { iconUrl: p.assetBase + p.iconPath, ...(p.iconMode ? { iconMode: p.iconMode } : {}) } : {}),
         ...(activeReady && p.artworkPath ? { artworkUrl: p.assetBase + p.artworkPath } : {}),
         ...(activeReady && p.frontendMode ? { frontendMode: p.frontendMode, assetBase: p.assetBase } : {}),

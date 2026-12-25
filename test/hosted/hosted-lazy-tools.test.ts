@@ -572,3 +572,75 @@ test("mountTui reuses pre-registered CLI tool_search without collision and omits
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("integration.handlers.activateTools exposes deferred tools for active plugins and rejects inactive plugins", { timeout: 30_000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-lazy-activate-")));
+  const prior = process.env.PI_CODING_AGENT_DIR, roots = process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = "";
+  const workerEntry = join(root, "worker.mjs");
+  await build({
+    entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname],
+    outfile: workerEntry,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+  const sheets = makeFixture(SHEETS_ID, "0.1.0", [
+    { name: "sheet_read", label: "Read sheet", description: "Read spreadsheet data", action: "read", readonly: true },
+    { name: "sheet_create", label: "Create sheet", description: "Create spreadsheet", action: "create", readonly: false },
+  ]);
+  const draw = makeFixture(DRAW_ID, "0.1.0", [
+    { name: "diagram_read", label: "Read diagram", description: "Read diagram", action: "read", readonly: true },
+    { name: "diagram_create", label: "Create diagram", description: "Create diagram", action: "create", readonly: false },
+  ]);
+  let sessions!: WorkspaceSessions;
+  const scope = (cwd: string, sessionId: string) => ({ cwd, sessionId, workspaceId: "trusted-workspace" });
+  const integration = new HostedPluginIntegration({
+    root: join(root, "hosted"),
+    workerEntry,
+    hostVersion: "0.1.68",
+    ownerId: "activate-test",
+    catalog: [SHEETS_PLUGIN, DRAW_PLUGIN],
+    policies: new Map([[SHEETS_ID, SHEETS_POLICY], [DRAW_ID, DRAW_POLICY]]),
+    resolveSession: id => {
+      const retained = sessions?.hostedScope(id);
+      return retained ? scope(retained.cwd, id) : null;
+    },
+  });
+  sessions = new WorkspaceSessions(() => {}, () => undefined, () => false, undefined, undefined, undefined, [], {
+    adapter: integration.adapter,
+    scope,
+  });
+  t.after(async () => {
+    integration.adapter.thaw();
+    await integration.shutdown();
+    await sessions.dispose();
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior;
+    if (roots === undefined) delete process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS; else process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = roots;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await integration.start();
+  const installer = integration.manager.installer;
+  await installer.installArchive(SHEETS_ID, sheets.bytes, sheets.release.dist.integrity, "0.1.0");
+  await installer.installArchive(DRAW_ID, draw.bytes, draw.release.dist.integrity, "0.1.0");
+  await integration.manage({ pluginId: SHEETS_ID, operation: "enable" });
+
+  await sessions.open(root, "new");
+  const session = sessions.session!;
+  const sessionId = session.sessionManager.getSessionId();
+  assert.ok(!session.getActiveToolNames().includes("sheet_read"), "deferred tools stay inactive before activation");
+
+  // Inactive plugin must be rejected with 409 plugin_unavailable.
+  await assert.rejects(
+    integration.handlers.activateTools!({ sessionId, pluginId: DRAW_ID }),
+    (error: unknown) => (error as { code?: string; status?: number }).code === "plugin_unavailable" && (error as { status?: number }).status === 409,
+  );
+
+  // Active plugin's deferred tools become active immediately via activateTools without opening a panel view.
+  const result = await integration.handlers.activateTools!({ sessionId, pluginId: SHEETS_ID });
+  assert.deepEqual(result, { ok: true, activated: true });
+  assert.ok(session.getActiveToolNames().includes("sheet_read"), "activateTools exposes deferred tools in active session");
+});

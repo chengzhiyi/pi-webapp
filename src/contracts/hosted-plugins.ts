@@ -19,6 +19,11 @@ export interface HostedContribution {
   panelAlias: { prefix: string; kind: string; title: string };
   fileHandlers?: HostedFileHandler[];
 }
+export interface HostedPluginStarter {
+  title: { zh: string; en: string };
+  description: { zh: string; en: string };
+  prompt: { zh: string; en: string };
+}
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
   /** True when registered by the user as an external/third-party hosted plugin (removable without modifying host code). */
@@ -43,6 +48,8 @@ export interface HostedPluginCard {
   hasRetainedData?: boolean;
   /** Catalog blurb, shown before the plugin is enabled. */
   description?: { zh: string; en: string };
+  /** Optional generic starter task surfaced on empty conversations (catalog metadata only). */
+  starter?: HostedPluginStarter;
   /** Secrets this enabled plugin declares and whether each is stored. Values never leave the host. */
   secrets?: Array<{ name: string; configured: boolean;
     /** "browser": host can sign in through OAuth device flow in the user's browser. "token-page": only a pre-filled token page is available. */

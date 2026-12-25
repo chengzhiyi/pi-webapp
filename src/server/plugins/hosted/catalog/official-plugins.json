@@ -9,6 +9,20 @@
         "zh": "本地手绘画布、AI 绘图及工作区图稿。按需安装。",
         "en": "Local sketch canvas, AI diagrams and workspace drawings. Optional download."
       },
+      "starter": {
+        "title": {
+          "zh": "画一张架构图",
+          "en": "Sketch a diagram"
+        },
+        "description": {
+          "zh": "生成可手改的架构图或流程图，AI 局部修改不覆盖手稿",
+          "en": "Generate an editable Excalidraw diagram without overwriting hand edits"
+        },
+        "prompt": {
+          "zh": "请帮我用 Excalidraw 画一张简洁清晰的「用户下单到履约」业务流程图，包含异常分支和简短注释。",
+          "en": "Use Excalidraw to draw a clean order-to-fulfillment workflow flowchart with error paths and concise labels."
+        }
+      },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.15",
       "requiredCapabilities": ["state", "workspace", "legacy", "panels", "messages"],
@@ -141,6 +155,20 @@
         "zh": "基于开源 Univer 内核的本地电子表格：AI 导入整理 CSV/XLSX 并编写公式，你在画布里自由手改，AI 后续增量合并绝不静默覆盖你的修改。按需安装。",
         "en": "Local spreadsheets powered by open-source Univer: the agent imports CSV/XLSX files and builds formula workbooks while you edit freely on canvas without your hand-edited cells ever being silently overwritten. Optional download."
       },
+      "starter": {
+        "title": {
+          "zh": "做个公式表格",
+          "en": "Build a spreadsheet"
+        },
+        "description": {
+          "zh": "搭出带自动公式和汇总看板的本地表格，支持导出 .xlsx",
+          "en": "Create a local spreadsheet with live formulas and summary KPIs"
+        },
+        "prompt": {
+          "zh": "请帮我用 Sheets 创建一个「月度收支与预算追踪」工作簿，包含明细表和带 SUMIF 自动汇总公式的总控看板。",
+          "en": "Use Sheets to create a monthly budget & expense tracker workbook with an entries table and a SUMIF summary dashboard."
+        }
+      },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.4",
       "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages"],
@@ -187,6 +215,20 @@
       "description": {
         "zh": "基于 Three.js 的本地 Web 3D 交互舞台：空白画布自由共创，支持拖入 .glb/.obj/.stl 模型、播放内置动画、子部件独立操控与点击交互，人机锁定防覆盖，一键导出高清 PNG 或 MP4 视频对接 pi-video。按需安装。",
         "en": "Local Web 3D interactive stage powered by Three.js: blank canvas creation, drag-and-drop .glb/.obj/.stl import, embedded GLB animations, sub-part controls, click-to-toggle interactions, human-priority locks, and HD PNG / MP4 video export for pi-video. Optional download."
+      },
+      "starter": {
+        "title": {
+          "zh": "搭个 3D 场景",
+          "en": "Build a 3D scene"
+        },
+        "description": {
+          "zh": "在本地浏览器搭建可旋转操控和点击互动的 3D 舞台",
+          "en": "Create an interactive Three.js 3D stage right in your workbench"
+        },
+        "prompt": {
+          "zh": "请帮我用 3D Stage 搭建一个温暖书桌台灯小场景，配柔和灯光和可点击开关灯的互动效果。",
+          "en": "Use 3D Stage to build a cozy desk lamp scene with soft lighting and a click-to-toggle lamp interaction."
+        }
       },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.11",
@@ -248,6 +290,20 @@
       "description": {
         "zh": "为 pi-webapp 打造的纯净协作文档工作台：沉浸宽纸面块级编辑、静默自动保存、实时上下文直连悬浮 π 球、划词 AI 改写与批注，以及红绿审阅修订，原生无损同步工作区 .md 文件。按需安装。",
         "en": "Distraction-free collaborative docs workbench native to pi-webapp: focused block Markdown editing, silent workspace .md auto-save, live π orb context, inline AI rewrites and comments, and reviewable red/green suggestions. Optional download."
+      },
+      "starter": {
+        "title": {
+          "zh": "写篇协作文档",
+          "en": "Draft a doc"
+        },
+        "description": {
+          "zh": "专注宽纸面 Markdown 协作，支持划词 AI 改写与红绿审阅",
+          "en": "Write Markdown on a focused canvas with inline AI rewrites and review"
+        },
+        "prompt": {
+          "zh": "请帮我用 Docs 新建一份「新产品一页纸方案」文档，包含背景目标、核心场景、里程碑与风险清单，方便我后续划词批注精修。",
+          "en": "Use Docs to create a one-page product brief with goals, core scenarios, milestones, and risks for inline review."
+        }
       },
       "registry": "https://registry.npmjs.org",
       "recommendedVersion": "0.1.0",

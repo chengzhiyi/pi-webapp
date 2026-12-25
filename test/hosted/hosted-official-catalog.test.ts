@@ -230,7 +230,23 @@ test("the validator rejects malformed entries with the field that is wrong", () 
   reject(e => { e.policy.browser.wasm = "yes"; }, /browser\.wasm must be a boolean/);
   reject(e => { e.policy.browser.media = "yes"; }, /browser\.media must be a boolean/);
   reject(e => { e.policy.secrets = { token: { provider: "github", scope: "repo", createUrl: "https://evil.example/new" } }; }, /createUrl must be an https URL on github\.com/);
+  reject(e => { e.starter = { title: { zh: "标题", en: "Title" }, description: { zh: "说明", en: "Desc" }, prompt: { zh: "提示", en: "Prompt" }, extra: true }; }, /starter\.extra is not a known field/);
+  reject(e => { e.starter = { title: { zh: "", en: "Title" }, description: { zh: "说明", en: "Desc" }, prompt: { zh: "提示", en: "Prompt" } }; }, /starter\.title\.zh must be a non-empty string/);
+  reject(e => { e.starter = { title: { zh: "标题", en: "Title" }, description: { zh: "说明", en: "Desc" } }; }, /starter\.prompt is required/);
   assert.doesNotThrow(() => parseCatalogEntry(entry(), where));
+  const withStarter = entry();
+  withStarter.starter = { title: { zh: "测试", en: "Test" }, description: { zh: "简介", en: "Summary" }, prompt: { zh: "帮我做个测试", en: "Run a test" } };
+  assert.deepEqual(parseCatalogEntry(withStarter, where).starter, withStarter.starter);
+});
+
+test("official-plugins.json exposes starter metadata only on fast offline plugins", () => {
+  const starterIds = OFFICIAL_PLUGINS.filter(plugin => plugin.starter).map(plugin => plugin.id);
+  assert.deepEqual(starterIds, [
+    "@chengzhiyi/pi-excalidraw",
+    "@chengzhiyi/pi-sheets",
+    "@chengzhiyi/pi-3d",
+    "@chengzhiyi/pi-docs",
+  ]);
 });
 
 test("Video jobs and browser delegation require the reviewed catalog", () => {
