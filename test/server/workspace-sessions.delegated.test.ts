@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { AgentSession, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import {
   DELEGATED_ENTRY_TYPE,
@@ -504,8 +504,87 @@ test("abortDelegated aborts an in-flight delegated session and marks state abort
     assert.ok(failedStatus.error && failedStatus.error.length > 0);
     assert.ok(failedStatus.summary.length > 0);
 
+    // Calling abortDelegated on an already-failed session preserves its terminal state and updatedAt.
+    assert.deepEqual(await host.abortDelegated(failing.sessionId), { ok: true, state: "failed" });
+    assert.equal(host.delegatedSessionStatus(failing.sessionId)?.state, "failed");
+    assert.equal(host.delegatedSessionStatus(failing.sessionId)?.updatedAt, failedStatus.updatedAt);
+
+    // Calling abortDelegated on an already-done session preserves state: "done" and updatedAt.
+    const doneReqP = mock.nextRequest();
+    const doneSession = await host.openDelegated(env.wsA, {
+      workspaceId: "ws-a",
+      title: "Already done",
+      prompt: "finish quickly",
+      fromMachineName: "Laptop",
+    });
+    const doneReq = await doneReqP;
+    doneReq.finish("Finished cleanly");
+    await waitFor(() => host.delegatedSessionStatus(doneSession.sessionId)?.state === "done", 5_000, "delegated done");
+    const doneBeforeAbort = host.delegatedSessionStatus(doneSession.sessionId)!;
+    assert.deepEqual(await host.abortDelegated(doneSession.sessionId), { ok: true, state: "done" });
+    assert.equal(host.delegatedSessionStatus(doneSession.sessionId)?.state, "done");
+    assert.equal(host.delegatedSessionStatus(doneSession.sessionId)?.updatedAt, doneBeforeAbort.updatedAt);
+
     assert.equal(await host.abortDelegated("missing-session"), null);
+
+    // If dispose() runs while abortDelegated is awaiting session.abort(), recentDelegations must stay empty.
+    const racingReqP = mock.nextRequest();
+    const racing = await host.openDelegated(env.wsA, {
+      workspaceId: "ws-a",
+      title: "Dispose race",
+      prompt: "race dispose",
+      fromMachineName: "Laptop",
+    });
+    await racingReqP;
+    const racingRuntime = (host as unknown as { runtimes: Map<string, { session: AgentSession }> }).runtimes.get(racing.sessionId)!;
+    const origAbort = racingRuntime.session.abort.bind(racingRuntime.session);
+    let disposedOnce = false;
+    racingRuntime.session.abort = async () => {
+      await origAbort();
+      if (!disposedOnce) {
+        disposedOnce = true;
+        await host.dispose();
+      }
+    };
+    assert.deepEqual(await host.abortDelegated(racing.sessionId), { ok: true, state: "aborted" });
+    assert.equal(host.delegatedSessionStatus(racing.sessionId), null, "abortDelegated must not repopulate recentDelegations after dispose()");
   } finally {
+    await host.dispose();
+    await env.cleanup();
+    await mock.close();
+  }
+});
+
+test("openDelegated removes and closes the runtime if setModel throws during post-replace setup", { timeout: 15_000 }, async () => {
+  const mock = await startMockOpenAIServer();
+  const env = await setupEnv(mock.baseUrl);
+  const host = new WorkspaceSessions(() => {}, () => undefined);
+  const origSetModel = AgentSession.prototype.setModel;
+
+  try {
+    await host.open(env.wsA, "new");
+    const foreground = host.session!;
+    const beforeIds = new Set(host.retainedSessions().map(item => item.sessionId));
+
+    AgentSession.prototype.setModel = async function setModelFail() {
+      throw new Error("Simulated setModel failure");
+    };
+    await assert.rejects(
+      host.openDelegated(env.wsA, {
+        workspaceId: "ws-a",
+        title: "Bad model",
+        prompt: "should not start",
+        model: "mock/mock-1",
+        fromMachineName: "Laptop",
+      }),
+      /Simulated setModel failure/,
+    );
+
+    assert.equal(host.session, foreground, "foreground session stays untouched");
+    const afterIds = new Set(host.retainedSessions().map(item => item.sessionId));
+    assert.deepEqual(afterIds, beforeIds, "failed openDelegated must not leak an un-evictable runtime");
+  } finally {
+    AgentSession.prototype.setModel = origSetModel;
     await host.dispose();
     await env.cleanup();
     await mock.close();

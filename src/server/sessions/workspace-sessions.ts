@@ -514,7 +514,7 @@ export class WorkspaceSessions {
         if (detached.events.length > MAX_DETACHED_EVENTS) detached.events.splice(0, detached.events.length - MAX_DETACHED_EVENTS);
       };
       runtime.interactions = new WebInteractionHost(bus, request => !runtime.closing && request.sessionId === session.sessionManager.getSessionId() && acceptsInteraction(catalog, request.pluginId), () => {
-        if (delegated) this.rememberDelegatedStatus(runtime);
+        if (delegated && !this.disposed && !runtime.closing) this.rememberDelegatedStatus(runtime);
         publish({ type: "snapshot", session: this.snapshotOf(runtime) });
         if (delegated && !this.disposed && !runtime.closing) this.onSessionsChanged();
       });
@@ -533,7 +533,7 @@ export class WorkspaceSessions {
           }
           if (event.type === "agent_settled") record("turn_end", detached.lastText);
         }
-        if (delegated && !runtime.closing) {
+        if (delegated && !this.disposed && !runtime.closing) {
           const now = Date.now();
           const nowIso = new Date(now).toISOString();
           if (event.type === "agent_start") {
@@ -936,7 +936,7 @@ export class WorkspaceSessions {
   }
   private rememberDelegatedStatus(runtime: WorkspaceRuntime, options?: { clearPending?: boolean }): void {
     const d = runtime.delegated;
-    if (!d) return;
+    if (!d || this.disposed) return;
     const now = Date.now();
     for (const [id, entry] of this.recentDelegations.entries()) {
       if (entry.expiresAt <= now) this.recentDelegations.delete(id);
@@ -982,39 +982,39 @@ export class WorkspaceSessions {
       await this.replace(canonical, manager, "new", undefined, spec);
       const sessionId = manager.getSessionId();
       const runtime = this.runtimes.get(sessionId)!;
-      runtime.session.setSessionName(title);
-      if (options.model) {
-        const slash = options.model.indexOf("/");
-        if (slash > 0 && slash < options.model.length - 1) {
-          const target = runtime.session.modelRuntime.getModel(options.model.slice(0, slash), options.model.slice(slash + 1));
-          if (target) await runtime.session.setModel(target);
+      try {
+        runtime.session.setSessionName(title);
+        if (options.model) {
+          const slash = options.model.indexOf("/");
+          if (slash > 0 && slash < options.model.length - 1) {
+            const target = runtime.session.modelRuntime.getModel(options.model.slice(0, slash), options.model.slice(slash + 1));
+            if (target) await runtime.session.setModel(target);
+          }
         }
-      }
-      const prompt = options.prompt.trim();
-      if (prompt) {
-        try {
+        const prompt = options.prompt.trim();
+        if (prompt) {
           await this.prompt(runtime, prompt, []);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
+        } else {
           const now = Date.now();
-          const d = runtime.delegated!;
-          d.state = "failed";
-          d.error = message;
-          d.summary = buildDelegatedSummary(message);
-          d.completedAt = now;
-          d.updatedAt = new Date(now).toISOString();
-          this.rememberDelegatedStatus(runtime, { clearPending: true });
-          this.runtimes.delete(sessionId);
-          if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
-          await this.close(runtime, "quit");
-          this.onSessionsChanged();
-          throw error;
+          runtime.delegated!.state = "done";
+          runtime.delegated!.completedAt = now;
+          runtime.delegated!.updatedAt = new Date(now).toISOString();
         }
-      } else {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         const now = Date.now();
-        runtime.delegated!.state = "done";
-        runtime.delegated!.completedAt = now;
-        runtime.delegated!.updatedAt = new Date(now).toISOString();
+        const d = runtime.delegated!;
+        d.state = "failed";
+        d.error = message;
+        d.summary = buildDelegatedSummary(message);
+        d.completedAt = now;
+        d.updatedAt = new Date(now).toISOString();
+        if (!this.disposed) this.rememberDelegatedStatus(runtime, { clearPending: true });
+        this.runtimes.delete(sessionId);
+        if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
+        await this.close(runtime, "quit");
+        if (!this.disposed) this.onSessionsChanged();
+        throw error;
       }
       this.rememberDelegatedStatus(runtime);
       this.onSessionsChanged();
@@ -1037,6 +1037,9 @@ export class WorkspaceSessions {
     const runtime = this.runtimes.get(sessionId);
     if (this.disposed || !runtime || runtime.closing || !runtime.delegated) return null;
     const d = runtime.delegated;
+    if (d.state === "done" || d.state === "failed" || d.state === "aborted") {
+      return { ok: true, state: d.state };
+    }
     d.abortRequested = true;
     d.state = "aborted";
     const now = Date.now();
@@ -1045,11 +1048,13 @@ export class WorkspaceSessions {
     runtime.tools.cancel();
     this.rememberDelegatedStatus(runtime);
     await runtime.session.abort();
-    d.state = "aborted";
-    d.completedAt ??= Date.now();
-    d.updatedAt = new Date().toISOString();
-    this.rememberDelegatedStatus(runtime);
-    if (!this.disposed && !runtime.closing) this.onSessionsChanged();
+    if (!this.disposed && !runtime.closing) {
+      d.state = "aborted";
+      d.completedAt ??= Date.now();
+      d.updatedAt = new Date().toISOString();
+      this.rememberDelegatedStatus(runtime);
+      this.onSessionsChanged();
+    }
     return { ok: true, state: "aborted" };
   }
 
