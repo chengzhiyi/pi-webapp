@@ -31,14 +31,14 @@ import type { ExecuteApprovals } from "../plugins/hosted/capabilities/execute-ap
 import type { HostedPluginPolicy } from "../plugins/hosted/catalog/plugin-policies.ts";
 import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
 import type { WorkflowJobService } from "../assets/workflow-job-service.ts";
-import { PeerAdapterClient } from "../peers/peer-adapter-client.ts";
+import { defaultPeerAdapterDiscoveryPath, PeerAdapterClient } from "../peers/peer-adapter-client.ts";
 import { FleetCoordinator } from "../peers/fleet-coordinator.ts";
 import { PeerHostDelegationService } from "../peers/peer-host-delegation.ts";
 import { buildPeerHostSnapshot, executeApprovalToPeerApproval, interactionToPeerApproval } from "../peers/peer-host-snapshot.ts";
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
-import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED } from "@chengzhiyi/pi-web-protocol";
-import { builtinAgentTools } from "#builtin/server.ts";
+import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
+import { builtinAgentTools, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { WebPluginCatalog } from "../plugins/registry/web-plugins.ts";
@@ -120,6 +120,7 @@ interface SharedState {
   hostedPolicies?: Map<string, HostedPluginPolicy>;
   hostedApprovals?: ExecuteApprovals;
   peerAdapter?: PeerAdapterClient;
+  peerTrust?: PeerTrustStore;
   workflowJobs?: WorkflowJobService;
   fleetCoordinator?: FleetCoordinator;
   hostedMode?: boolean;
@@ -181,7 +182,34 @@ shared.sideChats ??= null;
 shared.pendingCommandContexts ??= new Map();
 shared.commandContextRefresh ??= null;
 shared.warmupTimer ??= null;
+shared.peerTrust ??= new PeerTrustStore();
 let releasePruneScheduled = false;
+
+function isLoopbackHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function hasPeerAdapterConfigSync(agentDir: string): boolean {
+  const envUrl = process.env.PI_PEER_ADAPTER_URL;
+  if (typeof envUrl === "string" && envUrl.trim()) {
+    return isLoopbackHttpUrl(envUrl);
+  }
+  const discoveryPath = process.env.PI_PEER_ADAPTER_FILE || defaultPeerAdapterDiscoveryPath(agentDir);
+  try {
+    const parsed = JSON.parse(readFileSync(discoveryPath, "utf8")) as { url?: unknown };
+    return typeof parsed?.url === "string" && isLoopbackHttpUrl(parsed.url);
+  } catch {
+    return false;
+  }
+}
 
 function canonicalPath(path: string): string {
   try { return realpathSync(path); }
@@ -698,17 +726,65 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   shared.offHostedThaw?.();
   shared.offHostedThaw = shared.hosted?.adapter.onThaw(scheduleTuiQueue);
   shared.pi = pi;
-  const builtinTools = builtinAgentTools({
+  const localHostname = hostname();
+  const baseToolHost: Pick<BuiltinToolHost, "run" | "ask"> = {
     async run(...args) {
       if (!shared.bridge) throw new Error("Open the pi-web workbench first; workspace terminals live there.");
       return shared.bridge.runPluginTool(...args);
     },
     // The foreground session asks through Pi's own bus; retained SDK sessions through theirs.
-    async ask(request, signal) {
+    async ask(request: WebInteraction, signal?: AbortSignal) {
       if (shared.pi && request.sessionId === shared.current?.sessionManager.getSessionId()) return requestWebInteraction(shared.pi.events, request, signal);
       if (!shared.workspaceSessions) throw new Error("The Web workbench is not open");
       return shared.workspaceSessions.requestInteraction(request, signal);
     },
+  };
+  const peerToolDeps = (): NonNullable<BuiltinToolHost["peers"]> => ({
+    trust: shared.peerTrust!,
+    localHostname,
+    fetchFleet: (options) => {
+      if (!shared.peerAdapter) throw new Error("No local peer adapter is configured");
+      return shared.peerAdapter.fetchFleet(options);
+    },
+    delegateSession: (input) => {
+      if (!shared.peerAdapter) throw new Error("No local peer adapter is configured");
+      return shared.peerAdapter.delegateSession(input);
+    },
+    getDelegatedSessionStatus: (peerId, sessionId) => {
+      if (!shared.peerAdapter) throw new Error("No local peer adapter is configured");
+      return shared.peerAdapter.getDelegatedSessionStatus(peerId, sessionId);
+    },
+    abortDelegatedSession: (peerId, sessionId) => {
+      if (!shared.peerAdapter) throw new Error("No local peer adapter is configured");
+      return shared.peerAdapter.abortDelegatedSession(peerId, sessionId);
+    },
+    recordDelegation: (input) => {
+      if (!shared.fleetCoordinator) {
+        return {
+          peerId: input.peerId,
+          peerName: input.peerName,
+          sessionId: input.sessionId,
+          workspaceId: input.workspaceId,
+          workspacePath: input.workspacePath,
+          title: input.title,
+          ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+          state: "running",
+          summary: "",
+          createdAt: input.createdAt,
+          updatedAt: input.createdAt,
+          unread: false,
+        };
+      }
+      return shared.fleetCoordinator.recordDelegation(input);
+    },
+    refreshFleet: async () => {
+      await shared.fleetCoordinator?.refreshNow();
+    },
+  });
+  const peerConfiguredAtStartup = hasPeerAdapterConfigSync(getAgentDir());
+  const builtinTools = builtinAgentTools({
+    ...baseToolHost,
+    ...(peerConfiguredAtStartup ? { peers: peerToolDeps(), delegated: false } : {}),
   });
   for (const tool of builtinTools) pi.registerTool(tool);
   shared.tools?.clear();
@@ -857,6 +933,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.stopChanged?.();
     shared.stopChanged = null;
     shared.interactions?.cancelAll();
+    const closingSessionId = shared.current?.sessionManager.getSessionId();
     shared.releaseHostedTui?.();
     shared.releaseHostedTui = undefined;
     shared.current = null;
@@ -865,8 +942,13 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     shared.replacementSessionId = null;
     if (shared.pi === pi) shared.pi = null;
     clearPendingCommandContexts();
-    if (event.reason === "new" || event.reason === "resume" || event.reason === "fork" || event.reason === "reload") return;
+    if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
+      if (closingSessionId) shared.peerTrust?.clearSession(closingSessionId);
+      return;
+    }
+    if (event.reason === "reload") return;
     // Keep retained scopes available until every frame and Agent batch has drained.
+    shared.peerTrust?.clearAll();
     shared.fleetCoordinator?.close();
     shared.fleetCoordinator = undefined;
     await shared.hosted?.shutdown();
@@ -955,7 +1037,13 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             enabled: () => !!shared.telemetry?.enabled && !!shared.bridge,
             breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
-          }, () => { scheduleWorkspacesPublish(120); }, builtinTools, { adapter: shared.hosted!.adapter, scope: trustedScope });
+          }, () => { scheduleWorkspacesPublish(120); }, async ({ delegated }) => {
+            const peerConfigured = await (shared.peerAdapter?.isConfigured() ?? Promise.resolve(false));
+            return builtinAgentTools({
+              ...baseToolHost,
+              ...(peerConfigured ? { peers: peerToolDeps(), delegated } : {}),
+            });
+          }, { adapter: shared.hosted!.adapter, scope: trustedScope });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
           shared.sideChats ??= new SideChatManager({
             publish: (event) => shared.bridge?.publish(event),
@@ -996,7 +1084,6 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             void shared.workspaceSessions?.warmupExtensions(cwd);
           }, 1_000);
           shared.warmupTimer.unref();
-          const localHostname = hostname();
           const delegationService = new PeerHostDelegationService({
             workspaces: {
               list: () => shared.workspaces?.list() ?? [],
@@ -1264,6 +1351,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               const workspace = await requireSavedOrRetained(workspaceId, id, path);
               if (shared.current?.sessionManager.getSessionId() === id) throw new Error("该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除");
               const discarded = await shared.workspaceSessions?.discard(id) ?? null;
+              if (discarded) shared.peerTrust?.clearSession(id);
               const file = discarded?.path ?? (path || null);
               if (file) await moveSessionToTrash(file, getAgentDir());
               if (discarded?.wasActive && shared.selected === "sdk") {
