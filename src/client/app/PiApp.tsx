@@ -113,6 +113,8 @@ export function PiApp() {
   const [activeRemoteTarget, setActiveRemoteTarget] = useState<RemoteStageTarget | null>(null);
   const multiMachineChrome = !embeddedConfig && shouldShowMultiMachineChrome(bridge.fleet);
   const showCoordination = multiMachineChrome && coordinationOpen;
+  const showCoordinationRef = useRef(showCoordination);
+  showCoordinationRef.current = showCoordination;
   useEffect(() => {
     if (!multiMachineChrome && coordinationOpen) setCoordinationOpen(false);
   }, [multiMachineChrome, coordinationOpen]);
@@ -248,6 +250,7 @@ export function PiApp() {
       setSettingsOpen(false);
       setSettingsSection(undefined);
       setPluginsOpen(false);
+      setCoordinationOpen(false);
       if (subagentId) showSubagent(null);
       closeSidebar();
       const matched = findMatch(fleetRef.current.machines);
@@ -415,7 +418,10 @@ export function PiApp() {
         : { ...previous, sidebar: previous.sidebar === 0 ? lastSidebarWidth.current : 0 });
     },
     setRightbar(width: number) { setLayout((previous) => ({ ...previous, rightbar: clampWidth(width, RIGHTBAR_MIN, previous.viewportWidth * RIGHTBAR_MAX_RATIO) })); },
-    focusRightbar() { setLayout(previous => ({ ...previous, rightbarFocus: true })); },
+    focusRightbar() {
+      if (showCoordinationRef.current) return;
+      setLayout(previous => ({ ...previous, rightbarFocus: true }));
+    },
     collapseRightbar() { setLayout(previous => ({ ...previous, rightbarFocus: false })); setCoordinationOpen(false); panel.controller.setExpanded(false); },
   }), [closeSidebar, panel.controller]);
   const openPanel = (id: string) => {
@@ -478,6 +484,7 @@ export function PiApp() {
     if (!previewApi) return;
     const tabId = panel.openContent(WEB_PREVIEW_KIND, randomUUID(), WEB_PREVIEW_LABEL[locale], undefined, WEB_PREVIEW_ID);
     void webPreviewModel(previewApi, panel.resourceFor(tabId)).open(url);
+    setCoordinationOpen(false);
     closeSidebar();
   }, [previewApi, panel.openContent, panel.resourceFor, locale, closeSidebar]);
   useEffect(() => {
@@ -649,6 +656,7 @@ export function PiApp() {
       return fail("plugin_unavailable");
     }
     panel.openContent(ref.panelKind, ref.contentId, ref.resourceLabel || ref.pluginName || ref.pluginId, undefined, ref.pluginId);
+    setCoordinationOpen(false);
     setPluginsOpen(false);
     closeSidebar();
     const restored = await hostedFrames.restoreSelection(sessionId, ref);
@@ -666,13 +674,6 @@ export function PiApp() {
     void bridge.refreshFleet({ force: true }).catch(() => {});
   }, [bridge.abortPeerSession, bridge.refreshFleet]);
   const handleSummarizeDelegation = useCallback((record: PeerDelegationRecord) => {
-    void bridge.markDelegationRead({ peerId: record.peerId, sessionId: record.sessionId })
-      .then(() => bridge.refreshFleet({ force: true }))
-      .catch(() => {});
-    setPluginsOpen(false);
-    setSettingsOpen(false);
-    if (subagentId) showSubagent(null);
-    clearRemoteTarget();
     const sessionId = bridge.session?.sessionId;
     if (!sessionId || bridge.connection !== "connected") {
       showToast({
@@ -682,6 +683,14 @@ export function PiApp() {
       });
       return;
     }
+    void bridge.markDelegationRead({ peerId: record.peerId, sessionId: record.sessionId })
+      .then(() => bridge.refreshFleet({ force: true }))
+      .catch(() => {});
+    setCoordinationOpen(false);
+    setPluginsOpen(false);
+    setSettingsOpen(false);
+    if (subagentId) showSubagent(null);
+    clearRemoteTarget();
     setComposerFill({
       sessionId,
       text: formatDelegationHandbackPrompt(record, locale),
