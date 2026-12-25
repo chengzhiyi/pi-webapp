@@ -165,6 +165,9 @@ export class ToolDiagnostics {
       Object.assign(snapshot, failure, { code: "tool_failed" });
       this.breadcrumb(failure.failureKind === "cancelled" ? "tool_cancelled" : failure.failureKind === "blocked" ? "tool_blocked" : "tool_failed", snapshot);
       if (failure.failureKind === "cancelled" || failure.failureKind === "blocked") return;
+      // Routine warning-level tool results (nonzero shell exit, timeout, edit validation, ENOENT/EACCES)
+      // are kept in breadcrumbs for crash context instead of flooding Hub diagnostics as error issues.
+      if (!original && failure.level === "warning") return;
       let cause: Error;
       if (original) cause = diagnosticException(original, event.toolName);
       else { cause = new Error(`${snapshot.toolName}: ${failure.failureKind} (${failure.errorCode ?? "unknown"})`); cause.name = "ToolResultFailure"; cause.stack = undefined; }

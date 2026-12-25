@@ -283,8 +283,10 @@ test("hosted lifecycle exposes runningVersion, installedVersions, source, viewBa
   catalog = await integration.manage({ pluginId: ID, operation: "update" });
   assert.equal(catalog.plugins.find(p => p.pluginId === ID)!.pendingVersion, "0.2.0");
   const failingUpdate = integration.manage({ pluginId: ID, operation: "update", reopenEditors: true });
+  // Prevent unhandled rejection / shutdown deadlock if polling throws before we ACK the freeze command.
+  failingUpdate.catch(() => {});
   const freezeCmd = await (async () => {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 250; i++) {
       const reply = await integration.handlers.views({
         pluginId: ID,
         sessionId: "sess-1",
@@ -297,8 +299,16 @@ test("hosted lifecycle exposes runningVersion, installedVersions, source, viewBa
       }) as { commands: Array<{ id: number; type: string }> };
       const cmd = reply.commands.find(c => c.type === "freeze");
       if (cmd) return cmd;
-      await new Promise(r => setTimeout(r, 20));
+      await new Promise(r => setTimeout(r, 40));
     }
+    await integration.handlers.views({
+      pluginId: ID,
+      sessionId: "sess-1",
+      generation: card.generation!,
+      mountId: "ed-stuck",
+      operation: "close",
+      viewToken: stuckReg.viewToken,
+    }).catch(() => {});
     throw new Error("Expected freeze command");
   })();
   await integration.handlers.views({

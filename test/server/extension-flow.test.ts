@@ -172,13 +172,16 @@ test("web keeps a fresh Pi sender after creating a session", async () => {
     } finally {
       shared.bridge!.reportError = originalReport;
     }
-    // TUI events use the same observer, including start-time correlation and end/message deduplication.
+    // TUI events use the same observer: warning tool results stay in breadcrumbs, while error-level tool failures report once with start-time correlation.
     const instrumented = shared as unknown as { telemetry: { enabled: boolean; session(value: string): string }; operation?: { requestId: string; operationId: string }; bridge: Bridge };
     const previousTelemetry = instrumented.telemetry;
     const report = instrumented.bridge.reportError;
+    const breadcrumb = instrumented.bridge.breadcrumb;
     const diagnostic: Record<string, unknown>[] = [];
+    const toolBreadcrumbs: Array<{ category: string; context: Record<string, unknown> }> = [];
     instrumented.telemetry = { enabled: true, session: () => "anonymous" };
     instrumented.bridge.reportError = (_cause, context = {}) => { diagnostic.push(context); return "event"; };
+    instrumented.bridge.breadcrumb = (category, context = {}) => { toolBreadcrumbs.push({ category, context }); };
     try {
       instrumented.operation = { requestId: "request-start", operationId: "operation-start" };
       handlers.get("tool_execution_start")?.({ toolCallId: "private-call", toolName: "bash", args: { command: "private command" } }, fresh);
@@ -186,13 +189,26 @@ test("web keeps a fresh Pi sender after creating a session", async () => {
       const content = [{ type: "text", text: "private output\n\nCommand exited with code 7" }];
       handlers.get("tool_execution_end")?.({ toolCallId: "private-call", toolName: "bash", isError: true, result: { content } }, fresh);
       handlers.get("message_end")?.({ message: { role: "toolResult", toolCallId: "private-call", toolName: "bash", isError: true, content } }, fresh);
+      assert.equal(diagnostic.length, 0);
+      const failedCrumbs = toolBreadcrumbs.filter((entry) => entry.category === "tool_failed");
+      assert.equal(failedCrumbs.length, 1);
+      assert.equal(failedCrumbs[0]?.context.operationId, "operation-start");
+      assert.equal(failedCrumbs[0]?.context.exitCode, 7);
+      assert.equal(failedCrumbs[0]?.context.level, "warning");
+      assert.ok(!JSON.stringify(toolBreadcrumbs).includes("private"));
+
+      instrumented.operation = { requestId: "request-err", operationId: "operation-err" };
+      handlers.get("tool_execution_start")?.({ toolCallId: "private-err-call", toolName: "bash", args: { command: "private err" } }, fresh);
+      instrumented.operation = { requestId: "request-other", operationId: "operation-other" };
+      const errContent = [{ type: "text", text: "private unrecognized crash" }];
+      handlers.get("tool_execution_end")?.({ toolCallId: "private-err-call", toolName: "bash", isError: true, result: { content: errContent } }, fresh);
+      handlers.get("message_end")?.({ message: { role: "toolResult", toolCallId: "private-err-call", toolName: "bash", isError: true, content: errContent } }, fresh);
       assert.equal(diagnostic.length, 1);
-      assert.equal(diagnostic[0]?.operationId, "operation-start");
-      assert.equal(diagnostic[0]?.exitCode, 7);
-      assert.equal(diagnostic[0]?.level, "warning");
+      assert.equal(diagnostic[0]?.operationId, "operation-err");
+      assert.equal(diagnostic[0]?.level, "error");
       assert.ok(!JSON.stringify(diagnostic).includes("private"));
     } finally {
-      instrumented.telemetry = previousTelemetry; instrumented.bridge.reportError = report; instrumented.operation = undefined;
+      instrumented.telemetry = previousTelemetry; instrumented.bridge.reportError = report; instrumented.bridge.breadcrumb = breadcrumb; instrumented.operation = undefined;
     }
     const nextDirectory = join(temporary, "another-project");
     const added = await fetch(`${url.origin}/api/workspace/add`, {
