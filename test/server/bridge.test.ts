@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
@@ -866,6 +866,7 @@ test("browses folders and creates a child through the authenticated directory AP
     const listing = await listed.json();
     assert.deepEqual(listing.entries.map((entry: { name: string }) => entry.name), ["project"]);
     assert.equal(listing.crumbs.at(-1).path, root);
+    assert.equal(listing.separator, sep);
     assert.equal((await post("/api/directory/create", { path: root, name: "../outside" })).status, 400);
     assert.equal((await post("/api/directory/list", { path: "." })).status, 400);
     const unauthorized = await fetch(`${url.origin}/api/directory/list`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: "session-a", path: root }) });
