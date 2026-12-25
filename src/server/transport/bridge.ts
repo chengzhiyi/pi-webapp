@@ -786,7 +786,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const rest = path.slice("/api/peer-host/sessions/".length);
         if (req.method === "POST" && rest.endsWith("/abort")) {
           if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
-          if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
           const sessionId = decodePeerSessionSegment(rest.slice(0, -"/abort".length));
           if (!sessionId) { json(res, 400, { error: "sessionId 无效" }); return; }
           if (!host.peerHostAbortDelegatedSession) { json(res, 503, { error: "本机委派服务不可用", errorCode: "peer_unavailable" }); return; }

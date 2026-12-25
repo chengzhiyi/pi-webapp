@@ -181,18 +181,16 @@ export class FleetCoordinator {
   }
 
   private publishDelegationSnapshot(reschedule: boolean): void {
-    const base = this.lastSnapshot?.configured
-      ? this.lastSnapshot
-      : {
-          configured: true,
-          localHostname: this.localHostname,
-          machines: [],
-          pendingApprovals: [],
-          jobs: [],
-          syncedAt: null,
-        };
+    if (this.closed) return;
+    if (!this.lastSnapshot?.configured) {
+      if (reschedule && this.subscriberCount > 0 && !this.inFlight) {
+        this.clearTimer();
+        void this.poll(this.epoch, true);
+      }
+      return;
+    }
     const next: FleetSnapshotView = {
-      ...base,
+      ...this.lastSnapshot,
       delegations: this.delegationsList(),
     };
     this.lastSnapshot = next;
@@ -368,6 +366,7 @@ export class FleetCoordinator {
       updatedAt: input.createdAt,
       unread: false,
     };
+    if (this.closed) return { ...record };
     this.delegations.set(delegationKey(input.peerId, input.sessionId), record);
     this.pruneDelegations();
     this.publishDelegationSnapshot(true);
@@ -375,6 +374,7 @@ export class FleetCoordinator {
   }
 
   markDelegationRead(peerId: string, sessionId: string): boolean {
+    if (this.closed) return false;
     const key = delegationKey(peerId, sessionId);
     const existing = this.delegations.get(key);
     if (!existing?.unread) return false;

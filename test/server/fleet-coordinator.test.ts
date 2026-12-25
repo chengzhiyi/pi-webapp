@@ -613,3 +613,158 @@ test("FleetCoordinator tracks delegated sessions (2A no auto-wakeup), polls ever
     coordinator.close();
   }
 });
+
+test("FleetCoordinator.recordDelegation before first poll does not poison lastSnapshot, and closed coordinators ignore mutations", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let fetchCalls = 0;
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => true,
+      fetchFleet: async () => {
+        fetchCalls++;
+        return {
+          syncedAt: "2026-12-25T00:10:00.000Z",
+          machines: [makeMachine("node-mini", "mac-mini", { online: true, rttMs: 9 })],
+        };
+      },
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [],
+    publish: (event) => {
+      parseBridgeEvent(event);
+      published.push(event);
+    },
+  });
+
+  try {
+    // Record a delegation before any poll() has run (no subscribers yet).
+    coordinator.recordDelegation({
+      peerId: "node-mini",
+      peerName: "mac-mini",
+      sessionId: "del-early",
+      workspaceId: "ws-mini",
+      workspacePath: "/work/mini",
+      title: "[委派] Early task",
+      createdAt: "2026-12-25T00:09:59.000Z",
+    });
+    assert.equal(published.length, 0, "must not synthesize a configured snapshot before first poll");
+    assert.equal(fetchCalls, 0);
+
+    // getSnapshot() must still fetch real machines and include the recorded delegation.
+    const snap = await coordinator.getSnapshot();
+    assert.equal(fetchCalls, 1);
+    assert.equal(snap.configured, true);
+    assert.deepEqual(snap.machines.map(m => m.nodeId), ["node-mini"]);
+    assert.deepEqual(snap.delegations?.map(d => d.sessionId), ["del-early"]);
+
+    // With an active subscriber but still no snapshot, recordDelegation triggers a real poll instead of publishing machines: [].
+    const subPublished: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+    let subFetchCalls = 0;
+    const subCoordinator = new FleetCoordinator({
+      peerAdapter: {
+        isConfigured: async () => true,
+        fetchFleet: async () => {
+          subFetchCalls++;
+          return {
+            syncedAt: "2026-12-25T00:11:00.000Z",
+            machines: [makeMachine("node-studio", "mac-studio", { online: true, rttMs: 5 })],
+          };
+        },
+      },
+      localHostname: "macbook-local",
+      localJobs: () => [],
+      publish: (event) => {
+        parseBridgeEvent(event);
+        subPublished.push(event);
+      },
+    });
+    try {
+      subCoordinator.setActiveSubscribers(1);
+      subCoordinator.recordDelegation({
+        peerId: "node-studio",
+        peerName: "mac-studio",
+        sessionId: "del-sub",
+        workspaceId: "ws-studio",
+        workspacePath: "/work/studio",
+        title: "[委派] Sub task",
+        createdAt: "2026-12-25T00:10:59.000Z",
+      });
+      await flushAsync();
+      assert.equal(subFetchCalls, 1);
+      assert.equal(subPublished.length, 1);
+      assert.deepEqual(subPublished[0]!.snapshot.machines.map(m => m.nodeId), ["node-studio"]);
+      assert.deepEqual(subPublished[0]!.snapshot.delegations?.map(d => d.sessionId), ["del-sub"]);
+
+      // Also cover the idle (no inFlight) unconfigured->configured transition triggered by recordDelegation.
+      let delayedConfigured = false;
+      let delayedFetchCalls = 0;
+      const delayedPublished: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+      const delayedCoordinator = new FleetCoordinator({
+        peerAdapter: {
+          isConfigured: async () => delayedConfigured,
+          fetchFleet: async () => {
+            delayedFetchCalls++;
+            return {
+              syncedAt: "2026-12-25T00:12:00.000Z",
+              machines: [makeMachine("node-pro", "mac-pro", { online: true, rttMs: 7 })],
+            };
+          },
+        },
+        localHostname: "macbook-local",
+        localJobs: () => [],
+        publish: (event) => {
+          parseBridgeEvent(event);
+          delayedPublished.push(event);
+        },
+      });
+      try {
+        delayedCoordinator.setActiveSubscribers(1);
+        await flushAsync();
+        assert.equal(delayedFetchCalls, 0);
+        assert.equal(delayedPublished.length, 0);
+        delayedConfigured = true;
+        delayedCoordinator.recordDelegation({
+          peerId: "node-pro",
+          peerName: "mac-pro",
+          sessionId: "del-delayed",
+          workspaceId: "ws-pro",
+          workspacePath: "/work/pro",
+          title: "[委派] Delayed task",
+          createdAt: "2026-12-25T00:11:59.000Z",
+        });
+        await flushAsync();
+        assert.equal(delayedFetchCalls, 1);
+        assert.equal(delayedPublished.length, 1);
+        assert.deepEqual(delayedPublished[0]!.snapshot.machines.map(m => m.nodeId), ["node-pro"]);
+        assert.deepEqual(delayedPublished[0]!.snapshot.delegations?.map(d => d.sessionId), ["del-delayed"]);
+      } finally {
+        delayedCoordinator.close();
+      }
+
+      // Closed coordinators ignore recordDelegation and markDelegationRead cleanly.
+      subCoordinator.close();
+      const countAfterClose = subPublished.length;
+      subCoordinator.recordDelegation({
+        peerId: "node-studio",
+        peerName: "mac-studio",
+        sessionId: "del-after-close",
+        workspaceId: "ws-studio",
+        workspacePath: "/work/studio",
+        title: "[委派] Ignored",
+        createdAt: "2026-12-25T00:12:00.000Z",
+      });
+      assert.equal(subCoordinator.markDelegationRead("node-studio", "del-sub"), false);
+      assert.equal(subPublished.length, countAfterClose);
+      assert.deepEqual(
+        (await subCoordinator.getSnapshot()).delegations?.map(d => d.sessionId),
+        ["del-sub"],
+      );
+    } finally {
+      subCoordinator.close();
+    }
+  } finally {
+    coordinator.close();
+  }
+});

@@ -1724,6 +1724,24 @@ test("remote /api/peer-host/sessions/* routes enforce auth, CSRF origin, safe ID
     })).json(), { ok: true, state: "aborted" });
     assert.equal(received.abort, "del-1");
 
+    // Empty-body POST without Content-Type (matching pi-link PeerP2pRequest::SessionAbort) succeeds with 200;
+    // non-JSON Content-Type is rejected with 415, and cross-origin CSRF without Content-Type is rejected with 403.
+    const emptyAbortRes = await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: url.origin },
+    });
+    assert.equal(emptyAbortRes.status, 200);
+    assert.deepEqual(await emptyAbortRes.json(), { ok: true, state: "aborted" });
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: url.origin, "Content-Type": "text/plain" },
+      body: "abort",
+    })).status, 415);
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: "https://evil.example" },
+    })).status, 403);
+
     // 409 already_resolved passthrough on approve
     const conflictRes = await fetch(`${url.origin}/api/peer-host/sessions/del-1/approve`, {
       method: "POST",
