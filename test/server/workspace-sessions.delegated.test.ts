@@ -490,6 +490,34 @@ test("abortDelegated aborts an in-flight delegated session and marks state abort
     assert.equal(status.error, undefined);
     assert.ok(status.updatedAt);
 
+    // Aborting a delegated session with an unresolved pending approval clears pendingApprovals from cached summary.
+    const pendingReqP = mock.nextRequest();
+    const pendingOpened = await host.openDelegated(env.wsA, {
+      workspaceId: "ws-a",
+      title: "Pending then abort",
+      prompt: "wait for approval",
+      fromMachineName: "Laptop",
+    });
+    const pendingReq = await pendingReqP;
+    const pendingApproval = host.requestInteraction({
+      requestId: randomUUID(),
+      sessionId: pendingOpened.sessionId,
+      pluginId: BUILTIN_IDS.terminal,
+      kind: "terminal_input_approval",
+      data: { title: "Approve", summary: "run cmd" },
+    }).catch(() => undefined);
+    await waitFor(() => host.delegatedSessionStatus(pendingOpened.sessionId)?.pendingApprovals.length === 1, 2_000, "pending approval before abort");
+    assert.deepEqual(await host.abortDelegated(pendingOpened.sessionId), { ok: true, state: "aborted" });
+    await pendingReq.aborted;
+    const recentAfterAbort = (host as unknown as {
+      recentDelegations: Map<string, { record: { state: string; pendingApprovals: unknown[] } }>;
+    }).recentDelegations.get(pendingOpened.sessionId)?.record;
+    assert.ok(recentAfterAbort, "abortDelegated should cache aborted delegated summary");
+    assert.equal(recentAfterAbort.state, "aborted");
+    assert.deepEqual(recentAfterAbort.pendingApprovals, [], "abortDelegated must clear stale pending approvals in cached summary");
+    await host.discard(pendingOpened.sessionId);
+    await pendingApproval;
+
     const failReqP = mock.nextRequest();
     const failing = await host.openDelegated(env.wsA, {
       workspaceId: "ws-a",

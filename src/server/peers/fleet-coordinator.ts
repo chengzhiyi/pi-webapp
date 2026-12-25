@@ -26,6 +26,7 @@ export interface FleetCoordinatorOptions {
   peerAdapter: Pick<PeerAdapterClient, "isConfigured" | "fetchFleet"> & Partial<Pick<PeerAdapterClient, "getDelegatedSessionStatus">>;
   localHostname: string;
   localJobs(): WorkflowJobView[] | Promise<WorkflowJobView[]>;
+  syncRemoteJobs?(): Promise<void>;
   publish(event: Extract<BridgeEvent, { type: "fleet" }>): void;
   idlePollMs?: number;
   activePollMs?: number;
@@ -57,17 +58,26 @@ function compareMachines(a: PeerFleetMachineView, b: PeerFleetMachineView): numb
   return a.name.localeCompare(b.name);
 }
 
+function isActiveJobState(state: WorkflowJobView["state"]): boolean {
+  return state === "queued" || state === "running";
+}
+
 function hasActiveWork(
   machines: readonly PeerFleetMachineView[],
   delegations: readonly PeerDelegationRecord[],
+  jobs: readonly WorkflowJobView[],
 ): boolean {
   if (delegations.some(record => isActiveDelegatedState(record.state))) return true;
+  if (jobs.some(job => isActiveJobState(job.state))) return true;
   return machines.some(machine => {
     const snap = machine.snapshot;
     if (!snap) return false;
     const approvals = Array.isArray(snap.pendingApprovals) ? snap.pendingApprovals : [];
     const sessions = Array.isArray(snap.sessions) ? snap.sessions : [];
-    return approvals.length > 0 || sessions.some(session => !session.idle);
+    const workflowJobs = Array.isArray(snap.workflowJobs) ? snap.workflowJobs : [];
+    return approvals.length > 0
+      || sessions.some(session => !session.idle)
+      || workflowJobs.some(job => isActiveJobState(job.state));
   });
 }
 
@@ -110,16 +120,28 @@ function mergeJobs(localJobs: readonly WorkflowJobView[], machines: readonly Pee
     const remoteJobs = machine.snapshot?.workflowJobs;
     if (!Array.isArray(remoteJobs) || remoteJobs.length === 0) continue;
     for (const job of remoteJobs) {
-      if (!byId.has(job.jobId)) byId.set(job.jobId, job);
+      if (byId.has(job.jobId)) continue;
+      const sourceNode = job.sourceNode?.trim() ? job.sourceNode : (machine.snapshot?.hostname || machine.name);
+      const targetNode = job.targetNode === "local" ? machine.nodeId : job.targetNode;
+      byId.set(job.jobId, {
+        ...job,
+        ...(sourceNode ? { sourceNode } : {}),
+        targetNode,
+      });
     }
   }
-  return [...byId.values()];
+  return [...byId.values()].sort((a, b) => {
+    const startA = typeof a.startedAt === "number" && Number.isFinite(a.startedAt) ? a.startedAt : 0;
+    const startB = typeof b.startedAt === "number" && Number.isFinite(b.startedAt) ? b.startedAt : 0;
+    return startB - startA;
+  });
 }
 
 export class FleetCoordinator {
   private readonly peerAdapter: FleetCoordinatorOptions["peerAdapter"];
   private readonly localHostname: string;
   private readonly localJobs: FleetCoordinatorOptions["localJobs"];
+  private readonly syncRemoteJobs?: FleetCoordinatorOptions["syncRemoteJobs"];
   private readonly publish: FleetCoordinatorOptions["publish"];
   private readonly idlePollMs: number;
   private readonly activePollMs: number;
@@ -137,6 +159,7 @@ export class FleetCoordinator {
     this.peerAdapter = options.peerAdapter;
     this.localHostname = options.localHostname;
     this.localJobs = options.localJobs;
+    this.syncRemoteJobs = options.syncRemoteJobs;
     this.publish = options.publish;
     this.idlePollMs = options.idlePollMs ?? DEFAULT_IDLE_POLL_MS;
     this.activePollMs = options.activePollMs ?? DEFAULT_ACTIVE_POLL_MS;
@@ -258,7 +281,7 @@ export class FleetCoordinator {
   private scheduleNext(epoch: number, snapshot: FleetSnapshotView): void {
     this.clearTimer();
     if (this.closed || this.subscriberCount <= 0 || this.epoch !== epoch || !snapshot.configured) return;
-    const delayMs = hasActiveWork(snapshot.machines, snapshot.delegations ?? []) ? this.activePollMs : this.idlePollMs;
+    const delayMs = hasActiveWork(snapshot.machines, snapshot.delegations ?? [], snapshot.jobs) ? this.activePollMs : this.idlePollMs;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.closed || this.subscriberCount <= 0 || this.epoch !== epoch) return;
@@ -296,7 +319,7 @@ export class FleetCoordinator {
       try {
         const [fleet, jobs, delegationUpdates] = await Promise.all([
           this.peerAdapter.fetchFleet({ includeOffline: true }),
-          this.localJobs(),
+          Promise.resolve().then(() => this.syncRemoteJobs?.()).catch(() => {}).then(() => this.localJobs()),
           this.pollActiveDelegations(),
         ]);
         if (this.closed || this.epoch !== epoch) {
@@ -320,7 +343,7 @@ export class FleetCoordinator {
       } catch {
         const jobs = await Promise.resolve(this.localJobs()).catch(() => [] as WorkflowJobView[]);
         snapshot = this.lastSnapshot?.configured
-          ? { ...this.lastSnapshot, delegations: this.delegationsList() }
+          ? { ...this.lastSnapshot, jobs: mergeJobs(jobs, this.lastSnapshot.machines), delegations: this.delegationsList() }
           : {
               configured: true,
               localHostname: this.localHostname,

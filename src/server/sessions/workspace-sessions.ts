@@ -1052,13 +1052,13 @@ export class WorkspaceSessions {
     d.completedAt = now;
     d.updatedAt = new Date(now).toISOString();
     runtime.tools.cancel();
-    this.rememberDelegatedStatus(runtime);
+    this.rememberDelegatedStatus(runtime, { clearPending: true });
     await runtime.session.abort();
     if (!this.disposed && !runtime.closing) {
       d.state = "aborted";
       d.completedAt ??= Date.now();
       d.updatedAt = new Date().toISOString();
-      this.rememberDelegatedStatus(runtime);
+      this.rememberDelegatedStatus(runtime, { clearPending: true });
       this.onSessionsChanged();
     }
     return { ok: true, state: "aborted" };

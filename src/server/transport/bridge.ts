@@ -41,7 +41,7 @@ import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
 import { SelectionRefError, SelectionRefService, selectionRefErrorStatus, type SelectionRefPluginPolicy } from "../sessions/selection-refs.ts";
 import { MAX_SELECTION_REFS, type SelectionReference } from "#contracts/selection-reference.ts";
-import { MAX_PEER_BLOB_BYTES } from "#contracts/workspace-assets.ts";
+import { MAX_PEER_BLOB_BYTES, type WorkflowJobView } from "#contracts/workspace-assets.ts";
 import { inspectEmbeddedSelectionReferences, withSelectionReferences } from "#contracts/user-message.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
 import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
@@ -119,6 +119,9 @@ export interface BridgeHost {
   peerHostAbortDelegatedSession?(sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
   peerHostApproveDelegatedSession?(sessionId: string, input: PeerHostApproveInput): Promise<PeerSessionApproveResult>;
   peerFleet?(options?: { force?: boolean }): Promise<FleetSnapshotView>;
+  peerJobs?(): WorkflowJobView[] | Promise<WorkflowJobView[]>;
+  peerMaterializeJob?(jobId: string, path?: string): Promise<WorkflowJobView>;
+  peerCancelJob?(jobId: string): Promise<WorkflowJobView>;
   peerOpenStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
   peerDelegateSession?(input: Omit<PeerDelegatedSessionInput, "fromMachineName"> & { fromMachineName?: string }): Promise<PeerDelegatedSessionView>;
   peerDelegatedSessionStatus?(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView>;
@@ -245,6 +248,38 @@ async function readPeerJsonObject(req: IncomingMessage, res: ServerResponse, mes
   catch (error) {
     const tooLarge = error instanceof Error && error.message === "请求内容过大";
     json(res, tooLarge ? 413 : 400, { error: message });
+    return null;
+  }
+  if (!isRecordObject(rawBody)) {
+    json(res, 400, { error: message });
+    return null;
+  }
+  return rawBody;
+}
+
+async function readOptionalPeerJsonObject(
+  req: IncomingMessage,
+  res: ServerResponse,
+  message: string,
+  limit = 64 * 1024,
+): Promise<Record<string, unknown> | null> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) {
+      json(res, 413, { error: message });
+      return null;
+    }
+    chunks.push(bytes);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  let rawBody: unknown;
+  try { rawBody = JSON.parse(text); }
+  catch {
+    json(res, 400, { error: message });
     return null;
   }
   if (!isRecordObject(rawBody)) {
@@ -821,6 +856,21 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           return;
         }
       }
+      if (rawApiPath.startsWith("/api/peers/jobs/")) {
+        const hasInvalidDotSegment = rawApiPath.slice("/api/peers/jobs/".length).split("/").some(segment => {
+          try {
+            const decoded = decodeURIComponent(segment);
+            return decoded === "." || decoded === ".." || decoded.includes("..");
+          } catch {
+            return true;
+          }
+        });
+        if (hasInvalidDotSegment) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          json(res, 400, { error: "jobId 无效" });
+          return;
+        }
+      }
       if (path === "/api/peer-host/sessions/delegate" && req.method === "POST") {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
         if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
@@ -920,6 +970,59 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           json(res, failure.status, failure.body);
         }
         return;
+      }
+      if (path === "/api/peers/jobs" && req.method === "GET") {
+        if (!host.peerJobs) {
+          json(res, 200, { jobs: [] });
+          return;
+        }
+        try { json(res, 200, { jobs: await host.peerJobs() }); }
+        catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path.startsWith("/api/peers/jobs/")) {
+        const rest = path.slice("/api/peers/jobs/".length);
+        if (req.method === "POST" && rest.endsWith("/materialize")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const jobId = decodePeerSessionSegment(rest.slice(0, -"/materialize".length));
+          if (!jobId) { json(res, 400, { error: "jobId 无效" }); return; }
+          const body = await readOptionalPeerJsonObject(req, res, "物化输出请求无效");
+          if (!body) return;
+          const assetPath = parseOptionalBoundedString(body.path, 4096);
+          if (assetPath === null) { json(res, 400, { error: "path 无效" }); return; }
+          if (!host.peerMaterializeJob) { json(res, 503, { error: "工作流任务服务不可用", errorCode: "peer_unavailable" }); return; }
+          try {
+            const result = await host.peerMaterializeJob(jobId, assetPath);
+            await host.peerFleet?.({ force: true }).catch(() => {});
+            json(res, 200, result);
+          } catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
+        if (req.method === "POST" && rest.endsWith("/cancel")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const jobId = decodePeerSessionSegment(rest.slice(0, -"/cancel".length));
+          if (!jobId) { json(res, 400, { error: "jobId 无效" }); return; }
+          if (!host.peerCancelJob) { json(res, 503, { error: "工作流任务服务不可用", errorCode: "peer_unavailable" }); return; }
+          try {
+            const result = await host.peerCancelJob(jobId);
+            await host.peerFleet?.({ force: true }).catch(() => {});
+            json(res, 200, result);
+          } catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
       }
       if (path === "/api/peers/sessions/delegate" && req.method === "POST") {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }

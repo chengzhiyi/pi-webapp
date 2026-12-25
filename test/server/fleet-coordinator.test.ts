@@ -45,7 +45,7 @@ function makeMachine(nodeId: string, name: string, overrides: Partial<PeerFleetM
   };
 }
 
-function makeJob(jobId: string, targetNode = "local"): WorkflowJobView {
+function makeJob(jobId: string, targetNode = "local", overrides: Partial<WorkflowJobView> = {}): WorkflowJobView {
   return {
     jobId,
     pluginId: "pi-3d",
@@ -55,6 +55,7 @@ function makeJob(jobId: string, targetNode = "local"): WorkflowJobView {
     progress: "50%",
     startedAt: 1_700_000_000_000,
     endedAt: null,
+    ...overrides,
   };
 }
 
@@ -74,7 +75,7 @@ test("FleetCoordinator stays completely inert when peer adapter is unconfigured"
       },
     },
     localHostname: "macbook-local",
-    localJobs: () => [makeJob("wfjob_local-1")],
+    localJobs: () => [makeJob("wfjob_local-1", "local", { state: "done", endedAt: 1_700_000_001_000 })],
     publish: (event) => { published.push(event); },
   });
 
@@ -123,7 +124,7 @@ test("FleetCoordinator polls at 5000ms idle, switches to 2000ms when active or a
       },
     },
     localHostname: "macbook-local",
-    localJobs: () => [makeJob("wfjob_local-1")],
+    localJobs: () => [makeJob("wfjob_local-1", "local", { state: "done", endedAt: 1_700_000_001_000 })],
     publish: (event) => { published.push(event); },
   });
 
@@ -764,6 +765,172 @@ test("FleetCoordinator.recordDelegation before first poll does not poison lastSn
     } finally {
       subCoordinator.close();
     }
+  } finally {
+    coordinator.close();
+  }
+});
+
+test("FleetCoordinator syncs remote workflow jobs before reading localJobs, accelerates polling for active jobs, survives sync errors, and merges jobs cleanly", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let fetchCalls = 0;
+  let syncCalls = 0;
+  let failSync = false;
+  const order: string[] = [];
+
+  let localJob: WorkflowJobView = makeJob("wfjob_offload-1", "node-gpu", {
+    sourceNode: "macbook-local",
+    state: "running",
+    progress: "30%",
+    progressPercent: 30,
+    stageLabel: "rendering",
+    startedAt: 1_700_000_010_000,
+  });
+
+  let remoteMachines: PeerFleetMachineView[] = [
+    makeMachine("node-gpu", "gpu-box", {
+      online: true,
+      rttMs: 12,
+      snapshot: makeSnapshot("gpu-box", {
+        workflowJobs: [
+          // Duplicate of localJob without materialization/sourceNode: local tracked entry MUST win.
+          makeJob("wfjob_offload-1", "local", {
+            state: "running",
+            progress: "30%",
+            startedAt: 1_700_000_010_000,
+          }),
+          // Remote-only job missing sourceNode and using targetNode: "local" with newer startedAt.
+          makeJob("wfjob_remote-only", "local", {
+            state: "done",
+            endedAt: 1_700_000_025_000,
+            startedAt: 1_700_000_020_000,
+          }),
+        ],
+      }),
+    }),
+  ];
+
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => true,
+      fetchFleet: async () => {
+        fetchCalls += 1;
+        return {
+          syncedAt: `2026-12-25T00:00:0${fetchCalls}.000Z`,
+          machines: remoteMachines,
+        };
+      },
+    },
+    localHostname: "macbook-local",
+    syncRemoteJobs: async () => {
+      syncCalls += 1;
+      order.push(`sync:${syncCalls}`);
+      if (failSync) throw new Error("transient peer timeout");
+      if (syncCalls === 2) {
+        localJob = {
+          ...localJob,
+          state: "done",
+          progress: "Done",
+          progressPercent: 100,
+          stageLabel: "done",
+          endedAt: 1_700_000_030_000,
+          outputAssets: [{ path: "exports/out.mp4", sha256: "a".repeat(64), bytes: 1024 }],
+          materialization: {
+            "exports/out.mp4": {
+              state: "materialized",
+              localPath: "exports/out.mp4",
+              sha256: "a".repeat(64),
+              bytes: 1024,
+              conflictRenamed: false,
+            },
+          },
+        };
+      }
+    },
+    localJobs: () => {
+      order.push(`localJobs:${syncCalls}`);
+      return [localJob];
+    },
+    publish: (event) => {
+      parseBridgeEvent(event);
+      published.push(event);
+    },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal(fetchCalls, 1);
+    assert.equal(syncCalls, 1);
+    assert.deepEqual(order.slice(0, 2), ["sync:1", "localJobs:1"], "syncRemoteJobs must run before localJobs");
+
+    const firstJobs = published[0]!.snapshot.jobs;
+    // Sorted newest startedAt first: wfjob_remote-only (..020_000) before wfjob_offload-1 (..010_000)
+    assert.deepEqual(firstJobs.map(j => j.jobId), ["wfjob_remote-only", "wfjob_offload-1"]);
+    assert.equal(firstJobs[0]!.sourceNode, "gpu-box");
+    assert.equal(firstJobs[0]!.targetNode, "node-gpu");
+    assert.equal(firstJobs[1]!.sourceNode, "macbook-local");
+    assert.equal(firstJobs[1]!.targetNode, "node-gpu");
+
+    // Active running local workflow job accelerates polling to 2000ms (even with idle sessions & 0 approvals).
+    t.mock.timers.tick(1_999);
+    await flushAsync();
+    assert.equal(fetchCalls, 1);
+
+    t.mock.timers.tick(1);
+    await flushAsync();
+    assert.equal(fetchCalls, 2);
+    assert.equal(syncCalls, 2);
+    assert.deepEqual(order.slice(2, 4), ["sync:2", "localJobs:2"]);
+    assert.equal(published.length, 2, "freshly materialized job must publish in the SAME snapshot");
+
+    const secondOffload = published[1]!.snapshot.jobs.find(j => j.jobId === "wfjob_offload-1")!;
+    assert.equal(secondOffload.state, "done");
+    assert.equal(secondOffload.sourceNode, "macbook-local");
+    assert.equal(secondOffload.materialization?.["exports/out.mp4"]?.state, "materialized");
+    assert.equal(secondOffload.materialization?.["exports/out.mp4"]?.localPath, "exports/out.mp4");
+
+    // Once all workflow jobs are terminal (done) and remote job finishes, cadence drops back to 5000ms idle.
+    remoteMachines = [
+      makeMachine("node-gpu", "gpu-box", {
+        online: true,
+        rttMs: 12,
+        snapshot: makeSnapshot("gpu-box", {
+          workflowJobs: [
+            makeJob("wfjob_offload-1", "local", { state: "done", endedAt: 1_700_000_030_000, startedAt: 1_700_000_010_000 }),
+          ],
+        }),
+      }),
+    ];
+    await coordinator.refreshNow();
+    const callsAfterIdle = fetchCalls;
+    t.mock.timers.tick(4_999);
+    await flushAsync();
+    assert.equal(fetchCalls, callsAfterIdle, "terminal jobs must return to 5000ms idle cadence");
+
+    // Throwing syncRemoteJobs must never break polling, and remote queued job re-accelerates to 2000ms.
+    failSync = true;
+    remoteMachines = [
+      makeMachine("node-gpu", "gpu-box", {
+        online: true,
+        rttMs: 12,
+        snapshot: makeSnapshot("gpu-box", {
+          workflowJobs: [
+            makeJob("wfjob_queued_remote", "local", { state: "queued", startedAt: 1_700_000_040_000 }),
+          ],
+        }),
+      }),
+    ];
+    t.mock.timers.tick(1);
+    await flushAsync();
+    assert.equal(fetchCalls, callsAfterIdle + 1);
+    assert.ok(published.at(-1)!.snapshot.jobs.some(j => j.jobId === "wfjob_queued_remote" && j.state === "queued"));
+
+    // Queued remote job must accelerate polling to 2000ms.
+    t.mock.timers.tick(2_000);
+    await flushAsync();
+    assert.equal(fetchCalls, callsAfterIdle + 2);
   } finally {
     coordinator.close();
   }
