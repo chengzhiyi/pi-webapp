@@ -155,7 +155,8 @@ test("WorkflowJobService caller-side incremental input push transfers only missi
           jobId: "wfjob_remote_inc_1",
           pluginId: input.pluginId,
           action: input.action,
-          targetNode: input.peerId,
+          targetNode: "local",
+          sourceNode: "remote-gpu-worker",
           state: "running",
           progress: "Queued",
           startedAt: Date.now(),
@@ -761,9 +762,11 @@ test("WorkflowJobService auto-materializes <=threshold outputs (conflict-safe & 
     assert.deepEqual(await readFile(join(cwd, "renders/fresh.mp4")), smallFreshBytes);
 
     // Conflicting small file renamed conflict-safely without touching existing user file
-    assert.equal(afterAuto.materialization?.["renders/conflict.mp4"]?.state, "materialized");
-    assert.equal(afterAuto.materialization?.["renders/conflict.mp4"]?.conflictRenamed, true);
-    const conflictPath = afterAuto.materialization?.["renders/conflict.mp4"]?.localPath!;
+    const conflictMat = afterAuto.materialization?.["renders/conflict.mp4"];
+    assert.equal(conflictMat?.state, "materialized");
+    assert.equal(conflictMat?.conflictRenamed, true);
+    const conflictPath = conflictMat?.localPath;
+    assert.ok(conflictPath);
     assert.equal(conflictPath, "renders/conflict-remote-cd34ef56.mp4");
     assert.deepEqual(await readFile(join(cwd, "renders/conflict.mp4")), existingUserBytes);
     assert.deepEqual(await readFile(join(cwd, conflictPath)), smallConflictBytes);

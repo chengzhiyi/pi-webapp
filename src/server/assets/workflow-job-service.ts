@@ -465,7 +465,7 @@ export class WorkflowJobService {
         ...remoteView,
         jobId,
         targetNode,
-        sourceNode: remoteView.sourceNode || this.localHostname,
+        sourceNode: this.localHostname,
       };
       const tracked: TrackedJob = {
         view,
