@@ -2,14 +2,28 @@ import { createHash } from "node:crypto";
 import type { BridgeEvent } from "#contracts/bridge-contract.ts";
 import type {
   FleetSnapshotView,
+  PeerDelegatedSessionState,
+  PeerDelegatedSessionStatusView,
+  PeerDelegationRecord,
   PeerFleetMachineView,
   PeerPendingApproval,
 } from "#contracts/fleet.ts";
 import type { WorkflowJobView } from "#contracts/workspace-assets.ts";
 import { sanitizePeerFleetMachine, type PeerAdapterClient } from "./peer-adapter-client.ts";
 
+export interface RecordDelegationInput {
+  peerId: string;
+  peerName: string;
+  sessionId: string;
+  workspaceId: string;
+  workspacePath: string;
+  title: string;
+  parentSessionId?: string;
+  createdAt: string;
+}
+
 export interface FleetCoordinatorOptions {
-  peerAdapter: Pick<PeerAdapterClient, "isConfigured" | "fetchFleet">;
+  peerAdapter: Pick<PeerAdapterClient, "isConfigured" | "fetchFleet"> & Partial<Pick<PeerAdapterClient, "getDelegatedSessionStatus">>;
   localHostname: string;
   localJobs(): WorkflowJobView[] | Promise<WorkflowJobView[]>;
   publish(event: Extract<BridgeEvent, { type: "fleet" }>): void;
@@ -19,6 +33,19 @@ export interface FleetCoordinatorOptions {
 
 const DEFAULT_IDLE_POLL_MS = 5_000;
 const DEFAULT_ACTIVE_POLL_MS = 2_000;
+const MAX_DELEGATIONS = 50;
+
+function delegationKey(peerId: string, sessionId: string): string {
+  return `${peerId}\0${sessionId}`;
+}
+
+function isActiveDelegatedState(state: PeerDelegatedSessionState): boolean {
+  return state === "running" || state === "awaiting_approval";
+}
+
+function isTerminalDelegatedState(state: PeerDelegatedSessionState): boolean {
+  return state === "done" || state === "failed" || state === "aborted";
+}
 
 function compareMachines(a: PeerFleetMachineView, b: PeerFleetMachineView): number {
   if (a.online !== b.online) return a.online ? -1 : 1;
@@ -30,7 +57,11 @@ function compareMachines(a: PeerFleetMachineView, b: PeerFleetMachineView): numb
   return a.name.localeCompare(b.name);
 }
 
-function hasActiveWork(machines: readonly PeerFleetMachineView[]): boolean {
+function hasActiveWork(
+  machines: readonly PeerFleetMachineView[],
+  delegations: readonly PeerDelegationRecord[],
+): boolean {
+  if (delegations.some(record => isActiveDelegatedState(record.state))) return true;
   return machines.some(machine => {
     const snap = machine.snapshot;
     if (!snap) return false;
@@ -49,6 +80,7 @@ function snapshotHash(snapshot: FleetSnapshotView): string {
       .map(({ rttMs: _rttMs, ...rest }) => rest),
     pendingApprovals: snapshot.pendingApprovals,
     jobs: snapshot.jobs,
+    delegations: snapshot.delegations ?? [],
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
@@ -97,6 +129,7 @@ export class FleetCoordinator {
   private inFlight: Promise<FleetSnapshotView> | null = null;
   private lastSnapshot: FleetSnapshotView | null = null;
   private lastHash: string | null = null;
+  private readonly delegations = new Map<string, PeerDelegationRecord>();
   private closed = false;
   private epoch = 0;
 
@@ -127,10 +160,107 @@ export class FleetCoordinator {
     }
   }
 
+  private delegationsList(): PeerDelegationRecord[] {
+    return [...this.delegations.values()]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt))
+      .map(record => ({ ...record }));
+  }
+
+  private pruneDelegations(): void {
+    if (this.delegations.size <= MAX_DELEGATIONS) return;
+    const candidates = [...this.delegations.entries()].sort(([, a], [, b]) => {
+      const termA = isTerminalDelegatedState(a.state) ? 0 : 1;
+      const termB = isTerminalDelegatedState(b.state) ? 0 : 1;
+      if (termA !== termB) return termA - termB;
+      return a.updatedAt.localeCompare(b.updatedAt) || a.createdAt.localeCompare(b.createdAt);
+    });
+    const excess = this.delegations.size - MAX_DELEGATIONS;
+    for (let i = 0; i < excess; i++) {
+      this.delegations.delete(candidates[i]![0]);
+    }
+  }
+
+  private publishDelegationSnapshot(reschedule: boolean): void {
+    const base = this.lastSnapshot?.configured
+      ? this.lastSnapshot
+      : {
+          configured: true,
+          localHostname: this.localHostname,
+          machines: [],
+          pendingApprovals: [],
+          jobs: [],
+          syncedAt: null,
+        };
+    const next: FleetSnapshotView = {
+      ...base,
+      delegations: this.delegationsList(),
+    };
+    this.lastSnapshot = next;
+    const hash = snapshotHash(next);
+    if (this.subscriberCount > 0 && hash !== this.lastHash) {
+      this.lastHash = hash;
+      this.publish({ type: "fleet", snapshot: next });
+    }
+    if (reschedule) this.scheduleNext(this.epoch, next);
+  }
+
+  private async pollActiveDelegations(): Promise<Array<{ key: string; status: PeerDelegatedSessionStatusView }>> {
+    const getStatus = this.peerAdapter.getDelegatedSessionStatus?.bind(this.peerAdapter);
+    if (!getStatus) return [];
+    const active = [...this.delegations.entries()].filter(([, record]) => isActiveDelegatedState(record.state));
+    if (active.length === 0) return [];
+    const settled = await Promise.all(active.map(async ([key, record]) => {
+      try {
+        const status = await getStatus(record.peerId, record.sessionId);
+        return { key, status };
+      } catch {
+        return null;
+      }
+    }));
+    return settled.filter((entry): entry is { key: string; status: PeerDelegatedSessionStatusView } => entry !== null);
+  }
+
+  private applyDelegationUpdates(
+    updates: ReadonlyArray<{ key: string; status: PeerDelegatedSessionStatusView }>,
+    machines: readonly PeerFleetMachineView[],
+  ): void {
+    if (updates.length === 0) return;
+    for (const { key, status } of updates) {
+      const existing = this.delegations.get(key);
+      if (!existing) continue;
+      const wasActive = isActiveDelegatedState(existing.state);
+      const isTerminal = isTerminalDelegatedState(status.state);
+      const matchedName = existing.peerName === existing.peerId
+        ? machines.find(machine => machine.nodeId === existing.peerId)?.name
+        : undefined;
+      const lastAssistantText = status.lastAssistantText ?? existing.lastAssistantText;
+      const error = status.error ?? existing.error;
+      const next: PeerDelegationRecord = {
+        peerId: existing.peerId,
+        peerName: matchedName ?? existing.peerName,
+        sessionId: existing.sessionId,
+        workspaceId: status.workspaceId ?? existing.workspaceId,
+        workspacePath: status.workspacePath ?? existing.workspacePath,
+        title: status.title ?? existing.title,
+        ...(existing.parentSessionId !== undefined ? { parentSessionId: existing.parentSessionId } : {}),
+        state: status.state,
+        summary: status.summary ?? existing.summary,
+        ...(lastAssistantText !== undefined ? { lastAssistantText } : {}),
+        ...(error !== undefined ? { error } : {}),
+        createdAt: existing.createdAt,
+        updatedAt: status.updatedAt || existing.updatedAt,
+        // Decision 2A: flag completion unread in UI state; never auto-wake any parent session.
+        unread: existing.unread || (wasActive && isTerminal),
+      };
+      this.delegations.set(key, next);
+    }
+    this.pruneDelegations();
+  }
+
   private scheduleNext(epoch: number, snapshot: FleetSnapshotView): void {
     this.clearTimer();
     if (this.closed || this.subscriberCount <= 0 || this.epoch !== epoch || !snapshot.configured) return;
-    const delayMs = hasActiveWork(snapshot.machines) ? this.activePollMs : this.idlePollMs;
+    const delayMs = hasActiveWork(snapshot.machines, snapshot.delegations ?? []) ? this.activePollMs : this.idlePollMs;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.closed || this.subscriberCount <= 0 || this.epoch !== epoch) return;
@@ -153,6 +283,7 @@ export class FleetCoordinator {
       }
       if (!configured) {
         const wasConfigured = Boolean(this.lastSnapshot?.configured || this.lastHash !== null);
+        this.delegations.clear();
         const empty = this.unconfiguredSnapshot();
         this.lastSnapshot = empty;
         this.lastHash = null;
@@ -165,32 +296,40 @@ export class FleetCoordinator {
 
       let snapshot: FleetSnapshotView;
       try {
-        const [fleet, jobs] = await Promise.all([
+        const [fleet, jobs, delegationUpdates] = await Promise.all([
           this.peerAdapter.fetchFleet({ includeOffline: true }),
           this.localJobs(),
+          this.pollActiveDelegations(),
         ]);
+        if (this.closed || this.epoch !== epoch) {
+          return this.lastSnapshot ?? this.unconfiguredSnapshot();
+        }
         const machines = (Array.isArray(fleet?.machines) ? fleet.machines : [])
           .map(sanitizePeerFleetMachine)
           .filter((machine): machine is PeerFleetMachineView => machine !== null)
           .sort(compareMachines);
+        this.applyDelegationUpdates(delegationUpdates, machines);
+        const syncedAt = typeof fleet?.syncedAt === "string" ? fleet.syncedAt : null;
         snapshot = {
           configured: true,
           localHostname: this.localHostname,
           machines,
           pendingApprovals: flattenPendingApprovals(machines),
           jobs: mergeJobs(jobs, machines),
-          syncedAt: fleet.syncedAt,
+          delegations: this.delegationsList(),
+          syncedAt,
         };
       } catch {
         const jobs = await Promise.resolve(this.localJobs()).catch(() => [] as WorkflowJobView[]);
         snapshot = this.lastSnapshot?.configured
-          ? this.lastSnapshot
+          ? { ...this.lastSnapshot, delegations: this.delegationsList() }
           : {
               configured: true,
               localHostname: this.localHostname,
               machines: [],
               pendingApprovals: [],
               jobs,
+              delegations: this.delegationsList(),
               syncedAt: null,
             };
         if (reschedule) this.scheduleNext(epoch, snapshot);
@@ -214,9 +353,49 @@ export class FleetCoordinator {
     return task;
   }
 
-  async getSnapshot(): Promise<FleetSnapshotView> {
-    if (this.lastSnapshot?.configured || this.closed) {
+  recordDelegation(input: RecordDelegationInput): PeerDelegationRecord {
+    const record: PeerDelegationRecord = {
+      peerId: input.peerId,
+      peerName: input.peerName,
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId,
+      workspacePath: input.workspacePath,
+      title: input.title,
+      ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+      state: "running",
+      summary: "",
+      createdAt: input.createdAt,
+      updatedAt: input.createdAt,
+      unread: false,
+    };
+    this.delegations.set(delegationKey(input.peerId, input.sessionId), record);
+    this.pruneDelegations();
+    this.publishDelegationSnapshot(true);
+    return { ...record };
+  }
+
+  markDelegationRead(peerId: string, sessionId: string): boolean {
+    const key = delegationKey(peerId, sessionId);
+    const existing = this.delegations.get(key);
+    if (!existing?.unread) return false;
+    this.delegations.set(key, { ...existing, unread: false });
+    this.publishDelegationSnapshot(false);
+    return true;
+  }
+
+  peekPeerName(peerId: string): string | undefined {
+    return this.lastSnapshot?.machines.find(machine => machine.nodeId === peerId)?.name;
+  }
+
+  async getSnapshot(options?: { force?: boolean }): Promise<FleetSnapshotView> {
+    if (this.closed) {
       return this.lastSnapshot ?? this.unconfiguredSnapshot();
+    }
+    if (options?.force) {
+      return this.refreshNow();
+    }
+    if (this.lastSnapshot?.configured) {
+      return this.lastSnapshot;
     }
     const configured = await this.peerAdapter.isConfigured().catch(() => false);
     if (!configured) return this.unconfiguredSnapshot();

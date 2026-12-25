@@ -10,7 +10,7 @@ import { contentBlocks, projectSession, sessionTitleFromPrompt, sessionSummaryFr
 import { MessageTimingTracker } from "../sessions/message-timing.ts";
 import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, scratchWorkspacePath, ensureScratchWorkspaceDirectory, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
-import { WorkspaceSessions } from "../sessions/workspace-sessions.ts";
+import { InteractionAlreadyResolvedError, WorkspaceSessions } from "../sessions/workspace-sessions.ts";
 import { SideChatManager } from "../sessions/side-chat.ts";
 import { applyGitCoAuthorGuideline } from "../sessions/git-coauthor.ts";
 import { listAllSessions } from "../sessions/session-index.ts";
@@ -33,6 +33,7 @@ import { HostedPluginError } from "../plugins/hosted/runtime/errors.ts";
 import type { WorkflowJobService } from "../assets/workflow-job-service.ts";
 import { PeerAdapterClient } from "../peers/peer-adapter-client.ts";
 import { FleetCoordinator } from "../peers/fleet-coordinator.ts";
+import { PeerHostDelegationService } from "../peers/peer-host-delegation.ts";
 import { buildPeerHostSnapshot, executeApprovalToPeerApproval, interactionToPeerApproval } from "../peers/peer-host-snapshot.ts";
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
@@ -996,6 +997,47 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           }, 1_000);
           shared.warmupTimer.unref();
           const localHostname = hostname();
+          const delegationService = new PeerHostDelegationService({
+            workspaces: {
+              list: () => shared.workspaces?.list() ?? [],
+              get: (id) => shared.workspaces?.get(id),
+              add: (path, create) => {
+                if (!shared.workspaces) throw new Error("工作区服务不可用");
+                return shared.workspaces.add(path, create);
+              },
+            },
+            sessions: {
+              openDelegated: (cwd, options) => {
+                if (!shared.workspaceSessions) throw new Error("Pi 工作区服务不可用");
+                return shared.workspaceSessions.openDelegated(cwd, options);
+              },
+              delegatedSessionStatus: (sessionId) => shared.workspaceSessions?.delegatedSessionStatus(sessionId) ?? null,
+              abortDelegated: async (sessionId) => {
+                if (!shared.workspaceSessions) return null;
+                return shared.workspaceSessions.abortDelegated(sessionId);
+              },
+              resolveInteraction: (sessionId, pluginId, requestId, value) => {
+                if (!shared.workspaceSessions) throw new InteractionAlreadyResolvedError();
+                shared.workspaceSessions.resolveInteraction(sessionId, pluginId, requestId, value);
+              },
+              pendingInteractions: () => shared.workspaceSessions?.pendingInteractions() ?? [],
+            },
+            foregroundInteractions: {
+              pending: (sessionId) => shared.interactions?.pending(sessionId) ?? [],
+              resolve: (sessionId, pluginId, requestId, value) => {
+                if (!shared.interactions) throw new InteractionAlreadyResolvedError();
+                shared.interactions.resolve(sessionId, pluginId, requestId, value);
+              },
+            },
+            hostedApprovals: {
+              pending: () => shared.hostedApprovals?.pending() ?? [],
+              decide: (id, allow) => {
+                if (!shared.hostedApprovals) throw new HostedPluginError("unknown_approval", "No such pending approval", { status: 404 });
+                shared.hostedApprovals.decide(id, allow);
+              },
+            },
+            ensureScratchWorkspace: () => ensureScratchWorkspaceDirectory(getAgentDir()),
+          });
           shared.fleetCoordinator?.close();
           shared.fleetCoordinator = new FleetCoordinator({
             peerAdapter: shared.peerAdapter ?? new PeerAdapterClient(),
@@ -1029,18 +1071,73 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
                     return { id: plugin.pluginId, name: plugin.name, workflowActions };
                   });
               },
+              delegatedSessions: () => {
+                const map = new Map<string, { fromMachineName: string; parentSessionId?: string }>();
+                for (const session of shared.workspaceSessions?.retainedSessions() ?? []) {
+                  if (session.delegated) map.set(session.sessionId, session.delegated);
+                }
+                return map;
+              },
             }),
-            peerFleet: () => {
+            peerHostDelegateSession: (input) => delegationService.delegate(input),
+            peerHostDelegatedSessionStatus: (sessionId) => delegationService.status(sessionId),
+            peerHostAbortDelegatedSession: (sessionId) => delegationService.abort(sessionId),
+            peerHostApproveDelegatedSession: (sessionId, input) => delegationService.approve(sessionId, input),
+            peerFleet: (options) => {
               if (!shared.fleetCoordinator) {
                 throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
               }
-              return shared.fleetCoordinator.getSnapshot();
+              return shared.fleetCoordinator.getSnapshot(options);
             },
             peerOpenStage: (input) => {
               if (!shared.peerAdapter) {
                 throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
               }
               return shared.peerAdapter.openStage(input);
+            },
+            peerDelegateSession: async (input) => {
+              if (!shared.peerAdapter) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              const result = await shared.peerAdapter.delegateSession({
+                ...input,
+                fromMachineName: input.fromMachineName || localHostname,
+              });
+              const peerName = shared.fleetCoordinator?.peekPeerName(input.peerId) ?? input.peerId;
+              shared.fleetCoordinator?.recordDelegation({
+                peerId: input.peerId,
+                peerName,
+                sessionId: result.sessionId,
+                workspaceId: result.workspaceId,
+                workspacePath: result.workspacePath,
+                title: result.title ?? input.title ?? input.prompt.slice(0, 60),
+                ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+                createdAt: result.createdAt,
+              });
+              return result;
+            },
+            peerDelegatedSessionStatus: (peerId, sessionId) => {
+              if (!shared.peerAdapter) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              return shared.peerAdapter.getDelegatedSessionStatus(peerId, sessionId);
+            },
+            peerAbortDelegatedSession: async (peerId, sessionId) => {
+              if (!shared.peerAdapter) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              const result = await shared.peerAdapter.abortDelegatedSession(peerId, sessionId);
+              void shared.fleetCoordinator?.refreshNow().catch(() => {});
+              return result;
+            },
+            peerApproveDelegatedSession: (input) => {
+              if (!shared.peerAdapter) {
+                throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
+              }
+              return shared.peerAdapter.approveDelegatedSession(input);
+            },
+            peerMarkDelegationRead: (peerId, sessionId) => {
+              shared.fleetCoordinator?.markDelegationRead(peerId, sessionId);
             },
             onSubscriberCountChange: (count) => { shared.fleetCoordinator?.setActiveSubscribers(count); },
             selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,

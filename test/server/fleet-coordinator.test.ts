@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
-import type { PeerFleetMachineView, PeerFleetResponse, PeerHostSnapshot } from "../../src/contracts/fleet.ts";
+import type { PeerDelegatedSessionStatusView, PeerFleetMachineView, PeerFleetResponse, PeerHostSnapshot } from "../../src/contracts/fleet.ts";
 import type { WorkflowJobView } from "../../src/contracts/workspace-assets.ts";
 import { FleetCoordinator } from "../../src/server/peers/fleet-coordinator.ts";
 import { buildPeerHostSnapshot } from "../../src/server/peers/peer-host-snapshot.ts";
@@ -410,6 +410,205 @@ test("FleetCoordinator publishes empty fleet once on mid-session teardown, ignor
     // Subsequent unconfigured refreshes must NOT re-publish empty snapshot.
     await coordinator.refreshNow();
     assert.equal(published.length, 2);
+  } finally {
+    coordinator.close();
+  }
+});
+
+test("buildPeerHostSnapshot propagates delegated metadata from sessions and delegatedSessions map", async () => {
+  const snapshot = await buildPeerHostSnapshot({
+    piWebappVersion: "0.1.68",
+    hostname: "mini-studio",
+    workspaces: async () => ({
+      activeId: "ws-1",
+      items: [{ id: "ws-1", path: "/work/app", title: "App" }],
+      sessions: [
+        {
+          id: "s-inline",
+          workspaceId: "ws-1",
+          path: "/work/app/s-inline.jsonl",
+          name: "[委派] Inline",
+          modified: "2026-12-25T00:00:00.000Z",
+          idle: false,
+          delegated: { fromMachineName: "macbook", parentSessionId: "p-1" },
+        },
+        {
+          id: "s-map",
+          workspaceId: "ws-1",
+          path: "/work/app/s-map.jsonl",
+          name: "[委派] FromMap",
+          modified: "2026-12-25T00:00:01.000Z",
+          idle: true,
+        },
+        {
+          id: "s-local",
+          workspaceId: "ws-1",
+          path: null,
+          name: "Local",
+          modified: "2026-12-25T00:00:02.000Z",
+          idle: true,
+        },
+      ],
+    }),
+    pendingApprovals: () => [],
+    workflowJobs: () => [],
+    installedPlugins: () => [],
+    delegatedSessions: () => new Map([["s-map", { fromMachineName: "studio-a" }]]),
+  });
+
+  assert.deepEqual(snapshot.sessions[0]!.delegated, { fromMachineName: "macbook", parentSessionId: "p-1" });
+  assert.deepEqual(snapshot.sessions[1]!.delegated, { fromMachineName: "studio-a" });
+  assert.equal(snapshot.sessions[2]!.delegated, undefined);
+});
+
+test("FleetCoordinator tracks delegated sessions (2A no auto-wakeup), polls every 2s while active, marks read, caps at 50, and force-refreshes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let configured = true;
+  let fleetCalls = 0;
+  let statusCalls = 0;
+  let remoteStatus: PeerDelegatedSessionStatusView = {
+    sessionId: "del-1",
+    workspaceId: "ws-mini",
+    workspacePath: "/work/mini",
+    title: "[委派] Run build",
+    state: "running",
+    summary: "Running tests…",
+    pendingApprovals: [],
+    updatedAt: "2026-12-25T00:00:02.000Z",
+  };
+  let failOtherDelegation = false;
+  let syncedAtValue: unknown = 12345;
+  const published: Array<{ type: "fleet"; snapshot: Awaited<ReturnType<FleetCoordinator["getSnapshot"]>> }> = [];
+
+  const coordinator = new FleetCoordinator({
+    peerAdapter: {
+      isConfigured: async () => configured,
+      fetchFleet: async () => {
+        fleetCalls++;
+        return {
+          syncedAt: syncedAtValue as string | null,
+          machines: [makeMachine("node-mini", "mac-mini", { online: true, rttMs: 10 })],
+        };
+      },
+      getDelegatedSessionStatus: async (_peerId, sessionId) => {
+        statusCalls++;
+        if (sessionId === "del-flaky" && failOtherDelegation) {
+          throw new Error("temporary network blip");
+        }
+        return { ...remoteStatus, sessionId };
+      },
+    },
+    localHostname: "macbook-local",
+    localJobs: () => [],
+    publish: (event) => {
+      parseBridgeEvent(event);
+      published.push(event);
+    },
+  });
+
+  try {
+    coordinator.setActiveSubscribers(1);
+    await flushAsync();
+    assert.equal(fleetCalls, 1);
+    // Malformed non-string syncedAt must be defensively normalized to null.
+    assert.equal(published[0]!.snapshot.syncedAt, null);
+    syncedAtValue = "2026-12-25T00:00:05.000Z";
+
+    // Idle interval is 5000ms.
+    coordinator.recordDelegation({
+      peerId: "node-mini",
+      peerName: "mac-mini",
+      sessionId: "del-1",
+      workspaceId: "ws-mini",
+      workspacePath: "/work/mini",
+      title: "[委派] Run build",
+      parentSessionId: "parent-local-1",
+      createdAt: "2026-12-25T00:00:01.000Z",
+    });
+
+    const afterRecord = published.at(-1)!.snapshot;
+    assert.equal(afterRecord.delegations?.length, 1);
+    assert.equal(afterRecord.delegations?.[0]?.state, "running");
+    assert.equal(afterRecord.delegations?.[0]?.unread, false);
+
+    // Active delegation speeds polling to 2000ms.
+    t.mock.timers.tick(1_999);
+    await flushAsync();
+    assert.equal(fleetCalls, 1);
+    t.mock.timers.tick(1);
+    await flushAsync();
+    assert.equal(fleetCalls, 2);
+    assert.equal(statusCalls, 1);
+
+    // Record a flaky delegation whose status lookup throws: must not break fleet polling.
+    failOtherDelegation = true;
+    coordinator.recordDelegation({
+      peerId: "node-mini",
+      peerName: "mac-mini",
+      sessionId: "del-flaky",
+      workspaceId: "ws-mini",
+      workspacePath: "/work/mini",
+      title: "[委派] Flaky",
+      createdAt: "2026-12-25T00:00:03.000Z",
+    });
+
+    // Transition del-1 running -> done sets summary, lastAssistantText, unread: true without waking any parent session.
+    remoteStatus = {
+      sessionId: "del-1",
+      workspaceId: "ws-mini",
+      workspacePath: "/work/mini",
+      title: "[委派] Run build",
+      state: "done",
+      summary: "Build passed in 12s",
+      lastAssistantText: "Full output: Build passed in 12s",
+      pendingApprovals: [],
+      updatedAt: "2026-12-25T00:00:05.000Z",
+    };
+    t.mock.timers.tick(2_000);
+    await flushAsync();
+    const afterDone = published.at(-1)!.snapshot.delegations!.find(d => d.sessionId === "del-1")!;
+    assert.equal(afterDone.state, "done");
+    assert.equal(afterDone.summary, "Build passed in 12s");
+    assert.equal(afterDone.lastAssistantText, "Full output: Build passed in 12s");
+    assert.equal(afterDone.unread, true);
+
+    // markDelegationRead clears unread and publishes updated fleet.
+    const countBeforeRead = published.length;
+    coordinator.markDelegationRead("node-mini", "del-1");
+    assert.equal(published.length, countBeforeRead + 1);
+    assert.equal(published.at(-1)!.snapshot.delegations!.find(d => d.sessionId === "del-1")!.unread, false);
+
+    // Cap at 50 most-recent delegations.
+    for (let i = 0; i < 60; i++) {
+      coordinator.recordDelegation({
+        peerId: "node-mini",
+        peerName: "mac-mini",
+        sessionId: `del-cap-${i}`,
+        workspaceId: "ws-mini",
+        workspacePath: "/work/mini",
+        title: `[委派] Task ${i}`,
+        createdAt: `2026-12-25T00:01:${String(i).padStart(2, "0")}.000Z`,
+      });
+    }
+    assert.equal(published.at(-1)!.snapshot.delegations?.length, 50);
+
+    // getSnapshot({ force: true }) re-checks isConfigured() even when lastSnapshot.configured === true.
+    const callsBeforeForce = fleetCalls;
+    const forced = await coordinator.getSnapshot({ force: true });
+    assert.equal(fleetCalls, callsBeforeForce + 1);
+    assert.equal(forced.configured, true);
+
+    // Disabling Hub then calling getSnapshot({ force: true }) tears down and clears delegations.
+    configured = false;
+    const tornDown = await coordinator.getSnapshot({ force: true });
+    assert.deepEqual(tornDown, {
+      configured: false,
+      localHostname: "macbook-local",
+      machines: [],
+      pendingApprovals: [],
+      jobs: [],
+      syncedAt: null,
+    });
   } finally {
     coordinator.close();
   }

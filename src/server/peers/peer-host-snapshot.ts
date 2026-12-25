@@ -8,13 +8,24 @@ import type {
 } from "#contracts/fleet.ts";
 import type { WorkflowJobView } from "#contracts/workspace-assets.ts";
 
+type WorkspaceSessionWithOptionalDelegated = WorkspaceListView["sessions"][number] & {
+  delegated?: PeerSessionSummary["delegated"];
+};
+
 export interface PeerHostSnapshotDeps {
   piWebappVersion: string;
   hostname: string;
-  workspaces(): Promise<WorkspaceListView>;
+  workspaces(): Promise<Omit<WorkspaceListView, "sessions"> & { sessions: WorkspaceSessionWithOptionalDelegated[] }>;
   pendingApprovals(): PeerPendingApproval[] | Promise<PeerPendingApproval[]>;
   workflowJobs(): WorkflowJobView[] | Promise<WorkflowJobView[]>;
   installedPlugins(): PeerInstalledPluginSummary[] | Promise<PeerInstalledPluginSummary[]>;
+  delegatedSessions?():
+    | ReadonlyMap<string, NonNullable<PeerSessionSummary["delegated"]>>
+    | Record<string, NonNullable<PeerSessionSummary["delegated"]>>
+    | Promise<
+        | ReadonlyMap<string, NonNullable<PeerSessionSummary["delegated"]>>
+        | Record<string, NonNullable<PeerSessionSummary["delegated"]>>
+      >;
 }
 
 export function interactionToPeerApproval(interaction: WebInteraction): PeerPendingApproval {
@@ -56,11 +67,12 @@ export function executeApprovalToPeerApproval(approval: {
 }
 
 export async function buildPeerHostSnapshot(deps: PeerHostSnapshotDeps): Promise<PeerHostSnapshot> {
-  const [workspaceList, pendingApprovals, workflowJobs, installedPlugins] = await Promise.all([
+  const [workspaceList, pendingApprovals, workflowJobs, installedPlugins, delegatedSessions] = await Promise.all([
     deps.workspaces(),
     deps.pendingApprovals(),
     deps.workflowJobs(),
     deps.installedPlugins(),
+    deps.delegatedSessions?.(),
   ]);
 
   const approvalCounts = new Map<string, number>();
@@ -68,15 +80,30 @@ export async function buildPeerHostSnapshot(deps: PeerHostSnapshotDeps): Promise
     approvalCounts.set(approval.sessionId, (approvalCounts.get(approval.sessionId) ?? 0) + 1);
   }
 
-  const sessions: PeerSessionSummary[] = workspaceList.sessions.map(session => ({
-    id: session.id,
-    workspaceId: session.workspaceId,
-    path: session.path,
-    name: session.name,
-    modified: session.modified,
-    idle: session.idle ?? true,
-    pendingApprovalCount: approvalCounts.get(session.id) ?? 0,
-  }));
+  const sessions: PeerSessionSummary[] = workspaceList.sessions.map(session => {
+    const delegated = session.delegated ?? (
+      delegatedSessions instanceof Map
+        ? delegatedSessions.get(session.id)
+        : (delegatedSessions as Record<string, PeerSessionSummary["delegated"]> | undefined)?.[session.id]
+    );
+    return {
+      id: session.id,
+      workspaceId: session.workspaceId,
+      path: session.path,
+      name: session.name,
+      modified: session.modified,
+      idle: session.idle ?? true,
+      ...(delegated && typeof delegated.fromMachineName === "string" && delegated.fromMachineName
+        ? {
+            delegated: {
+              fromMachineName: delegated.fromMachineName,
+              ...(delegated.parentSessionId ? { parentSessionId: delegated.parentSessionId } : {}),
+            },
+          }
+        : {}),
+      pendingApprovalCount: approvalCounts.get(session.id) ?? 0,
+    };
+  });
 
   return {
     protocolVersion: 1,
