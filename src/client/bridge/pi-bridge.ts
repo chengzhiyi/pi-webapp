@@ -661,7 +661,12 @@ export function usePiBridge() {
       if (!session || connection !== "connected") return;
       await post("/api/provider/login/cancel", { sessionId: session.sessionId, id });
     },
-    async refreshModels() { setModels(await get<ModelOption[]>("/api/models")); setModelsStatus("ready"); },
+    async refreshModels(): Promise<ModelOption[]> {
+      const next = await get<ModelOption[]>("/api/models");
+      setModels(next);
+      setModelsStatus("ready");
+      return next;
+    },
     async updateConfig(kind: ConfigKind, scope: ConfigScope, action: "add" | "remove", value: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/config", { sessionId: session.sessionId, kind, scope, action, value }) as Promise<ConfigView>;

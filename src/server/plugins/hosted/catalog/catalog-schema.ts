@@ -1,4 +1,4 @@
-import type { HostedContribution, HostedFileHandler } from "#contracts/hosted-plugins.ts";
+import type { HostedContribution, HostedFileHandler, HostedPluginStarter } from "#contracts/hosted-plugins.ts";
 import { isWorkbenchEntryCategory } from "#contracts/workbench.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
@@ -216,7 +216,16 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
   return policy;
 }
 
-const ENTRY_KEYS = ["id", "name", "icon", "description", "registry", "recommendedVersion", "requiredCapabilities", "reviewed", "policy"] as const;
+function starter(r: Reader, value: unknown, path: string): HostedPluginStarter {
+  const s = r.object(value, path, ["title", "description", "prompt"]);
+  return {
+    title: r.text(s.title, `${path}.title`, 80),
+    description: r.text(s.description, `${path}.description`, 160),
+    prompt: r.text(s.prompt, `${path}.prompt`, 600),
+  };
+}
+
+const ENTRY_KEYS = ["id", "name", "icon", "description", "starter", "registry", "recommendedVersion", "requiredCapabilities", "reviewed", "policy"] as const;
 /** Validates one catalog entry: the shape shared by the bundled official file and a dev package's own `piWebappCatalog` block. */
 export function parseCatalogEntry(value: unknown, where: string, path = "plugin", reviewed = false): CatalogEntry {
   const r: Reader = new Reader(where);
@@ -228,9 +237,12 @@ export function parseCatalogEntry(value: unknown, where: string, path = "plugin"
   const recommendedVersion = r.string(e.recommendedVersion, `${path}.recommendedVersion`, 64);
   if (!stableVersion(recommendedVersion)) r.fail(`${path}.recommendedVersion`, "must be a stable x.y.z version");
   if (e.reviewed !== undefined) r.string(e.reviewed, `${path}.reviewed`, 1000);
+  const starterEntry = e.starter !== undefined ? starter(r, e.starter, `${path}.starter`) : undefined;
   return {
     id, name: r.string(e.name, `${path}.name`, 64), ...(e.icon !== undefined ? { icon: e.icon as CatalogEntry["icon"] } : {}),
-    description: r.text(e.description, `${path}.description`), registry, recommendedVersion,
+    description: r.text(e.description, `${path}.description`),
+    ...(starterEntry !== undefined ? { starter: starterEntry } : {}),
+    registry, recommendedVersion,
     requiredCapabilities: r.strings(e.requiredCapabilities, `${path}.requiredCapabilities`, CAPABILITY),
     policy: parsePolicy(e.policy, where, `${path}.policy`, reviewed),
   };

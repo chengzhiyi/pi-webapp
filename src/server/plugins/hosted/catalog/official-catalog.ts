@@ -1,5 +1,5 @@
 import { isHostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
-import type { HostedCatalogIcon } from "#contracts/hosted-plugins.ts";
+import type { HostedCatalogIcon, HostedPluginStarter } from "#contracts/hosted-plugins.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { compareVersions, satisfiesHost, stableVersion } from "./versions.ts";
 import { deepFreeze, parseCatalog, type CatalogEntry } from "./catalog-schema.ts";
@@ -11,6 +11,7 @@ export interface OfficialPlugin {
   name: string;
   icon?: HostedCatalogIcon;
   description: { zh: string; en: string };
+  starter?: HostedPluginStarter;
   registry: string;
   recommendedVersion: string;
   requiredCapabilities: readonly string[];
