@@ -218,6 +218,27 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function formatServicePortsHeader(
+  ports: ReadonlyArray<{ port: number; companionPort?: number }> | undefined,
+): string | null {
+  if (!ports?.length) return null;
+  const formatted: string[] = [];
+  for (const entry of ports) {
+    if (!Number.isSafeInteger(entry.port) || entry.port < 1 || entry.port > 65535) continue;
+    if (
+      entry.companionPort !== undefined
+      && Number.isSafeInteger(entry.companionPort)
+      && entry.companionPort >= 1
+      && entry.companionPort <= 65535
+    ) {
+      formatted.push(`${entry.port}:${entry.companionPort}`);
+    } else {
+      formatted.push(String(entry.port));
+    }
+  }
+  return formatted.length ? formatted.join(",") : null;
+}
+
 async function readPeerJsonObject(req: IncomingMessage, res: ServerResponse, message: string, limit = 64 * 1024): Promise<Record<string, unknown> | null> {
   let rawBody: unknown;
   try { rawBody = await readJson(req, limit); }
@@ -547,6 +568,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           // Per-plugin policy (e.g. reviewed 'wasm-unsafe-eval'); default is the historical hosted CSP.
           // URLs are capability-scoped and content-addressed by the package's SHA-256 digest, so private immutable caching is safe.
           res.setHeader("Content-Security-Policy", asset.csp ?? HOSTED_FRAME_CSP);
+          const servicePortsHeader = formatServicePortsHeader(asset.servicePorts);
+          if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);
           res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" });
           res.end(asset.bytes);
         } catch { json(res, 404, { error: "插件资源不可用" }); }
@@ -588,7 +611,14 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         let body: unknown;
         try { body = await readJson(req, 2 * 1024 * 1024); }
         catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, {error:"插件请求内容无效或过大"}); return; }
-        try { json(res, 200, await hostedApi(host.hosted, path, body, { draining: restarting })); }
+        try {
+          const result = await hostedApi(host.hosted, path, body, { draining: restarting });
+          if (path === "/api/hosted-plugins/action" && isRecordObject(body) && typeof body.pluginId === "string") {
+            const servicePortsHeader = formatServicePortsHeader(host.hosted?.pluginServicePorts?.(body.pluginId));
+            if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);
+          }
+          json(res, 200, result);
+        }
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
         return;
       }
@@ -769,6 +799,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         if (!host.peerHostSnapshot) { json(res, 503, { error: "本机快照服务不可用" }); return; }
         try { json(res, 200, await host.peerHostSnapshot()); }
         catch (cause) { fail(cause, 503, cause instanceof Error ? cause.message : "无法读取本机快照"); }
+        return;
+      }
+      if (path === "/api/peer-host/service-ports" && req.method === "GET") {
+        json(res, 200, { ports: host.hosted?.servicePorts?.() ?? [] });
         return;
       }
       const rawApiPath = (req.url ?? "/").split(/[?#]/, 1)[0] ?? "";

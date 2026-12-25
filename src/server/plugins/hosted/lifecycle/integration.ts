@@ -193,6 +193,8 @@ export class HostedPluginIntegration {
       },
       hasActiveViews: () => [...this.views.values()].some(view => view.hasActiveViews()),
       hasActiveJobs: () => this.options.capabilities?.jobs?.hasActiveJobs() ?? false,
+      servicePorts: () => this.options.capabilities?.jobs?.allowlistedServicePorts?.() ?? [],
+      pluginServicePorts: pluginId => this.options.capabilities?.jobs?.servicePortsForPlugin?.(pluginId) ?? [],
       asset: async path => {
         const asset = await this.manager.assetRequest(path);
         if (!asset) return null;
@@ -204,7 +206,13 @@ export class HostedPluginIntegration {
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
         const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
         const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
-        return { bytes: asset.bytes, mime: asset.mime, csp: hostedFrameCsp({ wasm, media, frames }) };
+        const servicePorts = frames.length ? this.options.capabilities?.jobs?.servicePortsForPlugin?.(asset.pluginId) ?? [] : [];
+        return {
+          bytes: asset.bytes,
+          mime: asset.mime,
+          csp: hostedFrameCsp({ wasm, media, frames }),
+          ...(servicePorts.length ? { servicePorts } : {}),
+        };
       },
       workspaceAsset: async rawPath => {
         const parsed = parseWorkspaceAssetRoute(rawPath);
@@ -286,21 +294,40 @@ export class HostedPluginIntegration {
         const wf = this.options.capabilities?.workflowJobs;
         if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
         const sessionId = typeof body.sessionId === "string" ? body.sessionId : undefined;
-        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (sessionId) {
+          const scope = this.scope(sessionId);
+          return wf.dispatch(scope, "host", body as unknown as import("#contracts/workspace-assets.ts").WorkflowJobDispatchInput);
+        }
+        if (typeof wf.dispatchRemoteIncoming === "function") {
+          return wf.dispatchRemoteIncoming(body as unknown as import("#contracts/workspace-assets.ts").WorkflowJobDispatchInput);
+        }
+        const scope = this.options.scheduledScope?.("host") ?? null;
         if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
         return wf.dispatch(scope, "host", body as unknown as import("#contracts/workspace-assets.ts").WorkflowJobDispatchInput);
       },
       workflowJobStatus: async (jobId, sessionId) => {
         const wf = this.options.capabilities?.workflowJobs;
         if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
-        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (sessionId) {
+          return wf.status(this.scope(sessionId), jobId);
+        }
+        if (typeof wf.statusById === "function") {
+          return wf.statusById(jobId);
+        }
+        const scope = this.options.scheduledScope?.("host") ?? null;
         if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
         return wf.status(scope, jobId);
       },
       workflowJobCancel: async (jobId, sessionId) => {
         const wf = this.options.capabilities?.workflowJobs;
         if (!wf) throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
-        const scope = sessionId ? this.scope(sessionId) : this.options.scheduledScope?.("host") ?? null;
+        if (sessionId) {
+          return wf.cancel(this.scope(sessionId), jobId);
+        }
+        if (typeof wf.cancelById === "function") {
+          return wf.cancelById(jobId);
+        }
+        const scope = this.options.scheduledScope?.("host") ?? null;
         if (!scope) throw new HostedPluginError("invalid_scope", "No active workspace scope", { status: 403 });
         return wf.cancel(scope, jobId);
       },
@@ -360,12 +387,28 @@ export class HostedPluginIntegration {
     }
     const live = this.manager.tools.find(t => t.pluginId === pluginId);
     if (!live) throw new HostedPluginError("plugin_unavailable", `Plugin ${pluginId} is not active`, { status: 503 });
-    return this.manager.invoke(pluginId, live.generation, {
+    const workflowTimeoutMs = policy.workflowJobs?.actions.includes(action)
+      ? Math.min(Math.max(policy.workflowJobs.maxRunMs ?? 1_800_000, 1_000), 7_200_000)
+      : undefined;
+    const pending = this.manager.invoke(pluginId, live.generation, {
       requestId: randomUUID(),
       scope,
       kind: toolAction ? "tool" : "action",
       action,
       input: params,
+    }, workflowTimeoutMs);
+    if (!signal) return pending;
+    return new Promise<unknown>((resolvePromise, rejectPromise) => {
+      if (signal.aborted) {
+        rejectPromise(signal.reason ?? new Error("Aborted"));
+        return;
+      }
+      const onAbort = () => rejectPromise(signal.reason ?? new Error("Aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      pending.then(
+        value => { signal.removeEventListener("abort", onAbort); resolvePromise(value); },
+        error => { signal.removeEventListener("abort", onAbort); rejectPromise(error); },
+      );
     });
   }
   isAllowedWorkflowAction(pluginId: string, action: string): boolean {

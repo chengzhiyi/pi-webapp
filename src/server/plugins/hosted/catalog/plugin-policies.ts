@@ -2,6 +2,15 @@ import type { HostedContribution } from "#contracts/hosted-plugins.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import type { JobsPolicy } from "../capabilities/jobs.ts";
 
+/** Reviewed, host-owned long-running workflow job policy: which actions are exempt from the 180s sync cap and how async handles are polled/cancelled. */
+export interface WorkflowJobsPolicy {
+  actions: readonly string[];
+  statusAction?: string;
+  cancelAction?: string;
+  maxRunMs?: number;
+  heartbeatTimeoutMs?: number;
+}
+
 /** Reviewed, host-owned trust data for one catalog plugin. The package cannot widen it: its tools, UI actions and contribution are fixed here. */
 export interface HostedPluginPolicy {
   /** Agent tool name -> runtime action. A package whose descriptors differ is rejected. */
@@ -17,6 +26,8 @@ export interface HostedPluginPolicy {
   browser?: { wasm?: boolean; media?: boolean; frames?: readonly string[]; allow?: readonly FrameFeature[] };
   /** Reviewed host-run toolchain: which commands and services this plugin may ask the host to run. */
   jobs?: JobsPolicy;
+  /** Reviewed long-running workflow job policy (async handle polling & 180s sync cap exemption). */
+  workflowJobs?: WorkflowJobsPolicy;
   /** Reviewed workspace file rules. Absent = the historical `.excalidraw` text rule. */
   workspace?: { files: readonly WorkspaceFileRule[] };
   /** Reviewed per-invocation timeout (default 30 s, max 180 s). */

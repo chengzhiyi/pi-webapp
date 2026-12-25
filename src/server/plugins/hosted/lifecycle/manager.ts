@@ -509,10 +509,13 @@ export class HostedPluginManager {
     }));
   }
   /** Scope is filled from retained authenticated host sessions; caller generation is mandatory. */
-  invoke(id: string, generation: number, request: Omit<HostedInvocation, "generation">): Promise<unknown> {
+  invoke(id: string, generation: number, request: Omit<HostedInvocation, "generation">, timeoutOverrideMs?: number): Promise<unknown> {
     const s = this.supervisor(id);
     if (generation !== s.generation) return Promise.reject(new HostedPluginError("stale_generation", "Reconnect the plugin view before editing", { status: 409 }));
-    return s.invoke(request, this.options.invokeTimeoutMs?.(id));
+    const timeoutMs = typeof timeoutOverrideMs === "number" && Number.isFinite(timeoutOverrideMs)
+      ? Math.min(Math.max(Math.round(timeoutOverrideMs), 1_000), 7_200_000)
+      : this.options.invokeTimeoutMs?.(id);
+    return s.invoke(request, timeoutMs);
   }
   /** Flush-only host endpoint for a registered switch barrier, NEVER normal browser admission. */
   flush(id: string, generation: number, request: Omit<HostedInvocation, "generation" | "kind">): Promise<unknown> {

@@ -688,11 +688,27 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   const dev = new HostedDevSources({ configPath: hostedDevConfigPath(getAgentDir()) });
   const hostVersion = (JSON.parse(readFileSync(resolve(webRoot, "../../package.json"), "utf8")) as { version: string }).version;
   if (!shared.hosted) {
-    const hostedCaps = hostedCapabilities({ root: hostedRoot, sessions: () => shared.workspaceSessions, activeWorkspace: () => shared.workspaceSessions?.path ?? null, trustedScope,
+    const remoteJobsRoot = join(getAgentDir(), "pi-web", "remote-jobs");
+    const remoteCasRoot = join(remoteJobsRoot, "_cas");
+    const hostedCaps = hostedCapabilities({
+      root: hostedRoot,
+      remoteJobsRoot,
+      remoteCasRoot,
+      localHostname: hostname(),
+      sessions: () => shared.workspaceSessions,
+      activeWorkspace: () => shared.workspaceSessions?.path ?? null,
+      trustedScope,
+      resolveRegisteredWorkspace: id => {
+        const ws = shared.workspaces?.get(id);
+        return ws ? { id: ws.id, path: ws.path } : null;
+      },
+      workflowJobPolicy: id => (shared.hostedPolicies ?? DEFAULT_POLICIES).get(id)?.workflowJobs,
+      pluginIds: () => (shared.hostedPolicies ?? DEFAULT_POLICIES).keys(),
       sessionTitle: id => shared.workspaceSessions?.retainedSessions().find(session => session.sessionId === id)?.name,
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
       invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
-      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false });
+      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false,
+    });
     const hostedPolicies = new Map([...DEFAULT_POLICIES, ...dev.policies]);
     shared.peerAdapter = hostedCaps.peerAdapter;
     shared.workflowJobs = hostedCaps.workflowJobs;

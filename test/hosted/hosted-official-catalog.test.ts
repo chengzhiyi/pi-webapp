@@ -133,7 +133,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       video_cancel: "cancel_job",
     },
     readonlyActions: ["look", "job", "manual", "qa"],
-    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel", "peers", "render_offload"],
     checkpointActions: [],
     contribution: {
       entry: { label: "Video", description: { zh: "视频", en: "Video" }, kind: "workspace", category: "design" },
@@ -144,6 +144,13 @@ test("official policies keep their reviewed capabilities and design launcher met
     },
     browser: { media: true, frames: ["studio"], allow: ["microphone", "clipboard-write", "fullscreen"] },
     jobs: { toolchain: "openfilm", commands: ["open", "look", "render", "manual"], services: ["studio"] },
+    workflowJobs: {
+      actions: ["render", "render_scene3d"],
+      statusAction: "job",
+      cancelAction: "cancel_job",
+      maxRunMs: 1_800_000,
+      heartbeatTimeoutMs: 60_000,
+    },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "videos" },
@@ -237,8 +244,9 @@ test("Video jobs and browser delegation require the reviewed catalog", () => {
   const source = structuredClone(OFFICIAL_ENTRIES.find(e => e.id === VIDEO)!) as unknown as Loose;
   assert.deepEqual(parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json")[0]?.policy.jobs?.services, ["studio"]);
   assert.throws(() => parseCatalogEntry(source, "dev package"), invalid(/policy\.jobs is not a known field/));
-  const { jobs, ...policy } = source.policy;
+  const { jobs, workflowJobs, ...policy } = source.policy;
   void jobs;
+  assert.throws(() => parseCatalogEntry({ ...source, policy: { ...policy, workflowJobs } }, "dev package"), invalid(/policy\.workflowJobs is not a known field/));
   assert.throws(() => parseCatalogEntry({ ...source, policy }, "dev package"), invalid(/browser\.frames is not a known field/));
   source.policy.browser.allow = ["geolocation"];
   assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), invalid(/browser\.allow.*supported browser features/));
