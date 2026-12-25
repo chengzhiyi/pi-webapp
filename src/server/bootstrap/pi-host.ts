@@ -38,7 +38,7 @@ import { buildPeerHostSnapshot, executeApprovalToPeerApproval, filterRemotePendi
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { builtinAgentTools, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
+import { builtinAgentTools, hashWorkspaceInputFile, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { WebPluginCatalog } from "../plugins/registry/web-plugins.ts";
@@ -688,11 +688,27 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   const dev = new HostedDevSources({ configPath: hostedDevConfigPath(getAgentDir()) });
   const hostVersion = (JSON.parse(readFileSync(resolve(webRoot, "../../package.json"), "utf8")) as { version: string }).version;
   if (!shared.hosted) {
-    const hostedCaps = hostedCapabilities({ root: hostedRoot, sessions: () => shared.workspaceSessions, activeWorkspace: () => shared.workspaceSessions?.path ?? null, trustedScope,
+    const remoteJobsRoot = join(getAgentDir(), "pi-web", "remote-jobs");
+    const remoteCasRoot = join(remoteJobsRoot, "_cas");
+    const hostedCaps = hostedCapabilities({
+      root: hostedRoot,
+      remoteJobsRoot,
+      remoteCasRoot,
+      localHostname: hostname(),
+      sessions: () => shared.workspaceSessions,
+      activeWorkspace: () => shared.workspaceSessions?.path ?? null,
+      trustedScope,
+      resolveRegisteredWorkspace: id => {
+        const ws = shared.workspaces?.get(id);
+        return ws ? { id: ws.id, path: ws.path } : null;
+      },
+      workflowJobPolicy: id => (shared.hostedPolicies ?? DEFAULT_POLICIES).get(id)?.workflowJobs,
+      pluginIds: () => (shared.hostedPolicies ?? DEFAULT_POLICIES).keys(),
       sessionTitle: id => shared.workspaceSessions?.retainedSessions().find(session => session.sessionId === id)?.name,
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
       invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
-      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false });
+      isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false,
+    });
     const hostedPolicies = new Map([...DEFAULT_POLICIES, ...dev.policies]);
     shared.peerAdapter = hostedCaps.peerAdapter;
     shared.workflowJobs = hostedCaps.workflowJobs;
@@ -780,6 +796,25 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     refreshFleet: async () => {
       await shared.fleetCoordinator?.refreshNow();
     },
+    dispatchWorkflowJob: (scope, input) => {
+      if (!shared.workflowJobs) {
+        throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+      }
+      return shared.workflowJobs.dispatch(trustedScope(scope.cwd, scope.sessionId), BUILTIN_IDS.peers, input);
+    },
+    getWorkflowJobStatus: (jobId) => {
+      if (!shared.workflowJobs) {
+        throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+      }
+      return shared.workflowJobs.statusById(jobId);
+    },
+    cancelWorkflowJob: (jobId) => {
+      if (!shared.workflowJobs) {
+        throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+      }
+      return shared.workflowJobs.cancelById(jobId);
+    },
+    hashWorkspaceInput: hashWorkspaceInputFile,
   });
   const peerConfiguredAtStartup = hasPeerAdapterConfigSync(getAgentDir());
   const builtinTools = builtinAgentTools({
@@ -1143,6 +1178,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             peerAdapter: shared.peerAdapter ?? new PeerAdapterClient(),
             localHostname,
             localJobs: () => shared.workflowJobs?.list() ?? [],
+            syncRemoteJobs: () => shared.workflowJobs?.syncActiveRemoteJobs() ?? Promise.resolve(),
             publish: (event) => shared.bridge?.publish(event),
           });
           const host: BridgeHost = {
@@ -1188,6 +1224,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
                 throw new HostedPluginError("peer_unavailable", "No local peer adapter is configured", { status: 503 });
               }
               return shared.fleetCoordinator.getSnapshot(options);
+            },
+            peerJobs: () => shared.workflowJobs?.list() ?? [],
+            peerMaterializeJob: (jobId, path) => {
+              if (!shared.workflowJobs) {
+                throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+              }
+              return shared.workflowJobs.materializeOutput(jobId, path);
+            },
+            peerCancelJob: (jobId) => {
+              if (!shared.workflowJobs) {
+                throw new HostedPluginError("hosted_unavailable", "Workflow job service is unavailable", { status: 503 });
+              }
+              return shared.workflowJobs.cancelById(jobId);
             },
             peerOpenStage: (input) => {
               if (!shared.peerAdapter) {

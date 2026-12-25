@@ -1,4 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { Type } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { WebInteraction } from "@chengzhiyi/pi-web-protocol";
@@ -16,11 +19,20 @@ import {
   type PeerPendingApproval,
 } from "#contracts/fleet.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
+import {
+  MAX_PEER_BLOB_BYTES,
+  type WorkflowJobDispatchInput,
+  type WorkflowJobInputRef,
+  type WorkflowJobState,
+  type WorkflowJobView,
+} from "#contracts/workspace-assets.ts";
 import type { RecordDelegationInput } from "#server/peers/fleet-coordinator.ts";
 
 const MAX_WAIT_SECONDS = 30;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const TERMINAL_STATES = new Set<PeerDelegatedSessionState>(["done", "failed", "aborted"]);
+const WORKFLOW_TERMINAL_STATES = new Set<WorkflowJobState>(["done", "failed", "cancelled"]);
+const SHA256_RE = /^[a-f0-9]{64}$/;
 
 /** Strictly in-memory session-scoped trust store keyed by `parentSessionId` -> trusted `nodeId`s. */
 export class PeerTrustStore {
@@ -60,6 +72,14 @@ export interface PeerToolHost {
   abortDelegatedSession(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
   recordDelegation(input: RecordDelegationInput): PeerDelegationRecord;
   refreshFleet?(): Promise<unknown>;
+  dispatchWorkflowJob?(
+    scope: { cwd: string; workspaceId: string; sessionId: string },
+    input: WorkflowJobDispatchInput,
+  ): Promise<WorkflowJobView>;
+  getWorkflowJobStatus?(jobId: string): Promise<WorkflowJobView>;
+  cancelWorkflowJob?(jobId: string): Promise<WorkflowJobView>;
+  hashWorkspaceInput?(cwd: string, relPath: string): Promise<WorkflowJobInputRef>;
+  resolveWorkspaceId?(cwd: string): string;
   trust: PeerTrustStore;
   localHostname: string;
   /** Optional polling interval override (ms) for deterministic unit tests. */
@@ -304,6 +324,227 @@ function formatStatusText(
   }
   if (status.error) lines.push(`error: ${status.error}`);
   lines.push(`updatedAt: ${status.updatedAt}`);
+  return lines.join("\n");
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) < 0x20) return true;
+  }
+  return false;
+}
+
+function assertSafeWorkspaceRelPath(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Input path must be a workspace-relative string.");
+  }
+  const normalized = raw.trim().replace(/\\/g, "/");
+  if (
+    !normalized
+    || normalized.length > 4096
+    || normalized.startsWith("/")
+    || hasControlChar(normalized)
+    || isAbsolute(normalized)
+    || win32.isAbsolute(normalized)
+  ) {
+    throw new Error(`Input path "${raw}" must be a workspace-relative path.`);
+  }
+  const parts = normalized.split("/");
+  for (const part of parts) {
+    if (!part || part === "." || part === "..") {
+      throw new Error(`Input path "${raw}" contains forbidden traversal segments.`);
+    }
+    if (part.startsWith(".")) {
+      throw new Error(`Input path "${raw}" references a hidden file or directory, which is forbidden.`);
+    }
+  }
+  return parts.join("/");
+}
+
+/**
+ * Validates that `relPath` is a confined regular file (no `..`, no symlinks, no hidden dot-segments,
+ * `<= MAX_PEER_BLOB_BYTES`) inside `cwd` and computes its streaming SHA-256 digest.
+ */
+export async function hashWorkspaceInputFile(cwd: string, relPath: string): Promise<WorkflowJobInputRef> {
+  const safePath = assertSafeWorkspaceRelPath(relPath);
+  const root = await realpath(cwd);
+  const target = resolve(root, safePath);
+  const rel = relative(root, target);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`Input path "${relPath}" escapes workspace root.`);
+  }
+  let current = root;
+  const parts = rel.split(sep);
+  for (let i = 0; i < parts.length; i++) {
+    current = join(current, parts[i]!);
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(`Workspace input file not found: ${safePath}`);
+      }
+      throw error;
+    }
+    if (info.isSymbolicLink()) {
+      throw new Error(`Symlinks are forbidden in workspace input paths: ${safePath}`);
+    }
+    if (i < parts.length - 1 ? !info.isDirectory() : !info.isFile()) {
+      throw new Error(
+        i < parts.length - 1
+          ? `Workspace input parent path must be a directory: ${safePath}`
+          : `Workspace input path must resolve to a regular file: ${safePath}`,
+      );
+    }
+  }
+
+  const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw new Error(`Workspace input path must resolve to a regular file: ${safePath}`);
+    }
+    if (info.size > MAX_PEER_BLOB_BYTES) {
+      throw new Error(`Workspace input file "${safePath}" exceeds the ${MAX_PEER_BLOB_BYTES} byte peer blob limit.`);
+    }
+    const hash = createHash("sha256");
+    let totalBytes = 0;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > MAX_PEER_BLOB_BYTES) {
+        throw new Error(`Workspace input file "${safePath}" exceeds the ${MAX_PEER_BLOB_BYTES} byte peer blob limit.`);
+      }
+      hash.update(chunk.subarray(0, bytesRead));
+    }
+    return { path: safePath, sha256: hash.digest("hex") };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+function describeAvailablePeersWithTags(machines: readonly PeerFleetMachineView[]): string {
+  if (machines.length === 0) return "No peers are currently visible in the fleet.";
+  return `Available peers: ${machines.map(m => `${m.name} (${m.nodeId}, ${m.online ? m.webappState : "offline"}, tags: [${m.tags.join(", ")}])`).join("; ")}.`;
+}
+
+async function resolveWorkflowJobTarget(
+  host: PeerToolHost,
+  options: { peerId?: string; tag?: string; pluginId: string },
+): Promise<{ targetNode: string; targetName: string }> {
+  if (options.peerId !== undefined) {
+    if (options.peerId.toLowerCase() === "local") {
+      return { targetNode: "local", targetName: host.localHostname || "local" };
+    }
+    const machine = await resolveDelegateTarget(host, options.peerId);
+    return { targetNode: machine.nodeId, targetName: machine.name };
+  }
+
+  if (options.tag !== undefined) {
+    const fleet = await host.fetchFleet({ includeOffline: true });
+    const loweredTag = options.tag.toLowerCase();
+    const candidates = fleet.machines.filter(machine =>
+      machine.online
+      && machine.webappState === "running"
+      && machine.tags.some(tag => tag.trim().toLowerCase() === loweredTag),
+    );
+    if (candidates.length === 0) {
+      throw new Error(`No online running peer matched tag "${options.tag}". ${describeAvailablePeersWithTags(fleet.machines)}`);
+    }
+    const withPlugin = candidates.filter(machine =>
+      Boolean(machine.snapshot?.installedPlugins?.some(plugin => plugin.id === options.pluginId)),
+    );
+    const pool = withPlugin.length > 0 ? [...withPlugin] : [...candidates];
+    pool.sort((a, b) => {
+      const rttA = typeof a.rttMs === "number" && Number.isFinite(a.rttMs) ? a.rttMs : Number.POSITIVE_INFINITY;
+      const rttB = typeof b.rttMs === "number" && Number.isFinite(b.rttMs) ? b.rttMs : Number.POSITIVE_INFINITY;
+      if (rttA !== rttB) return rttA - rttB;
+      return a.name.localeCompare(b.name) || a.nodeId.localeCompare(b.nodeId);
+    });
+    const chosen = pool[0]!;
+    return { targetNode: chosen.nodeId, targetName: chosen.name };
+  }
+
+  return { targetNode: "local", targetName: host.localHostname || "local" };
+}
+
+function workflowJobDetails(job: WorkflowJobView, targetName?: string) {
+  return {
+    jobId: job.jobId,
+    pluginId: job.pluginId,
+    action: job.action,
+    targetNode: job.targetNode,
+    ...(targetName !== undefined ? { targetName } : {}),
+    ...(job.sourceNode !== undefined ? { sourceNode: job.sourceNode } : {}),
+    state: job.state,
+    progress: job.progress,
+    ...(job.progressPercent !== undefined ? { progressPercent: job.progressPercent } : {}),
+    ...(job.stageLabel !== undefined ? { stageLabel: job.stageLabel } : {}),
+    ...(job.heartbeatAt !== undefined ? { heartbeatAt: job.heartbeatAt } : {}),
+    startedAt: job.startedAt,
+    endedAt: job.endedAt,
+    ...(job.outputAssets !== undefined ? { outputAssets: job.outputAssets } : {}),
+    ...(job.materialization !== undefined ? { materialization: job.materialization } : {}),
+    ...(job.error !== undefined ? { error: job.error } : {}),
+  };
+}
+
+function formatWorkflowJobText(job: WorkflowJobView, targetName?: string, note?: string): string {
+  const targetLabel = targetName && targetName !== job.targetNode
+    ? `${targetName} (${job.targetNode})`
+    : job.targetNode;
+  const lines = [
+    `Workflow job ${job.jobId} (${job.pluginId}/${job.action})`,
+    `target: ${targetLabel}${job.sourceNode ? ` · source: ${job.sourceNode}` : ""}`,
+    `state: ${job.state}`,
+  ];
+  const progressParts: string[] = [];
+  if (typeof job.progressPercent === "number" && Number.isFinite(job.progressPercent)) {
+    progressParts.push(`${Math.round(job.progressPercent)}%`);
+  }
+  if (job.stageLabel) progressParts.push(job.stageLabel);
+  if (job.progress) progressParts.push(job.progress);
+  if (progressParts.length > 0) lines.push(`progress: ${progressParts.join(" · ")}`);
+
+  const listedOutputs = new Set<string>();
+  const outputLines: string[] = [];
+  for (const out of job.outputAssets ?? []) {
+    listedOutputs.add(out.path);
+    const mat = job.materialization?.[out.path];
+    if (mat) {
+      const matDetail = [
+        mat.state,
+        mat.localPath ? `-> ${mat.localPath}` : null,
+        mat.conflictRenamed ? "conflictRenamed" : null,
+        mat.error ? `error: ${mat.error}` : null,
+      ].filter(Boolean).join(" ");
+      outputLines.push(`  - ${out.path} (${out.bytes} bytes, sha256: ${out.sha256.slice(0, 12)}) [${matDetail}]`);
+    } else {
+      outputLines.push(`  - ${out.path} (${out.bytes} bytes, sha256: ${out.sha256.slice(0, 12)})`);
+    }
+  }
+  if (job.materialization) {
+    for (const [path, mat] of Object.entries(job.materialization)) {
+      if (listedOutputs.has(path)) continue;
+      const matDetail = [
+        mat.state,
+        mat.localPath ? `-> ${mat.localPath}` : null,
+        mat.conflictRenamed ? "conflictRenamed" : null,
+        mat.error ? `error: ${mat.error}` : null,
+      ].filter(Boolean).join(" ");
+      outputLines.push(`  - ${path} (${mat.bytes} bytes, sha256: ${mat.sha256.slice(0, 12)}) [${matDetail}]`);
+    }
+  }
+  if (outputLines.length > 0) {
+    lines.push("outputs:", ...outputLines);
+  }
+  if (job.error) lines.push(`error: ${job.error}`);
+  if (note) lines.push(note);
+  if (job.state === "queued" || job.state === "running") {
+    lines.push("Use peer_job_status to check progress or peer_job_cancel to cancel the job.");
+  }
   return lines.join("\n");
 }
 
@@ -556,5 +797,179 @@ export function peerTools(host: PeerToolHost, options: PeerToolsOptions = {}): T
     },
   };
 
-  return allowDelegate ? [listTool, delegateTool, statusTool, abortTool] : [listTool, statusTool, abortTool];
+  const tools: ToolDefinition[] = allowDelegate
+    ? [listTool, delegateTool, statusTool, abortTool]
+    : [listTool, statusTool, abortTool];
+
+  if (host.dispatchWorkflowJob && host.getWorkflowJobStatus && host.cancelWorkflowJob) {
+    const dispatchWorkflowJob = host.dispatchWorkflowJob.bind(host);
+    const getWorkflowJobStatus = host.getWorkflowJobStatus.bind(host);
+    const cancelWorkflowJob = host.cancelWorkflowJob.bind(host);
+    const hashInput = host.hashWorkspaceInput?.bind(host) ?? hashWorkspaceInputFile;
+
+    const jobDispatchTool: ToolDefinition = {
+      name: "peer_job_dispatch",
+      label: "peer_job_dispatch",
+      description: "Dispatch a deterministic reviewed plugin workflow job locally or to a peer machine (by peerId or lowest-RTT matching tag such as 'gpu'). Hashes workspace-relative input files for incremental blob push, optionally polls up to 30s, and reports materialized local output paths or remote_only assets.",
+      parameters: Type.Object({
+        peerId: Type.Optional(Type.String({ description: "Target peer exact nodeId, machineId, unique case-insensitive name, or 'local'. Omit to select by tag or run locally." })),
+        tag: Type.Optional(Type.String({ description: "Select the lowest-RTT online running peer with this tag (case-insensitive, e.g. 'gpu'), preferring peers with pluginId installed. Ignored if peerId is provided." })),
+        pluginId: Type.String({ description: "Target hosted plugin ID (e.g. '@chengzhiyi/pi-video')." }),
+        action: Type.String({ description: "Reviewed workflow action name exposed by the plugin (e.g. 'render' or 'render_scene3d')." }),
+        params: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Optional JSON parameters for the plugin action." })),
+        inputs: Type.Optional(Type.Array(
+          Type.Union([
+            Type.String({ description: "Workspace-relative file path to hash and push incrementally." }),
+            Type.Object({
+              path: Type.String({ description: "Workspace-relative file path." }),
+              sha256: Type.String({ description: "64-character lowercase hex sha256 digest." }),
+            }),
+          ]),
+          { description: "Optional input files as workspace-relative paths or { path, sha256 } pairs." },
+        )),
+        remoteWorkspaceId: Type.Optional(Type.String({ description: "Optional registered workspace ID on the target remote peer (omit to run in isolated remote staging)." })),
+        waitSeconds: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_SECONDS, description: "Optional seconds to wait (0..30, default 0) for completion." })),
+      }),
+      async execute(_callId, input, signal, _update, ctx) {
+        signal?.throwIfAborted();
+        const raw = isRecord(input) ? input : {};
+        const sessionId = ctx.sessionManager.getSessionId();
+        const pluginId = requiredString(raw.pluginId, "pluginId");
+        const action = requiredString(raw.action, "action");
+        const rawPeerId = optionalTrimmed(raw.peerId);
+        const rawTag = optionalTrimmed(raw.tag);
+        const remoteWorkspaceId = optionalTrimmed(raw.remoteWorkspaceId);
+        const waitSeconds = clampWaitSeconds(raw.waitSeconds);
+
+        let params: Record<string, unknown> = {};
+        if (raw.params !== undefined) {
+          if (!isRecord(raw.params)) throw new Error("params must be a JSON object.");
+          params = raw.params;
+        }
+
+        const resolvedInputs: WorkflowJobInputRef[] = [];
+        if (raw.inputs !== undefined) {
+          if (!Array.isArray(raw.inputs)) throw new Error("inputs must be an array.");
+          for (const item of raw.inputs) {
+            signal?.throwIfAborted();
+            if (typeof item === "string") {
+              resolvedInputs.push(await hashInput(ctx.cwd, item));
+            } else if (isRecord(item)) {
+              const safePath = assertSafeWorkspaceRelPath(item.path);
+              const sha256 = typeof item.sha256 === "string" ? item.sha256.trim() : "";
+              if (!SHA256_RE.test(sha256)) {
+                throw new Error(`Input "${safePath}" requires a valid 64-char lowercase hex sha256 digest.`);
+              }
+              resolvedInputs.push({ path: safePath, sha256 });
+            } else {
+              throw new Error("Each input must be a workspace-relative path string or { path, sha256 } object.");
+            }
+          }
+        }
+
+        const { targetNode, targetName } = await resolveWorkflowJobTarget(host, {
+          peerId: rawPeerId,
+          tag: rawTag,
+          pluginId,
+        });
+        signal?.throwIfAborted();
+
+        const workspaceId = host.resolveWorkspaceId?.(ctx.cwd) ?? ctx.cwd;
+        let job = await dispatchWorkflowJob(
+          { cwd: ctx.cwd, workspaceId, sessionId },
+          {
+            pluginId,
+            action,
+            params,
+            inputs: resolvedInputs,
+            targetNode,
+            ...(remoteWorkspaceId !== undefined ? { remoteWorkspaceId } : {}),
+          },
+        );
+        void host.refreshFleet?.().catch(() => {});
+
+        let note: string | undefined;
+        if (waitSeconds > 0 && !WORKFLOW_TERMINAL_STATES.has(job.state)) {
+          const deadline = Date.now() + waitSeconds * 1_000;
+          let stoppedOnSignal = false;
+          while (Date.now() < deadline) {
+            const remaining = deadline - Date.now();
+            const waited = await sleep(Math.min(pollIntervalMs, remaining), signal);
+            if (!waited) {
+              stoppedOnSignal = true;
+              break;
+            }
+            try {
+              job = await getWorkflowJobStatus(job.jobId);
+            } catch (error) {
+              note = `Stopped waiting after job status poll error: ${error instanceof Error ? error.message : String(error)}. The job may still be running.`;
+              break;
+            }
+            if (WORKFLOW_TERMINAL_STATES.has(job.state)) {
+              void host.refreshFleet?.().catch(() => {});
+              break;
+            }
+            if (signal?.aborted) {
+              stoppedOnSignal = true;
+              break;
+            }
+          }
+          if (stoppedOnSignal) {
+            note = "Stopped waiting because the tool call was aborted; the workflow job may still be running unless cancelled with peer_job_cancel.";
+          }
+        }
+
+        return {
+          content: [{ type: "text" as const, text: formatWorkflowJobText(job, targetName, note) }],
+          details: workflowJobDetails(job, targetName),
+        };
+      },
+    };
+
+    const jobStatusTool: ToolDefinition = {
+      name: "peer_job_status",
+      label: "peer_job_status",
+      description: "Check live state, progress percentage, stage label, output assets, materialization status, and error of a workflow job. Read-only.",
+      parameters: Type.Object({
+        jobId: Type.String({ description: "Workflow job ID returned by peer_job_dispatch." }),
+      }),
+      async execute(_callId, input, signal) {
+        signal?.throwIfAborted();
+        const raw = isRecord(input) ? input : {};
+        const jobId = requiredString(raw.jobId, "jobId");
+        const job = await getWorkflowJobStatus(jobId);
+        return {
+          content: [{ type: "text" as const, text: formatWorkflowJobText(job) }],
+          details: workflowJobDetails(job),
+        };
+      },
+    };
+
+    const jobCancelTool: ToolDefinition = {
+      name: "peer_job_cancel",
+      label: "peer_job_cancel",
+      description: "Cancel a running or queued workflow job and refresh fleet state.",
+      parameters: Type.Object({
+        jobId: Type.String({ description: "Workflow job ID returned by peer_job_dispatch." }),
+      }),
+      async execute(_callId, input, signal) {
+        signal?.throwIfAborted();
+        const raw = isRecord(input) ? input : {};
+        const jobId = requiredString(raw.jobId, "jobId");
+        const job = await cancelWorkflowJob(jobId);
+        await host.refreshFleet?.().catch(() => {});
+        return {
+          content: [{
+            type: "text" as const,
+            text: formatWorkflowJobText(job, undefined, `Cancel requested for workflow job ${job.jobId}; state: ${job.state}.`),
+          }],
+          details: workflowJobDetails(job),
+        };
+      },
+    };
+
+    tools.push(jobDispatchTool, jobStatusTool, jobCancelTool);
+  }
+
+  return tools;
 }

@@ -1,6 +1,7 @@
 import type { FileHandle } from "node:fs/promises";
 import { HostedPluginError, failure } from "../runtime/errors.ts";
 import type { HostedActionInput, HostedManageInput } from "#contracts/hosted-plugins.ts";
+import type { HostedServicePortEntry } from "../capabilities/jobs.ts";
 
 export interface HostedWorkspaceAssetStream {
   handle: FileHandle;
@@ -24,9 +25,15 @@ export interface HostedBridgeHandlers {
   hasActiveViews?(): boolean;
   /** True when host-run plugin toolchain jobs are queued or running and should block idle auto-stop/restart. */
   hasActiveJobs?(): boolean;
-  asset(path: string): Promise<{bytes: Buffer; mime: string; csp?: string} | null>;
+  asset(path: string): Promise<{ bytes: Buffer; mime: string; csp?: string; servicePorts?: Array<{ port: number; companionPort?: number }> } | null>;
+  /** Host-owned allowlist of kept/running plugin service ports (+ companion ports) for controlled loopback sub-port proxying. */
+  servicePorts?(): HostedServicePortEntry[];
+  /** Kept/running service port pairs for a specific plugin's reviewed `jobs.services`. */
+  pluginServicePorts?(pluginId: string): Array<{ port: number; companionPort?: number }>;
   /** Capability-qualified read-only workspace binary/text asset stream; null when token, session, or file is absent. */
   workspaceAsset?(rawPath: string): Promise<HostedWorkspaceAssetStream | null>;
+  /** Check which sha256 blobs are missing from the target workspace or host remote-jobs CAS. */
+  checkWorkspaceBlobs?(sha256s: string[], sessionId?: string): Promise<{ missing: string[] }>;
   /** Open a CAS blob by sha256 for loopback/peer transfer. */
   openWorkspaceBlob?(sha256: string, sessionId?: string): Promise<HostedWorkspaceAssetStream | null>;
   /** Store a verified CAS blob by sha256 from loopback/peer transfer. */

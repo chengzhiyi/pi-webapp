@@ -41,6 +41,7 @@ import { assertPromptDelivery } from "../sessions/prompt-delivery.ts";
 import { PromptQueueError } from "../sessions/editable-prompt-queue.ts";
 import { SelectionRefError, SelectionRefService, selectionRefErrorStatus, type SelectionRefPluginPolicy } from "../sessions/selection-refs.ts";
 import { MAX_SELECTION_REFS, type SelectionReference } from "#contracts/selection-reference.ts";
+import { MAX_PEER_BLOB_BYTES, type WorkflowJobView } from "#contracts/workspace-assets.ts";
 import { inspectEmbeddedSelectionReferences, withSelectionReferences } from "#contracts/user-message.ts";
 import { hostedApi, hostedHttpFailure, HOSTED_API_PATHS, type HostedBridgeHandlers, type HostedWorkspaceAssetStream } from "../plugins/hosted/views/routes.ts";
 import { HOSTED_WORKSPACE_ASSET_CSP, isHostedWorkspaceAssetPath, parseByteRange } from "../plugins/hosted/views/workspace-asset.ts";
@@ -118,6 +119,9 @@ export interface BridgeHost {
   peerHostAbortDelegatedSession?(sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
   peerHostApproveDelegatedSession?(sessionId: string, input: PeerHostApproveInput): Promise<PeerSessionApproveResult>;
   peerFleet?(options?: { force?: boolean }): Promise<FleetSnapshotView>;
+  peerJobs?(): WorkflowJobView[] | Promise<WorkflowJobView[]>;
+  peerMaterializeJob?(jobId: string, path?: string): Promise<WorkflowJobView>;
+  peerCancelJob?(jobId: string): Promise<WorkflowJobView>;
   peerOpenStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
   peerDelegateSession?(input: Omit<PeerDelegatedSessionInput, "fromMachineName"> & { fromMachineName?: string }): Promise<PeerDelegatedSessionView>;
   peerDelegatedSessionStatus?(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView>;
@@ -217,12 +221,65 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function formatServicePortsHeader(
+  ports: ReadonlyArray<{ port: number; companionPort?: number }> | undefined,
+): string | null {
+  if (!ports?.length) return null;
+  const formatted: string[] = [];
+  for (const entry of ports) {
+    if (!Number.isSafeInteger(entry.port) || entry.port < 1 || entry.port > 65535) continue;
+    if (
+      entry.companionPort !== undefined
+      && Number.isSafeInteger(entry.companionPort)
+      && entry.companionPort >= 1
+      && entry.companionPort <= 65535
+    ) {
+      formatted.push(`${entry.port}:${entry.companionPort}`);
+    } else {
+      formatted.push(String(entry.port));
+    }
+  }
+  return formatted.length ? formatted.join(",") : null;
+}
+
 async function readPeerJsonObject(req: IncomingMessage, res: ServerResponse, message: string, limit = 64 * 1024): Promise<Record<string, unknown> | null> {
   let rawBody: unknown;
   try { rawBody = await readJson(req, limit); }
   catch (error) {
     const tooLarge = error instanceof Error && error.message === "请求内容过大";
     json(res, tooLarge ? 413 : 400, { error: message });
+    return null;
+  }
+  if (!isRecordObject(rawBody)) {
+    json(res, 400, { error: message });
+    return null;
+  }
+  return rawBody;
+}
+
+async function readOptionalPeerJsonObject(
+  req: IncomingMessage,
+  res: ServerResponse,
+  message: string,
+  limit = 64 * 1024,
+): Promise<Record<string, unknown> | null> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) {
+      json(res, 413, { error: message });
+      return null;
+    }
+    chunks.push(bytes);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  let rawBody: unknown;
+  try { rawBody = JSON.parse(text); }
+  catch {
+    json(res, 400, { error: message });
     return null;
   }
   if (!isRecordObject(rawBody)) {
@@ -546,6 +603,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           // Per-plugin policy (e.g. reviewed 'wasm-unsafe-eval'); default is the historical hosted CSP.
           // URLs are capability-scoped and content-addressed by the package's SHA-256 digest, so private immutable caching is safe.
           res.setHeader("Content-Security-Policy", asset.csp ?? HOSTED_FRAME_CSP);
+          const servicePortsHeader = formatServicePortsHeader(asset.servicePorts);
+          if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);
           res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" });
           res.end(asset.bytes);
         } catch { json(res, 404, { error: "插件资源不可用" }); }
@@ -587,8 +646,52 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         let body: unknown;
         try { body = await readJson(req, 2 * 1024 * 1024); }
         catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, {error:"插件请求内容无效或过大"}); return; }
-        try { json(res, 200, await hostedApi(host.hosted, path, body, { draining: restarting })); }
+        try {
+          const result = await hostedApi(host.hosted, path, body, { draining: restarting });
+          if (path === "/api/hosted-plugins/action" && isRecordObject(body) && typeof body.pluginId === "string") {
+            const servicePortsHeader = formatServicePortsHeader(host.hosted?.pluginServicePorts?.(body.pluginId));
+            if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);
+          }
+          json(res, 200, result);
+        }
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
+        return;
+      }
+      if (path === "/api/workspace-assets/blobs/check" && req.method === "POST") {
+        if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+        if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+        let body: unknown;
+        try { body = await readJson(req, 256 * 1024); }
+        catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, { error: "资产检查请求无效" }); return; }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) {
+          json(res, 400, { error: "资产检查请求无效" });
+          return;
+        }
+        const record = body as Record<string, unknown>;
+        const rawSha256s = record.sha256s;
+        if (
+          !Array.isArray(rawSha256s)
+          || rawSha256s.length > 1024
+          || !rawSha256s.every((digest): digest is string => typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest))
+        ) {
+          json(res, 400, { error: "无效的 sha256 列表" });
+          return;
+        }
+        if (record.sessionId !== undefined && (typeof record.sessionId !== "string" || !record.sessionId || record.sessionId.length > 200)) {
+          json(res, 400, { error: "sessionId 无效" });
+          return;
+        }
+        const sessionId = typeof record.sessionId === "string"
+          ? record.sessionId
+          : (new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined);
+        try {
+          const result = await host.hosted?.checkWorkspaceBlobs?.(rawSha256s, sessionId);
+          if (!result) { json(res, 503, { error: "资产服务不可用" }); return; }
+          json(res, 200, result);
+        } catch (error) {
+          const result = hostedHttpFailure(error);
+          json(res, result.status, result.body);
+        }
         return;
       }
       if (path.startsWith("/api/workspace-assets/blobs/")) {
@@ -600,6 +703,13 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           try {
             opened = await host.hosted?.openWorkspaceBlob?.(hash, sessionId);
             if (!opened) { json(res, 404, { error: "资产对象不存在" }); return; }
+            if (opened.size > MAX_PEER_BLOB_BYTES) {
+              const handleToClose = opened.handle;
+              opened = null;
+              await handleToClose.close().catch(() => {});
+              json(res, 413, { error: "资产对象超过大小限制" });
+              return;
+            }
             const responseHeaders = {
               "Content-Type": opened.mime,
               "Content-Length": String(opened.size),
@@ -641,21 +751,20 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           }
           return;
         }
-        if (req.method === "POST") {
+        if (req.method === "PUT" || req.method === "POST") {
           if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
           if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
           try {
             const chunks: Buffer[] = [];
             let total = 0;
-            const MAX_BLOB_UPLOAD = 128 * 1024 * 1024;
-            if (Number(req.headers["content-length"] ?? 0) > MAX_BLOB_UPLOAD) {
+            if (Number(req.headers["content-length"] ?? 0) > MAX_PEER_BLOB_BYTES) {
               json(res, 413, { error: "资产对象超过大小限制" });
               return;
             }
             for await (const chunk of req) {
               const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               total += buf.length;
-              if (total > MAX_BLOB_UPLOAD) { json(res, 413, { error: "资产对象超过大小限制" }); return; }
+              if (total > MAX_PEER_BLOB_BYTES) { json(res, 413, { error: "资产对象超过大小限制" }); return; }
               chunks.push(buf);
             }
             const result = await host.hosted?.putWorkspaceBlob?.(hash, sessionId, Buffer.concat(chunks));
@@ -694,7 +803,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         const sessionId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("sessionId") ?? undefined;
         if (req.method === "POST" && rest.endsWith("/cancel")) {
           if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
-          if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
           if (restarting) { json(res, 409, { error: "更新正在安装或重启，请稍后重试" }); return; }
           const rawJobId = rest.slice(0, -"/cancel".length);
           let jobId: string;
@@ -733,6 +843,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         catch (cause) { fail(cause, 503, cause instanceof Error ? cause.message : "无法读取本机快照"); }
         return;
       }
+      if (path === "/api/peer-host/service-ports" && req.method === "GET") {
+        json(res, 200, { ports: host.hosted?.servicePorts?.() ?? [] });
+        return;
+      }
       const rawApiPath = (req.url ?? "/").split(/[?#]/, 1)[0] ?? "";
       if (rawApiPath.startsWith("/api/peer-host/sessions/")) {
         const hasInvalidDotSegment = rawApiPath.slice("/api/peer-host/sessions/".length).split("/").some(segment => {
@@ -746,6 +860,21 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         if (hasInvalidDotSegment) {
           if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
           json(res, 400, { error: "sessionId 无效" });
+          return;
+        }
+      }
+      if (rawApiPath.startsWith("/api/peers/jobs/")) {
+        const hasInvalidDotSegment = rawApiPath.slice("/api/peers/jobs/".length).split("/").some(segment => {
+          try {
+            const decoded = decodeURIComponent(segment);
+            return decoded === "." || decoded === ".." || decoded.includes("..");
+          } catch {
+            return true;
+          }
+        });
+        if (hasInvalidDotSegment) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          json(res, 400, { error: "jobId 无效" });
           return;
         }
       }
@@ -848,6 +977,59 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           json(res, failure.status, failure.body);
         }
         return;
+      }
+      if (path === "/api/peers/jobs" && req.method === "GET") {
+        if (!host.peerJobs) {
+          json(res, 200, { jobs: [] });
+          return;
+        }
+        try { json(res, 200, { jobs: await host.peerJobs() }); }
+        catch (error) {
+          const failure = peerHttpFailure(error);
+          json(res, failure.status, failure.body);
+        }
+        return;
+      }
+      if (path.startsWith("/api/peers/jobs/")) {
+        const rest = path.slice("/api/peers/jobs/".length);
+        if (req.method === "POST" && rest.endsWith("/materialize")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const jobId = decodePeerSessionSegment(rest.slice(0, -"/materialize".length));
+          if (!jobId) { json(res, 400, { error: "jobId 无效" }); return; }
+          const body = await readOptionalPeerJsonObject(req, res, "物化输出请求无效");
+          if (!body) return;
+          const assetPath = parseOptionalBoundedString(body.path, 4096);
+          if (assetPath === null) { json(res, 400, { error: "path 无效" }); return; }
+          if (!host.peerMaterializeJob) { json(res, 503, { error: "工作流任务服务不可用", errorCode: "peer_unavailable" }); return; }
+          try {
+            const result = await host.peerMaterializeJob(jobId, assetPath);
+            await host.peerFleet?.({ force: true }).catch(() => {});
+            json(res, 200, result);
+          } catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
+        if (req.method === "POST" && rest.endsWith("/cancel")) {
+          if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
+          const contentType = req.headers["content-type"];
+          if (contentType !== undefined && !contentType.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
+          const jobId = decodePeerSessionSegment(rest.slice(0, -"/cancel".length));
+          if (!jobId) { json(res, 400, { error: "jobId 无效" }); return; }
+          if (!host.peerCancelJob) { json(res, 503, { error: "工作流任务服务不可用", errorCode: "peer_unavailable" }); return; }
+          try {
+            const result = await host.peerCancelJob(jobId);
+            await host.peerFleet?.({ force: true }).catch(() => {});
+            json(res, 200, result);
+          } catch (error) {
+            const failure = peerHttpFailure(error);
+            json(res, failure.status, failure.body);
+          }
+          return;
+        }
       }
       if (path === "/api/peers/sessions/delegate" && req.method === "POST") {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }

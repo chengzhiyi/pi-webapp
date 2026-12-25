@@ -96,9 +96,12 @@ function peerPendingApproval(value: unknown): boolean {
     && optional(value, "createdAt", created => string(created) || number(created));
 }
 
+const WORKFLOW_JOB_STATES = ["queued", "running", "done", "failed", "cancelled"] as const;
+
 function peerWorkflowJob(value: unknown): boolean {
   return record(value)
-    && strings(value, ["jobId", "pluginId", "action", "targetNode", "state"]);
+    && strings(value, ["jobId", "pluginId", "action", "targetNode", "state"])
+    && (WORKFLOW_JOB_STATES as readonly string[]).includes(value.state as string);
 }
 
 const DELEGATED_STATES = ["running", "awaiting_approval", "done", "failed", "aborted"] as const;

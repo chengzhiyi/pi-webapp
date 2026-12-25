@@ -187,6 +187,15 @@ test("validates stream, workspace, error and shutdown payloads", () => {
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [{ nodeId: "n1", name: "a", online: true, tags: [], webappState: "bogus", embeddedSupported: true, snapshot: null }], pendingApprovals: [], jobs: [], syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [{ peerId: "n1" }], jobs: [], syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [{ jobId: 123 }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [{ jobId: "wfjob_1", pluginId: "p", action: "render", targetNode: "n1", state: "bogus_state" }], syncedAt: null } },
+    { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [{
+      nodeId: "n1", name: "a", online: true, tags: [], webappState: "running", embeddedSupported: true,
+      snapshot: {
+        protocolVersion: 1, piWebappVersion: "0.1.70", embeddedStageSupported: true, hostname: "a",
+        workspaces: [], sessions: [], pendingApprovals: [], installedPlugins: [],
+        workflowJobs: [{ jobId: "wfjob_2", pluginId: "p", action: "render", targetNode: "local", state: "not_a_state" }],
+      },
+    }], pendingApprovals: [], jobs: [], syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: "not-an-array", syncedAt: null } },
     { type: "fleet", snapshot: { configured: true, localHostname: "local", machines: [], pendingApprovals: [], jobs: [], delegations: [{
       peerId: "node-1", peerName: "mac-mini", sessionId: "deleg-1", workspaceId: "ws-1", workspacePath: "/work/app",

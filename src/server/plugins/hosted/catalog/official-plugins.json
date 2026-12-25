@@ -107,7 +107,7 @@
           "video_cancel": "cancel_job"
         },
         "readonlyActions": ["look", "job", "manual", "qa"],
-        "actions": ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+        "actions": ["studio", "films", "create", "setup", "jobs", "job", "cancel", "peers", "render_offload"],
         "checkpointActions": [],
         "contribution": {
           "entry": { "label": "Video", "description": { "zh": "视频", "en": "Video" }, "kind": "workspace", "category": "design" },
@@ -118,6 +118,13 @@
         },
         "browser": { "media": true, "frames": ["studio"], "allow": ["microphone", "clipboard-write", "fullscreen"] },
         "jobs": { "toolchain": "openfilm", "commands": ["open", "look", "render", "manual"], "services": ["studio"] },
+        "workflowJobs": {
+          "actions": ["render", "render_scene3d"],
+          "statusAction": "job",
+          "cancelAction": "cancel_job",
+          "maxRunMs": 1800000,
+          "heartbeatTimeoutMs": 60000
+        },
         "workspace": {
           "files": [
             { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "videos" },

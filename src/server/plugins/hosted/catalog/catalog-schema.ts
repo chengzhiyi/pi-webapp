@@ -133,7 +133,7 @@ function secrets(r: Reader, value: unknown, path: string): Record<string, Secret
 /** Validates one reviewed policy. The package itself can never widen what is accepted here. */
 function parsePolicy(value: unknown, where: string, path: string, reviewed: boolean): HostedPluginPolicy {
   const r: Reader = new Reader(where);
-  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", "downloads", "recovery", ...(reviewed ? ["jobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
+  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", "downloads", "recovery", ...(reviewed ? ["jobs", "workflowJobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
   const tools = r.object(p.tools, `${path}.tools`, Object.keys(p.tools && typeof p.tools === "object" ? p.tools : {}), []);
   if (Object.keys(tools).length > 128) r.fail(`${path}.tools`, "declares more than 128 tools");
   for (const [name, action] of Object.entries(tools)) { r.string(name, `${path}.tools key`, 64, TOOL); r.string(action, `${path}.tools.${name}`, 64, ACTION); }
@@ -172,6 +172,26 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
     r.subset(policy.browser?.frames ?? [], policy.jobs.services, `${path}.browser.frames`, "reviewed job services");
   } else if (policy.browser?.frames?.length) {
     r.fail(`${path}.browser.frames`, "requires reviewed job services");
+  }
+  if (p.workflowJobs !== undefined) {
+    const wf = r.object(p.workflowJobs, `${path}.workflowJobs`, ["actions", "statusAction", "cancelAction", "maxRunMs", "heartbeatTimeoutMs"], ["actions"]);
+    const reviewedActions = [...new Set([...toolActions, ...actions])];
+    const wfActions = r.strings(wf.actions, `${path}.workflowJobs.actions`, ACTION, 32);
+    if (!wfActions.length) r.fail(`${path}.workflowJobs.actions`, "must list at least one action");
+    r.subset(wfActions, reviewedActions, `${path}.workflowJobs.actions`, "reviewed actions");
+    const statusAction = wf.statusAction !== undefined ? r.string(wf.statusAction, `${path}.workflowJobs.statusAction`, 64, ACTION) : undefined;
+    if (statusAction !== undefined) r.subset([statusAction], reviewedActions, `${path}.workflowJobs.statusAction`, "reviewed actions");
+    const cancelAction = wf.cancelAction !== undefined ? r.string(wf.cancelAction, `${path}.workflowJobs.cancelAction`, 64, ACTION) : undefined;
+    if (cancelAction !== undefined) r.subset([cancelAction], reviewedActions, `${path}.workflowJobs.cancelAction`, "reviewed actions");
+    const maxRunMs = wf.maxRunMs !== undefined ? r.integer(wf.maxRunMs, `${path}.workflowJobs.maxRunMs`, 1_000, 7_200_000) : undefined;
+    const heartbeatTimeoutMs = wf.heartbeatTimeoutMs !== undefined ? r.integer(wf.heartbeatTimeoutMs, `${path}.workflowJobs.heartbeatTimeoutMs`, 5_000, 600_000) : undefined;
+    policy.workflowJobs = {
+      actions: wfActions,
+      ...(statusAction !== undefined ? { statusAction } : {}),
+      ...(cancelAction !== undefined ? { cancelAction } : {}),
+      ...(maxRunMs !== undefined ? { maxRunMs } : {}),
+      ...(heartbeatTimeoutMs !== undefined ? { heartbeatTimeoutMs } : {}),
+    };
   }
   if (p.workspace !== undefined) policy.workspace = { files: workspaceFiles(r, r.object(p.workspace, `${path}.workspace`, ["files"]).files, `${path}.workspace.files`) };
   if (p.runtime !== undefined) {

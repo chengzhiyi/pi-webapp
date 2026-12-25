@@ -12,10 +12,18 @@ import { TOOLCHAINS, type ToolchainDefinition, type ToolchainPackage, type Toolc
 
 /** Reviewed, host-owned: which toolchain a plugin may run, which of its commands and services. */
 export interface JobsPolicy { toolchain: string; commands: readonly string[]; services: readonly string[] }
+export interface HostedServicePortEntry {
+  pluginId: string;
+  service: string;
+  port: number;
+  companionPort?: number;
+}
 export interface JobRunnerOptions {
   /** Host-owned folder: installed toolchains and their homes. */
   root: string;
   policy(pluginId: string): JobsPolicy | undefined;
+  /** Optional list of known reviewed plugin ids for resolving adopted service ownership before the first ensure/frame call. */
+  pluginIds?(): Iterable<string>;
   toolchains?: ReadonlyMap<string, ToolchainDefinition>;
   /** Tarball source; defaults to `tarballDir`, else the registry over https. Tests pass local bytes. */
   tarball?(pkg: ToolchainPackage, progress: (received: number, total: number | null) => void): Promise<Buffer>;
@@ -40,6 +48,8 @@ export interface JobView {
   /** The last progress line (`… frames · about 4 s left`), when there is one. */
   progress: string | null;
   elapsedMs: number;
+  /** Epoch ms of the most recent process output or lifecycle transition (for liveness checks). */
+  heartbeatAt: number;
   /** Workspace-relative folder the job ran in. */
   folder: string;
   images?: { path: string; mimeType: string; data: string }[];
@@ -54,11 +64,11 @@ export interface ToolchainStatus {
 }
 interface Job {
   id: string; pluginId: string; root: string; folder: string; command: string; state: JobState; exitCode: number | null;
-  output: string; started: number; ended: number | null; child: ChildProcess | null; done: Promise<void>; finish(): void;
+  output: string; started: number; ended: number | null; lastActivityAt: number; child: ChildProcess | null; done: Promise<void>; finish(): void;
   view?: JobView;
 }
 interface Install { state: ToolchainStatus["state"]; progress: ToolchainStatus["progress"]; error: ToolchainStatus["error"]; ready?: Promise<string> }
-interface Service { origin: string | null; port: number | null; timer?: ReturnType<typeof setInterval>; last?: { pluginId: string; scope: HostedScope; folder: string } }
+interface Service { origin: string | null; port: number | null; pluginId?: string; timer?: ReturnType<typeof setInterval>; last?: { pluginId: string; scope: HostedScope; folder: string } }
 
 const MAX_OUTPUT = 64 * 1024;
 const MAX_WAIT_MS = 25_000;
@@ -130,7 +140,13 @@ export class HostedJobRunner {
       const kept = await readFile(this.servicesFile(def), "utf8").then(t => (JSON.parse(t) as Record<string, { port?: number }>)[name]?.port ?? null, () => null);
       const running = await svc.running(this.home(def)).catch(() => null);
       const port = running ? Number(new URL(running).port) : Number.isSafeInteger(kept) ? kept : null;
-      this.services.set(key, { origin: running, port });
+      const existing = this.services.get(key);
+      if (existing) {
+        if (running && !existing.origin) existing.origin = running;
+        if (port !== null && (running || !existing.port)) existing.port = port;
+      } else {
+        this.services.set(key, { origin: running, port });
+      }
       if (running && port !== kept) await this.keepPort(def, name, port!);
     }
   }
@@ -186,12 +202,72 @@ export class HostedJobRunner {
       const key = `${def.id}:${n}`;
       let s = this.services.get(key);
       if (!s) { s = { origin: null, port: null }; this.services.set(key, s); }
+      s.pluginId = pluginId;
       if (!s.origin && !s.port) {
         s.port = 20_000 + 2 * Math.floor(Math.random() * 15_000);
         void this.keepPort(def, n, s.port).catch(() => {});
       }
       return s.origin ?? `http://127.0.0.1:${s.port}`;
     });
+  }
+
+  private servicePortOf(s: Service): number | null {
+    if (s.origin) {
+      try {
+        const parsed = Number(new URL(s.origin).port);
+        if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed;
+      } catch { /* fall through to kept port */ }
+    }
+    if (typeof s.port === "number" && Number.isSafeInteger(s.port) && s.port >= 1 && s.port <= 65535) {
+      return s.port;
+    }
+    return null;
+  }
+
+  /** Host-owned allowlist of kept/running plugin service ports (+ companion `port + 1`) for controlled loopback proxying. */
+  allowlistedServicePorts(): HostedServicePortEntry[] {
+    const entries: HostedServicePortEntry[] = [];
+    for (const [key, s] of this.services) {
+      const port = this.servicePortOf(s);
+      if (port === null) continue;
+      const sepIdx = key.indexOf(":");
+      const toolchainId = sepIdx === -1 ? key : key.slice(0, sepIdx);
+      const service = sepIdx === -1 ? "" : key.slice(sepIdx + 1);
+      let pluginId = s.last?.pluginId ?? s.pluginId;
+      if (!pluginId && this.options.pluginIds) {
+        for (const candidate of this.options.pluginIds()) {
+          const p = this.options.policy(candidate);
+          if (p && p.toolchain === toolchainId && p.services.includes(service)) {
+            pluginId = candidate;
+            break;
+          }
+        }
+      }
+      entries.push({
+        pluginId: pluginId ?? toolchainId,
+        service,
+        port,
+        ...(port < 65535 ? { companionPort: port + 1 } : {}),
+      });
+    }
+    return entries;
+  }
+
+  /** Kept/running service port pairs owned by a specific plugin's reviewed `jobs.services`. */
+  servicePortsForPlugin(pluginId: string): Array<{ port: number; companionPort?: number }> {
+    const policy = this.options.policy(pluginId);
+    const def = policy && this.toolchains.get(policy.toolchain);
+    if (!policy || !def) return [];
+    const ports: Array<{ port: number; companionPort?: number }> = [];
+    for (const name of policy.services) {
+      if (!def.services[name]) continue;
+      const s = this.services.get(`${def.id}:${name}`);
+      if (!s) continue;
+      const port = this.servicePortOf(s);
+      if (port === null) continue;
+      ports.push({ port, ...(port < 65535 ? { companionPort: port + 1 } : {}) });
+    }
+    return ports;
   }
 
   /**
@@ -417,17 +493,21 @@ export class HostedJobRunner {
     for (const svc of Object.values(def.services)) await svc.settle(this.home(def), folder);
     let finish!: () => void;
     const done = new Promise<void>(r => { finish = r; });
-    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started: Date.now(), ended: null, child: null, done, finish };
+    const started = Date.now();
+    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started, ended: null, lastActivityAt: started, child: null, done, finish };
     this.jobs.set(job.id, job);
     const child = spawn(node, [entry, ...argv], { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
     job.child = child;
-    const append = (chunk: Buffer) => { job.output = (job.output + chunk.toString("utf8").replace(ANSI, "")).slice(-MAX_OUTPUT); };
+    const append = (chunk: Buffer) => {
+      job.lastActivityAt = Date.now();
+      job.output = (job.output + chunk.toString("utf8").replace(ANSI, "")).slice(-MAX_OUTPUT);
+    };
     child.stdout!.on("data", append); child.stderr!.on("data", append);
     const timer = setTimeout(() => this.stop(job, "timed_out"), spec.maxRunMs);
     const end = (code: number | null) => {
       clearTimeout(timer);
       if (job.ended !== null) return;
-      job.ended = Date.now(); job.exitCode = code;
+      job.ended = Date.now(); job.lastActivityAt = job.ended; job.exitCode = code;
       if (job.state === "running") job.state = code === 0 ? "done" : "failed";
       // A service the command started keeps our pipes open: never wait for them to close.
       setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); job.finish(); }, 50);
@@ -457,7 +537,7 @@ export class HostedJobRunner {
   private snapshot(job: Job): JobView {
     const lines = job.output.split(/\r?\n|\r/).map(l => l.trim()).filter(Boolean);
     const progress = [...lines].reverse().find(l => /\d+\/\d+ frames|left$/.test(l)) ?? null;
-    return { jobId: job.id, command: job.command, state: job.state, exitCode: job.exitCode, output: redact(job.output), progress, elapsedMs: (job.ended ?? Date.now()) - job.started, folder: relative(job.root, job.folder) || "." };
+    return { jobId: job.id, command: job.command, state: job.state, exitCode: job.exitCode, output: redact(job.output), progress, elapsedMs: (job.ended ?? Date.now()) - job.started, heartbeatAt: job.lastActivityAt, folder: relative(job.root, job.folder) || "." };
   }
   /** What the finished command reports: images read back (bounded, re-encoded smaller when needed), files as workspace paths. */
   private async finished(job: Job): Promise<JobView> {
@@ -504,6 +584,7 @@ export class HostedJobRunner {
     // The kept port was taken by something else: the service chose another; keep that one for the next frame CSP.
     const port = Number(new URL(address.origin).port);
     if (port !== service.port) { service.port = port; await this.keepPort(def, name, port); }
+    service.pluginId = pluginId;
     service.last = { pluginId, scope, folder };
     // Keep-alive: the person's edits are protected only while Studio runs (it merges agent writes in memory).
     if (!service.timer) {

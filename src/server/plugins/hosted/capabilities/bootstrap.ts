@@ -9,6 +9,7 @@ import { WorkspaceAssetService } from "#server/assets/workspace-asset-service.ts
 import { WorkflowJobService } from "#server/assets/workflow-job-service.ts";
 import { PeerAdapterClient } from "#server/peers/peer-adapter-client.ts";
 import { DEFAULT_POLICIES } from "../catalog/official-catalog.ts";
+import type { WorkflowJobsPolicy } from "../catalog/plugin-policies.ts";
 import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
@@ -27,6 +28,18 @@ export interface HostedCapabilityWiring {
   /** Optional lazy hook to invoke a hosted plugin action/tool locally for deterministic workflow jobs. */
   invokePluginAction?(pluginId: string, scope: HostedScope, action: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
   isAllowedWorkflowAction?(pluginId: string, action: string): boolean;
+  /** Host-owned root for isolated remote workflow job staging (`<remoteJobsRoot>/<jobId>/`). */
+  remoteJobsRoot?: string;
+  /** Host-owned CAS directory for isolated remote workflow job blobs (`<remoteJobsRoot>/_cas`). */
+  remoteCasRoot?: string;
+  /** Local machine hostname recorded as `sourceNode` on workflow jobs. */
+  localHostname?: string;
+  /** Resolves a registered workspace by id for incoming remote workflow jobs specifying `remoteWorkspaceId`. */
+  resolveRegisteredWorkspace?(workspaceId: string): { id: string; path: string } | null;
+  /** Looks up reviewed `workflowJobs` policy for a plugin. */
+  workflowJobPolicy?(pluginId: string): WorkflowJobsPolicy | undefined;
+  /** Known reviewed plugin ids for resolving adopted service ownership in `HostedJobRunner`. */
+  pluginIds?(): Iterable<string>;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -50,10 +63,18 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     detachedEvents: (...a) => need().detachedEvents(...a),
   };
   const peerAdapter = new PeerAdapterClient();
-  const assets = new WorkspaceAssetService({ peerAdapter });
+  const remoteCasRoot = wiring.remoteCasRoot ?? (wiring.remoteJobsRoot ? join(wiring.remoteJobsRoot, "_cas") : undefined);
+  const assets = new WorkspaceAssetService({
+    peerAdapter,
+    ...(remoteCasRoot ? { remoteCasRoot } : {}),
+  });
   const workflowJobs = new WorkflowJobService({
     assets,
     peerAdapter,
+    ...(wiring.remoteJobsRoot ? { remoteJobsRoot: wiring.remoteJobsRoot } : {}),
+    ...(wiring.localHostname ? { localHostname: wiring.localHostname } : {}),
+    ...(wiring.resolveRegisteredWorkspace ? { resolveRegisteredWorkspace: wiring.resolveRegisteredWorkspace } : {}),
+    workflowJobPolicy: pluginId => wiring.workflowJobPolicy ? wiring.workflowJobPolicy(pluginId) : DEFAULT_POLICIES.get(pluginId)?.workflowJobs,
     isAllowedAction: (pluginId, action) => {
       if (wiring.isAllowedWorkflowAction) return wiring.isAllowedWorkflowAction(pluginId, action);
       const policy = DEFAULT_POLICIES.get(pluginId);
@@ -73,8 +94,11 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
       assets,
       workflowJobs,
       peerAdapter,
-      // Inert unless a reviewed policy names a toolchain (pi-video's OpenFilm); installs on first use, not at startup.
-      jobs: new HostedJobRunner({ root: join(wiring.root, "toolchains"), policy: id => DEFAULT_POLICIES.get(id)?.jobs,
+      // Inert unless a reviewed policy names a toolchain; installs on first use, not at startup.
+      jobs: new HostedJobRunner({
+        root: join(wiring.root, "toolchains"),
+        policy: id => DEFAULT_POLICIES.get(id)?.jobs,
+        pluginIds: () => wiring.pluginIds?.() ?? DEFAULT_POLICIES.keys(),
         // Set by the person running the host: a registry mirror and an offline folder of tarballs (integrity still decides),
         // and Playwright's browser download host.
         ...(process.env.PI_WEBAPP_TOOLCHAIN_REGISTRY ? { registry: process.env.PI_WEBAPP_TOOLCHAIN_REGISTRY } : {}),

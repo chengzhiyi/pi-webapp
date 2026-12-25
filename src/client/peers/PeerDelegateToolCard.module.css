@@ -73,8 +73,9 @@
 }
 
 .statusBadge[data-state="warning"] {
-  color: var(--dsw-alias-state-warn-label);
-  background: var(--dsw-alias-state-warn-tertiary);
+  background: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-static-neutral-bluish-1000);
+  border-color: transparent;
 }
 
 .statusBadge[data-state="done"] {
