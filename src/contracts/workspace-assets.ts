@@ -3,7 +3,17 @@
  * and the open, vendor-neutral `PeerAdapterContract`.
  * Keep in sync with `@chengzhiyi/pi-web-protocol/src/workflow-assets.ts` (published in 0.3.6+).
  */
-import type { PeerFleetResponse, PeerStageOpenInput, PeerStageOpenResult } from "./fleet.ts";
+import type {
+  PeerDelegatedSessionInput,
+  PeerDelegatedSessionState,
+  PeerDelegatedSessionStatusView,
+  PeerDelegatedSessionView,
+  PeerFleetResponse,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenInput,
+  PeerStageOpenResult,
+} from "./fleet.ts";
 
 export const WORKSPACE_ASSETS_SCHEMA = "pi-assets/v1" as const;
 export const MAX_POSTER_BYTES = 512 * 1024;
@@ -220,4 +230,8 @@ export interface PeerAdapterContract {
   resolveRemoteOpen(input: PeerAdapterRemoteOpenInput): Promise<PeerAdapterRemoteOpenResult>;
   fetchFleet?(options?: { includeOffline?: boolean }): Promise<PeerFleetResponse>;
   openStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
+  delegateSession?(input: PeerDelegatedSessionInput): Promise<PeerDelegatedSessionView>;
+  getDelegatedSessionStatus?(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView>;
+  abortDelegatedSession?(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
+  approveDelegatedSession?(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult>;
 }

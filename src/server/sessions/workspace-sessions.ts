@@ -29,6 +29,35 @@ import type { ModelNetworkDiagnostic } from "#shared/network/model-network.mjs";
 
 import type { HostedAgentAdapter } from "../plugins/hosted/runtime/agent-adapter.ts";
 import type { HostedScope } from "@chengzhiyi/pi-web-protocol";
+import type { PeerDelegatedSessionState } from "#contracts/fleet.ts";
+import { filterRemotePendingInteractions } from "../peers/peer-host-snapshot.ts";
+import {
+  DELEGATED_ENTRY_TYPE,
+  DELEGATED_RETENTION_MS,
+  InteractionAlreadyResolvedError,
+  MAX_RECENT_DELEGATIONS,
+  buildDelegatedSummary,
+  extractDelegatedMetadata,
+  formatDelegatedTitle,
+  type DelegatedOpenResult,
+  type DelegatedOpenSpec,
+  type DelegatedRuntimeState,
+  type DelegatedStatusRecord,
+  type OpenDelegatedOptions,
+} from "./delegated-sessions.ts";
+
+export {
+  DELEGATED_ENTRY_TYPE,
+  DELEGATED_RETENTION_MS,
+  InteractionAlreadyResolvedError,
+  type DelegatedOpenResult,
+  type DelegatedStatusRecord,
+  type OpenDelegatedOptions,
+};
+
+export type WorkspaceCustomTools =
+  | ToolDefinition[]
+  | ((ctx: { delegated: boolean }) => ToolDefinition[] | Promise<ToolDefinition[]>);
 
 export interface HostedWorkspaceOptions {
   adapter: HostedAgentAdapter;
@@ -58,6 +87,8 @@ interface WorkspaceRuntime {
   prompts: EditablePromptQueue;
   /** Present for sessions created by a hosted plugin: background-only, never selected by creation. */
   detached?: DetachedState;
+  /** Present for peer-delegated background sessions (`hop <= 1`, normal coding tools active). */
+  delegated?: DelegatedRuntimeState;
 }
 export interface DetachedEvent { seq: number; type: "turn_end" | "error"; text?: string }
 interface DetachedState { owner: string; events: DetachedEvent[]; seq: number; lastText: string; restoreTools: string[] | null }
@@ -69,6 +100,8 @@ const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 12;
 export interface WorkspaceSessionsOptions {
   /** Maximum number of idle non-active background sessions kept warm in memory. */
   maxRetainedIdleSessions?: number;
+  /** Invoked when a retained or background runtime closes (discard, eviction, replace, dispose). */
+  onSessionClosed?: (sessionId: string) => void;
 }
 
 export interface WorkspaceTelemetry {
@@ -84,6 +117,7 @@ export class WorkspaceSessions {
   private active: WorkspaceRuntime | null = null;
   private readonly runtimes = new Map<string, WorkspaceRuntime>();
   private readonly selectedByWorkspace = new Map<string, WorkspaceRuntime>();
+  private readonly recentDelegations = new Map<string, { record: DelegatedStatusRecord; expiresAt: number }>();
   private readonly modelRuntimes = new Map<string, Promise<ModelRuntime>>();
   private readonly globalCatalogCache = new Map<string, Promise<{ catalog: WebPluginCatalog; resolvedExtensions: Awaited<ReturnType<typeof WebPluginCatalog.discoverWithResolved>>["resolvedExtensions"] }>>();
   private readonly extensionCache = new ExtensionFactoryCache();
@@ -98,15 +132,17 @@ export class WorkspaceSessions {
   private readonly reportError: (cause: unknown, context: DiagnosticFields) => string | undefined;
   private readonly telemetry: WorkspaceTelemetry;
   private readonly onSessionsChanged: () => void;
-  private readonly customTools: ToolDefinition[];
+  private readonly onSessionClosed?: (sessionId: string) => void;
+  private readonly customTools: WorkspaceCustomTools;
   private readonly offHosted?: () => void;
   private readonly hosted?: HostedWorkspaceOptions;
 
-  constructor(publish: (event: HostEvent) => void, fallbackModel: () => ExtensionContext["model"], isProjectTrusted: (cwd: string) => boolean = () => false, reportError: (cause: unknown, context: DiagnosticFields) => string | undefined = () => undefined, telemetry: WorkspaceTelemetry = { enabled: () => false, breadcrumb: () => {}, anonymize: () => "unavailable" }, onSessionsChanged: () => void = () => {}, customTools: ToolDefinition[] = [], hosted?: HostedWorkspaceOptions, options?: WorkspaceSessionsOptions) {
+  constructor(publish: (event: HostEvent) => void, fallbackModel: () => ExtensionContext["model"], isProjectTrusted: (cwd: string) => boolean = () => false, reportError: (cause: unknown, context: DiagnosticFields) => string | undefined = () => undefined, telemetry: WorkspaceTelemetry = { enabled: () => false, breadcrumb: () => {}, anonymize: () => "unavailable" }, onSessionsChanged: () => void = () => {}, customTools: WorkspaceCustomTools = [], hosted?: HostedWorkspaceOptions, options?: WorkspaceSessionsOptions) {
     this.hosted = hosted;
     this.maxRetainedIdleSessions = Math.max(0, options?.maxRetainedIdleSessions ?? DEFAULT_MAX_RETAINED_IDLE_SESSIONS);
     this.publish = publish; this.fallbackModel = fallbackModel; this.isProjectTrusted = isProjectTrusted; this.reportError = reportError;
     this.onSessionsChanged = onSessionsChanged;
+    this.onSessionClosed = options?.onSessionClosed;
     this.customTools = customTools;
     this.offHosted = hosted?.adapter.onThaw(() => { for (const runtime of this.runtimes.values()) this.scheduleQueued(runtime); });
     this.telemetry = {
@@ -259,10 +295,25 @@ export class WorkspaceSessions {
       const branch = session.sessionManager.getBranch();
       const { name, hasUserMessage } = sessionSummaryFromBranch(session.sessionManager.getSessionName(), branch);
       const idle = session.isIdle && !prompts.sending;
+      const delegated = runtime.delegated
+        ? {
+            fromMachineName: runtime.delegated.fromMachineName,
+            ...(runtime.delegated.parentSessionId ? { parentSessionId: runtime.delegated.parentSessionId } : {}),
+          }
+        : (() => {
+            const meta = extractDelegatedMetadata(branch);
+            return meta
+              ? {
+                  fromMachineName: meta.fromMachineName,
+                  ...(meta.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
+                }
+              : undefined;
+          })();
       return {
         sessionId: session.sessionManager.getSessionId(), cwd, path: session.sessionManager.getSessionFile() ?? null, idle,
         name, modified: branch.at(-1)?.timestamp ?? new Date().toISOString(),
-        blank: !runtime.detached && !runtime.closing && idle && prompts.length === 0 && !hasUserMessage,
+        blank: !runtime.detached && !runtime.delegated && !runtime.closing && idle && prompts.length === 0 && !hasUserMessage,
+        ...(delegated ? { delegated } : {}),
       };
     });
   }
@@ -276,7 +327,7 @@ export class WorkspaceSessions {
   }
   /** Nothing sent, queued or running: an empty chat the sidebar need not list. */
   private blank(runtime: WorkspaceRuntime): boolean {
-    if (runtime.detached || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending || runtime.prompts.length > 0) return false;
+    if (runtime.detached || runtime.delegated || runtime.closing || !runtime.session.isIdle || runtime.prompts.sending || runtime.prompts.length > 0) return false;
     return !sessionSummaryFromBranch(undefined, runtime.session.sessionManager.getBranch()).hasUserMessage;
   }
   /** Names a retained chat; false when this service does not hold it. */
@@ -296,6 +347,7 @@ export class WorkspaceSessions {
       if (!runtime.session.isIdle || runtime.prompts.sending || runtime.prompts.length > 0) throw new Error("Pi 正在运行，请等待当前回复结束");
       const wasActive = this.active === runtime;
       const path = runtime.session.sessionManager.getSessionFile() ?? null;
+      if (runtime.delegated) this.rememberDelegatedStatus(runtime, { clearPending: true });
       this.runtimes.delete(id);
       if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
       if (wasActive) this.active = null;
@@ -306,6 +358,10 @@ export class WorkspaceSessions {
   }
   private isEvictableIdle(runtime: WorkspaceRuntime): boolean {
     const id = runtime.session.sessionManager.getSessionId();
+    if (runtime.delegated) {
+      if (!runtime.delegated.completedAt) return false;
+      if (Date.now() - runtime.delegated.completedAt < DELEGATED_RETENTION_MS) return false;
+    }
     return runtime !== this.active
       && !runtime.detached
       && !runtime.closing
@@ -325,6 +381,7 @@ export class WorkspaceSessions {
     if (excess <= 0) return;
     const victims = idle.slice(0, excess);
     for (const [id, runtime] of victims) {
+      if (runtime.delegated) this.rememberDelegatedStatus(runtime, { clearPending: true });
       this.runtimes.delete(id);
       if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
     }
@@ -383,7 +440,7 @@ export class WorkspaceSessions {
     console.error(detail);
     this.publishFor(runtime, { type: "error", message: detail });
   }
-  private async replace(cwd: string, manager: SessionManager, reason: SessionShutdownEvent["reason"], detachedOwner?: string): Promise<void> {
+  private async replace(cwd: string, manager: SessionManager, reason: SessionShutdownEvent["reason"], detachedOwner?: string, delegatedSpec?: DelegatedOpenSpec): Promise<void> {
     const old = this.runtimes.get(manager.getSessionId());
     const trusted = this.isProjectTrusted(cwd);
     const { catalog, resolvedExtensions } = await this.discoverCatalog(cwd, trusted);
@@ -421,10 +478,31 @@ export class WorkspaceSessions {
         : useSettingsDefault
           ? undefined
           : this.active?.session.model ?? this.fallbackModel();
-      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: this.customTools });
+      const persistedDelegated = delegatedSpec ?? extractDelegatedMetadata(manager.getBranch());
+      const isDelegated = Boolean(persistedDelegated);
+      const rawCustomTools = typeof this.customTools === "function"
+        ? await this.customTools({ delegated: isDelegated })
+        : this.customTools;
+      const resolvedCustomTools = isDelegated
+        ? rawCustomTools.filter(tool => tool.name !== "peer_delegate")
+        : rawCustomTools;
+      const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: resolvedCustomTools });
       const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
       const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, timings: new MessageTimingTracker(), streaming: null, prompts: null!,
-        detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined };
+        detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined,
+        delegated: delegatedSpec ? {
+          fromMachineName: delegatedSpec.fromMachineName,
+          ...(delegatedSpec.parentSessionId ? { parentSessionId: delegatedSpec.parentSessionId } : {}),
+          hop: 1,
+          title: delegatedSpec.title,
+          workspaceId: delegatedSpec.workspaceId,
+          createdAt: delegatedSpec.createdAt,
+          state: "running",
+          abortRequested: false,
+          lastAssistantText: "",
+          summary: "",
+          updatedAt: delegatedSpec.createdAt,
+        } : undefined };
       runtime.prompts = old?.prompts ?? new EditablePromptQueue(() => {
         const owner = this.runtimes.get(manager.getSessionId()) ?? runtime;
         this.publishFor(owner, { type: "snapshot", session: this.snapshotOf(owner) });
@@ -434,12 +512,17 @@ export class WorkspaceSessions {
       installModelTransport(session, detail => { runtime.networkDiagnostic = detail; }, () => runtime.operation?.operationId);
       const publish = (event: HostEvent) => this.publishFor(runtime, event);
       const detached = runtime.detached;
+      const delegated = runtime.delegated;
       const record = (type: DetachedEvent["type"], text?: string) => {
         if (!detached) return;
         detached.events.push({ seq: ++detached.seq, type, ...(text === undefined ? {} : { text }) });
         if (detached.events.length > MAX_DETACHED_EVENTS) detached.events.splice(0, detached.events.length - MAX_DETACHED_EVENTS);
       };
-      runtime.interactions = new WebInteractionHost(bus, request => !runtime.closing && request.sessionId === session.sessionManager.getSessionId() && acceptsInteraction(catalog, request.pluginId), () => publish({ type: "snapshot", session: this.snapshotOf(runtime) }));
+      runtime.interactions = new WebInteractionHost(bus, request => !runtime.closing && request.sessionId === session.sessionManager.getSessionId() && acceptsInteraction(catalog, request.pluginId), () => {
+        if (delegated && !this.disposed && !runtime.closing) this.rememberDelegatedStatus(runtime);
+        publish({ type: "snapshot", session: this.snapshotOf(runtime) });
+        if (delegated && !this.disposed && !runtime.closing) this.onSessionsChanged();
+      });
       let lastStreamAt = 0;
       const offChanged = bus.on(PLUGIN_CHANGED, () => publish({ type: "snapshot", session: this.snapshotOf(runtime) }));
       const offEvents = session.subscribe(event => {
@@ -454,6 +537,50 @@ export class WorkspaceSessions {
             else detached.lastText = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
           }
           if (event.type === "agent_settled") record("turn_end", detached.lastText);
+        }
+        if (delegated && !this.disposed && !runtime.closing) {
+          const now = Date.now();
+          const nowIso = new Date(now).toISOString();
+          if (event.type === "agent_start") {
+            delegated.state = "running";
+            delegated.abortRequested = false;
+            delegated.error = undefined;
+            delegated.completedAt = undefined;
+            delegated.updatedAt = nowIso;
+            this.rememberDelegatedStatus(runtime);
+          }
+          if (event.type === "message_end" && event.message.role === "assistant") {
+            delegated.usage = event.message.usage;
+            const text = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+            if (delegated.abortRequested || event.message.stopReason === "aborted") {
+              delegated.state = "aborted";
+              if (text) {
+                delegated.lastAssistantText = text;
+                delegated.summary = buildDelegatedSummary(text);
+              }
+              delegated.updatedAt = nowIso;
+            } else if (event.message.stopReason === "error") {
+              const message = event.message.errorMessage ?? "Agent response failed";
+              delegated.state = "failed";
+              delegated.error = message;
+              delegated.summary = buildDelegatedSummary(message);
+              delegated.updatedAt = nowIso;
+            } else {
+              if (text) {
+                delegated.lastAssistantText = text;
+                delegated.summary = buildDelegatedSummary(text);
+              }
+              delegated.updatedAt = nowIso;
+            }
+            this.rememberDelegatedStatus(runtime);
+          }
+          if (event.type === "agent_settled") {
+            if (delegated.abortRequested) delegated.state = "aborted";
+            else if (delegated.state !== "failed" && delegated.state !== "aborted") delegated.state = "done";
+            delegated.completedAt = now;
+            delegated.updatedAt = nowIso;
+            this.rememberDelegatedStatus(runtime);
+          }
         }
         if (!this.disposed && !runtime.closing) {
           const context: DiagnosticFields = { ...runtime.operation, session: this.telemetry.anonymize(session.sessionManager.getSessionId()), piVersion: VERSION, model: session.model ? `${session.model.provider}/${session.model.id}` : null, thinkingLevel: session.thinkingLevel };
@@ -513,9 +640,16 @@ export class WorkspaceSessions {
         runtime.detached.restoreTools = session.getActiveToolNames();
         session.setActiveToolsByName(READ_ONLY_TOOLS);
       }
+      if (isDelegated) {
+        const activeTools = session.getActiveToolNames();
+        if (activeTools.includes("peer_delegate")) {
+          session.setActiveToolsByName(activeTools.filter(name => name !== "peer_delegate"));
+        }
+      }
       this.runtimes.set(session.sessionManager.getSessionId(), runtime);
+      if (runtime.delegated) this.rememberDelegatedStatus(runtime);
       candidate = null;
-      if (runtime.detached) this.onSessionsChanged(); else await this.activate(runtime);
+      if (runtime.detached || runtime.delegated) this.onSessionsChanged(); else await this.activate(runtime);
     } catch (error) {
       this.hosted?.adapter.releasePending(manager.getSessionId());
       if (candidate) await this.close(candidate, "quit"); else { bus.clear(); await runtimePaths.release(); }
@@ -525,6 +659,7 @@ export class WorkspaceSessions {
   private async close(runtime: WorkspaceRuntime, reason: SessionShutdownEvent["reason"]): Promise<void> {
     if (runtime.closing) return;
     runtime.closing = true;
+    try { this.onSessionClosed?.(runtime.session.sessionManager.getSessionId()); } catch { /* ignore */ }
     runtime.tools.clear();
     runtime.waitController.abort();
     runtime.interactions.dispose();
@@ -638,8 +773,14 @@ export class WorkspaceSessions {
     return requestWebInteraction(runtime.bus, request, signal);
   }
   resolveInteraction(sessionId: string, pluginId: string, requestId: string, value: unknown): void {
-    if (this.disposed || !this.active || this.active.closing) throw new Error("Interaction host unavailable");
-    this.active.interactions.resolve(sessionId, pluginId, requestId, value);
+    if (this.disposed) throw new Error("Interaction host unavailable");
+    const runtime = this.runtimes.get(sessionId);
+    if (!runtime || runtime.closing) throw new InteractionAlreadyResolvedError();
+    const pending = runtime.interactions.pending(sessionId);
+    if (!pending.some(request => request.requestId === requestId && request.pluginId === pluginId)) {
+      throw new InteractionAlreadyResolvedError();
+    }
+    runtime.interactions.resolve(sessionId, pluginId, requestId, value);
   }
 
   async send(text: string, images: Array<{ type: "image"; data: string; mimeType: string }> = [], correlation?: ErrorCorrelation, delivery?: PromptDelivery): Promise<void> {
@@ -778,6 +919,151 @@ export class WorkspaceSessions {
     this.publishFor(runtime, { type: "snapshot", session: this.snapshotOf(runtime) });
   }
 
+  private delegatedStatusOf(runtime: WorkspaceRuntime, options?: { clearPending?: boolean }): DelegatedStatusRecord {
+    const d = runtime.delegated!;
+    const sessionId = runtime.session.sessionManager.getSessionId();
+    const pendingApprovals = options?.clearPending ? [] : filterRemotePendingInteractions(runtime.interactions.pending(sessionId));
+    const state: PeerDelegatedSessionState = d.state === "running" && !d.completedAt && pendingApprovals.length > 0
+      ? "awaiting_approval"
+      : d.state;
+    return {
+      sessionId,
+      ...(d.workspaceId ? { workspaceId: d.workspaceId } : {}),
+      workspacePath: runtime.cwd,
+      title: d.title,
+      state,
+      summary: d.summary,
+      ...(d.lastAssistantText ? { lastAssistantText: d.lastAssistantText } : {}),
+      pendingApprovals,
+      ...(d.usage !== undefined ? { usage: d.usage } : {}),
+      updatedAt: d.updatedAt,
+      ...(d.error !== undefined ? { error: d.error } : {}),
+    };
+  }
+  private rememberDelegatedStatus(runtime: WorkspaceRuntime, options?: { clearPending?: boolean }): void {
+    const d = runtime.delegated;
+    if (!d || this.disposed) return;
+    const now = Date.now();
+    for (const [id, entry] of this.recentDelegations.entries()) {
+      if (entry.expiresAt <= now) this.recentDelegations.delete(id);
+    }
+    const sessionId = runtime.session.sessionManager.getSessionId();
+    const expiresAt = (d.completedAt ?? now) + DELEGATED_RETENTION_MS;
+    if (expiresAt <= now) {
+      this.recentDelegations.delete(sessionId);
+      return;
+    }
+    this.recentDelegations.delete(sessionId);
+    this.recentDelegations.set(sessionId, { record: this.delegatedStatusOf(runtime, options), expiresAt });
+    while (this.recentDelegations.size > MAX_RECENT_DELEGATIONS) {
+      const oldest = this.recentDelegations.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentDelegations.delete(oldest);
+    }
+  }
+  /** Open a background peer-delegated session (`hop <= 1`, normal tools active) without changing the foreground selection. */
+  openDelegated(cwd: string, options: OpenDelegatedOptions): Promise<DelegatedOpenResult> {
+    return this.queue.run(async () => {
+      this.ensureAvailable();
+      const canonical = await requireWorkspaceDirectory(cwd);
+      const manager = SessionManager.create(canonical);
+      const title = formatDelegatedTitle(options.title?.trim() || options.prompt.slice(0, 60));
+      const createdAt = new Date().toISOString();
+      const workspaceId = options.workspaceId ?? "";
+      manager.appendCustomEntry(DELEGATED_ENTRY_TYPE, {
+        fromMachineName: options.fromMachineName,
+        ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+        hop: 1,
+        title,
+        workspaceId,
+        createdAt,
+      });
+      const spec: DelegatedOpenSpec = {
+        fromMachineName: options.fromMachineName,
+        ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+        title,
+        workspaceId,
+        createdAt,
+      };
+      await this.replace(canonical, manager, "new", undefined, spec);
+      const sessionId = manager.getSessionId();
+      const runtime = this.runtimes.get(sessionId)!;
+      try {
+        runtime.session.setSessionName(title);
+        if (options.model) {
+          const slash = options.model.indexOf("/");
+          if (slash > 0 && slash < options.model.length - 1) {
+            const target = runtime.session.modelRuntime.getModel(options.model.slice(0, slash), options.model.slice(slash + 1));
+            if (target) await runtime.session.setModel(target);
+          }
+        }
+        const prompt = options.prompt.trim();
+        if (prompt) {
+          await this.prompt(runtime, prompt, []);
+        } else {
+          const now = Date.now();
+          runtime.delegated!.state = "done";
+          runtime.delegated!.completedAt = now;
+          runtime.delegated!.updatedAt = new Date(now).toISOString();
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const now = Date.now();
+        const d = runtime.delegated!;
+        d.state = "failed";
+        d.error = message;
+        d.summary = buildDelegatedSummary(message);
+        d.completedAt = now;
+        d.updatedAt = new Date(now).toISOString();
+        if (!this.disposed) this.rememberDelegatedStatus(runtime, { clearPending: true });
+        this.runtimes.delete(sessionId);
+        if (this.selectedByWorkspace.get(runtime.cwd) === runtime) this.selectedByWorkspace.delete(runtime.cwd);
+        await this.close(runtime, "quit");
+        if (!this.disposed) this.onSessionsChanged();
+        throw error;
+      }
+      this.rememberDelegatedStatus(runtime);
+      this.onSessionsChanged();
+      const status = this.delegatedStatusOf(runtime).state;
+      return { sessionId, workspaceId, workspacePath: canonical, title, status, createdAt };
+    });
+  }
+  delegatedSessionStatus(sessionId: string): DelegatedStatusRecord | null {
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime?.delegated) return this.delegatedStatusOf(runtime);
+    const cached = this.recentDelegations.get(sessionId);
+    if (!cached) return null;
+    if (cached.expiresAt <= Date.now()) {
+      this.recentDelegations.delete(sessionId);
+      return null;
+    }
+    return cached.record;
+  }
+  async abortDelegated(sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState } | null> {
+    const runtime = this.runtimes.get(sessionId);
+    if (this.disposed || !runtime || runtime.closing || !runtime.delegated) return null;
+    const d = runtime.delegated;
+    if (d.state === "done" || d.state === "failed" || d.state === "aborted") {
+      return { ok: true, state: d.state };
+    }
+    d.abortRequested = true;
+    d.state = "aborted";
+    const now = Date.now();
+    d.completedAt = now;
+    d.updatedAt = new Date(now).toISOString();
+    runtime.tools.cancel();
+    this.rememberDelegatedStatus(runtime);
+    await runtime.session.abort();
+    if (!this.disposed && !runtime.closing) {
+      d.state = "aborted";
+      d.completedAt ??= Date.now();
+      d.updatedAt = new Date().toISOString();
+      this.rememberDelegatedStatus(runtime);
+      this.onSessionsChanged();
+    }
+    return { ok: true, state: "aborted" };
+  }
+
   /** Plugin-owned sessions: created read-only, never activated (the user's view is untouched), listed like any retained session. */
   createDetached(path: string, owner: string, title: string): Promise<string> {
     return this.queue.run(async () => {
@@ -831,6 +1117,7 @@ export class WorkspaceSessions {
       this.active = null;
       this.runtimes.clear();
       this.selectedByWorkspace.clear();
+      this.recentDelegations.clear();
       this.modelRuntimes.clear();
       this.globalCatalogCache.clear();
       this.extensionCache.clear();

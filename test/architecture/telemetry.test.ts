@@ -7,6 +7,7 @@ import {
   BreadcrumbBuffer,
   computeDiagnosticFingerprint,
   ErrorBudget,
+  isExpectedError,
   safeFields,
   sanitizeDiagnosticEvent,
   sanitizeError,
@@ -352,4 +353,59 @@ test("computeDiagnosticFingerprint stays stable across minified builds while sep
     diagnostic: { route: "/api/update" },
   });
   assert.equal(browserBuildA, browserBuildB);
+});
+
+test("safeFields preserves edit diagnostic error codes so distinct edit failures keep distinct fingerprints", () => {
+  for (const code of ["edit_text_not_found", "edit_text_ambiguous", "edit_no_change", "edit_overlap"]) {
+    assert.equal(safeFields({ errorCode: code }).errorCode, code);
+  }
+  const notFound = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "tool",
+    errorName: "ToolResultFailure",
+    errorCode: "edit_text_not_found",
+    errorMessage: "edit: validation (edit_text_not_found)",
+    diagnostic: safeFields({ stage: "tool", toolName: "edit", failureKind: "validation", errorCode: "edit_text_not_found", originalStackAvailable: false }),
+  });
+  const ambiguous = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "tool",
+    errorName: "ToolResultFailure",
+    errorCode: "edit_text_ambiguous",
+    errorMessage: "edit: validation (edit_text_ambiguous)",
+    diagnostic: safeFields({ stage: "tool", toolName: "edit", failureKind: "validation", errorCode: "edit_text_ambiguous", originalStackAvailable: false }),
+  });
+  assert.equal(notFound, "tool:edit:builtin:validation:edit_text_not_found");
+  assert.equal(ambiguous, "tool:edit:builtin:validation:edit_text_ambiguous");
+});
+
+test("expected provider/session user validation errors are not captured as diagnostic events", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: TEST_TARGET,
+    monitor: false,
+    transport: async (batch) => {
+      events.push(...batch);
+      return true;
+    },
+  });
+  const expectedValidationMessages = [
+    "该提供方没有已保存的认证",
+    "请先切换当前使用的模型",
+    "当前项目尚未受信任，无法修改项目设置",
+    "子任务记录为只读",
+    "当前有待发送队列，请先处理队列后再切换分支",
+    "目标节点不存在",
+  ];
+  try {
+    for (const msg of expectedValidationMessages) {
+      assert.equal(isExpectedError(new Error(msg)), true, msg);
+      assert.equal(telemetry.capture(new Error(msg), { stage: "http" }), undefined, msg);
+    }
+    await telemetry.flush();
+    assert.equal(events.length, 0);
+  } finally {
+    await telemetry.close();
+  }
 });

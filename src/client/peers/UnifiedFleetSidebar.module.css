@@ -219,7 +219,7 @@
   padding: 0 5px;
   border-radius: 999px;
   background: var(--dsw-alias-state-warn-primary);
-  color: #ffffff;
+  color: var(--dsw-static-neutral-bluish-1000);
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;

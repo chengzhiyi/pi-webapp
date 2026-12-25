@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -422,4 +423,66 @@ test("non-running online peers with stale active snapshots hide activity strip a
       assert.match(railHtml, /disabled=""/, `state=${state} peer must stay disabled in rail strip`);
     }
   }
+});
+
+test("UnifiedFleetSidebar shows activity strip for unread completed delegation and stays zero-chrome when unconfigured", async () => {
+  const { UnifiedFleetSidebar, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
+  const unreadDelegation = {
+    peerId: "peer-mini",
+    peerName: "mac-mini",
+    sessionId: "sess-del-1",
+    workspaceId: "ws-mini",
+    workspacePath: "/work/mini",
+    title: "Nightly build",
+    state: "done" as const,
+    summary: "Succeeded",
+    createdAt: "2026-12-25T00:00:00.000Z",
+    updatedAt: "2026-12-25T00:02:00.000Z",
+    unread: true,
+  };
+
+  // Multi-machine quiet fleet with zero running sessions and zero approvals, only an unread completed delegation.
+  const unreadFleet = makeFleet({
+    configured: true,
+    localHostname: "dev-macbook",
+    machines: [makeMachine("peer-mini", { name: "mac-mini", online: true })],
+    pendingApprovals: [],
+    delegations: [unreadDelegation],
+  });
+  const html = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet: unreadFleet,
+      activeRemoteTarget: null,
+      localWorkspaceBrowser: createElement("div", null, "LOCAL"),
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+      onOpenCoordination: () => {},
+    }),
+  );
+  assert.match(html, /activityStrip/, "unread completed delegation must surface activity strip");
+  assert.match(html, /1 条结果未读|1 未读/, "activity strip should summarize unread delegation result");
+
+  // Unconfigured single-machine fleet must stay 100% pass-through even if delegations is populated.
+  const singleMachineHtml = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet: makeFleet({ configured: false, machines: [], delegations: [unreadDelegation] }),
+      activeRemoteTarget: null,
+      localWorkspaceBrowser: createElement("div", { "data-local": "only" }, "LOCAL_ONLY"),
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+      onOpenCoordination: () => {},
+    }),
+  );
+  assert.equal(singleMachineHtml, '<div data-local="only">LOCAL_ONLY</div>');
+});
+
+test("approvalBadge uses high-contrast dark ink token instead of white on amber", async () => {
+  const css = await readFile(join(repoRoot, "src/client/peers/UnifiedFleetSidebar.module.css"), "utf8");
+  const match = /\.approvalBadge\s*\{([^}]*)\}/.exec(css);
+  assert.ok(match, "expected .approvalBadge rule");
+  const rule = match[1]!;
+  assert.doesNotMatch(rule, /color:\s*#fff(?:fff)?\b/i, "white ink on amber-500 fails WCAG AA contrast");
+  assert.match(rule, /color:\s*var\(--dsw-static-neutral-bluish-1000\)/, "expected accessible dark ink token");
 });

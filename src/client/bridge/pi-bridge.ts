@@ -8,7 +8,13 @@ import type {
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
-import type { FleetSnapshotView, PeerStageOpenResult } from "../../contracts/fleet.ts";
+import type {
+  FleetSnapshotView,
+  PeerDelegatedSessionState,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenResult,
+} from "../../contracts/fleet.ts";
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -18,11 +24,18 @@ export type {
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
-export type { FleetSnapshotView, PeerStageOpenResult } from "../../contracts/fleet.ts";
+export type {
+  FleetSnapshotView,
+  PeerDelegatedSessionState,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenResult,
+} from "../../contracts/fleet.ts";
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
+import { HttpError } from "./http-error.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
-import { breadcrumb, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
+import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
 import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceInput } from "../../contracts/selection-reference.ts";
 
@@ -46,6 +59,92 @@ async function post(path: string, body: object, signal?: AbortSignal) {
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return bridgeJson(await bridgeFetch(path, { headers: { Authorization: `Bearer ${token}` }, signal })) as Promise<T>;
+}
+
+/** HTTP error from peer bridge routes carrying structured `errorCode` (e.g. `"already_resolved"`). */
+export class PeerHttpError extends HttpError {
+  readonly errorCode?: string | undefined;
+
+  constructor(message: string, status: number, errorCode?: string, reason?: string) {
+    super(message, status, reason);
+    this.name = "PeerHttpError";
+    this.errorCode = errorCode;
+  }
+}
+
+export async function postPeerJson<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  const result = await bridgeFetch(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const { response, correlation, route } = result;
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch (cause) {
+    if (isPageUnloading()) {
+      if (typeof cause === "object" && cause !== null) ignoreError(cause);
+    } else {
+      reportError(cause, { ...correlation, route, status: response.status, stage: "response_parse" });
+    }
+    throw cause;
+  }
+  if (!response.ok) {
+    const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    const message = typeof record?.error === "string" ? record.error : `Request failed: ${response.status}`;
+    const reason = typeof record?.reason === "string" ? record.reason : undefined;
+    const errorCode = typeof record?.errorCode === "string" ? record.errorCode : undefined;
+    const error = new PeerHttpError(message, response.status, errorCode, reason);
+    const serverCaptured = typeof record?.errorId === "string" && /^[a-f0-9]{32}$/.test(record.errorId);
+    const expected = errorCode === "validation_error" || (response.status < 500 && errorCode !== "unexpected_error");
+    if (serverCaptured || record?.errorReported === true || expected) ignoreError(error);
+    else {
+      reportError(error, { ...correlation, route, status: response.status, stage: "http" });
+      ignoreError(error);
+    }
+    throw error;
+  }
+  return parsed as T;
+}
+
+export interface FleetOrderingGuard {
+  startRequest(): number;
+  shouldApplyRequest(seq: number): boolean;
+  recordEvent(): number;
+}
+
+/** Monotonic request/event guard so an earlier GET finishing first never drops a newer forced refresh. */
+export function createFleetOrderingGuard(): FleetOrderingGuard {
+  let latestSeq = 0;
+  let appliedSeq = 0;
+  return {
+    startRequest() {
+      latestSeq += 1;
+      return latestSeq;
+    },
+    shouldApplyRequest(seq: number) {
+      if (seq > appliedSeq) {
+        appliedSeq = seq;
+        return true;
+      }
+      return false;
+    },
+    recordEvent() {
+      latestSeq += 1;
+      appliedSeq = latestSeq;
+      return latestSeq;
+    },
+  };
+}
+
+export async function fetchFleetSnapshot(
+  options?: { force?: boolean },
+  signal?: AbortSignal,
+): Promise<FleetSnapshotView> {
+  const url = options?.force ? "/api/peers/fleet?refresh=1" : "/api/peers/fleet";
+  return get<FleetSnapshotView>(url, signal);
 }
 
 export async function getSubagentHistory(workspaceId: string, id: string, signal?: AbortSignal) {
@@ -80,11 +179,13 @@ export function usePiBridge() {
   const [fleet, setFleet] = useState<FleetSnapshotView>(EMPTY_FLEET);
   const fleetRef = useRef<FleetSnapshotView>(EMPTY_FLEET);
   fleetRef.current = fleet;
-  const fleetVersionRef = useRef(0);
-  const refreshFleet = useCallback(async (): Promise<FleetSnapshotView> => {
-    const version = fleetVersionRef.current;
-    const value = await get<FleetSnapshotView>("/api/peers/fleet");
-    if (fleetVersionRef.current === version) {
+  const fleetOrderingRef = useRef<FleetOrderingGuard | null>(null);
+  if (!fleetOrderingRef.current) fleetOrderingRef.current = createFleetOrderingGuard();
+  const refreshFleet = useCallback(async (options?: { force?: boolean }): Promise<FleetSnapshotView> => {
+    const ordering = fleetOrderingRef.current!;
+    const seq = ordering.startRequest();
+    const value = await fetchFleetSnapshot(options);
+    if (ordering.shouldApplyRequest(seq)) {
       fleetRef.current = value;
       setFleet(value);
       return value;
@@ -113,9 +214,13 @@ export function usePiBridge() {
         void get<WorkspaceListView>("/api/workspaces", signal).then((value) => {
           if (acceptsWorkspaceBootstrap()) setWorkspaces(value);
         }).catch(() => {});
-        const fleetVersion = fleetVersionRef.current;
-        void get<FleetSnapshotView>("/api/peers/fleet", signal).then((value) => {
-          if (!signal.aborted && fleetVersionRef.current === fleetVersion) setFleet(value);
+        const ordering = fleetOrderingRef.current!;
+        const fleetSeq = ordering.startRequest();
+        void fetchFleetSnapshot(undefined, signal).then((value) => {
+          if (!signal.aborted && ordering.shouldApplyRequest(fleetSeq)) {
+            fleetRef.current = value;
+            setFleet(value);
+          }
         }).catch(() => {});
       },
       onEvent: (event) => {
@@ -160,7 +265,7 @@ export function usePiBridge() {
           setWorkspaces(event.value);
         }
         if (event.type === "fleet") {
-          fleetVersionRef.current += 1;
+          fleetOrderingRef.current!.recordEvent();
           fleetRef.current = event.snapshot;
           setFleet(event.snapshot);
         }
@@ -256,11 +361,26 @@ export function usePiBridge() {
     fleet,
     refreshFleet,
     async openPeerStage(input: { peerId: string; workspaceId?: string; sessionId?: string }): Promise<PeerStageOpenResult> {
-      return post("/api/peers/stage-open", {
+      return postPeerJson<PeerStageOpenResult>("/api/peers/stage-open", {
         peerId: input.peerId,
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      }) as Promise<PeerStageOpenResult>;
+      });
+    },
+    async approvePeerSession(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult> {
+      return postPeerJson<PeerSessionApproveResult>("/api/peers/sessions/approve", input);
+    },
+    async abortPeerSession(input: { peerId: string; sessionId: string }): Promise<{ ok: true; state: PeerDelegatedSessionState }> {
+      return postPeerJson<{ ok: true; state: PeerDelegatedSessionState }>("/api/peers/sessions/abort", {
+        peerId: input.peerId,
+        sessionId: input.sessionId,
+      });
+    },
+    async markDelegationRead(input: { peerId: string; sessionId: string }): Promise<{ ok: true }> {
+      return postPeerJson<{ ok: true }>("/api/peers/delegations/read", {
+        peerId: input.peerId,
+        sessionId: input.sessionId,
+      });
     },
     directoryPickerKind,
     async resolvePluginInteraction(pluginId: string, requestId: string, value: unknown): Promise<void> {

@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
@@ -866,6 +866,7 @@ test("browses folders and creates a child through the authenticated directory AP
     const listing = await listed.json();
     assert.deepEqual(listing.entries.map((entry: { name: string }) => entry.name), ["project"]);
     assert.equal(listing.crumbs.at(-1).path, root);
+    assert.equal(listing.separator, sep);
     assert.equal((await post("/api/directory/create", { path: root, name: "../outside" })).status, 400);
     assert.equal((await post("/api/directory/list", { path: "." })).status, 400);
     const unauthorized = await fetch(`${url.origin}/api/directory/list`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: "session-a", path: root }) });
@@ -1595,6 +1596,328 @@ test("GET /api/peers/fleet returns 200 unconfigured snapshot when host.peerFleet
       jobs: [],
       syncedAt: null,
     });
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("remote /api/peer-host/sessions/* routes enforce auth, CSRF origin, safe IDs, and semantic errorCode passthrough", async () => {
+  const received: Record<string, unknown> = {};
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    peerHostDelegateSession: async (input) => {
+      received.delegate = input;
+      if (input.workspacePath === "/unregistered") {
+        throw Object.assign(new Error("Workspace not registered"), { status: 403, errorCode: "unregistered_workspace" });
+      }
+      return {
+        sessionId: "del-1",
+        workspaceId: "ws-1",
+        workspacePath: input.workspacePath ?? "/scratch",
+        title: "[委派] Build",
+        status: "running",
+        createdAt: "2026-12-25T00:00:00.000Z",
+      };
+    },
+    peerHostDelegatedSessionStatus: async (sessionId) => ({
+      sessionId,
+      state: "running",
+      summary: "working",
+      pendingApprovals: [],
+      updatedAt: "2026-12-25T00:00:01.000Z",
+    }),
+    peerHostAbortDelegatedSession: async (sessionId) => {
+      received.abort = sessionId;
+      return { ok: true, state: "aborted" };
+    },
+    peerHostApproveDelegatedSession: async (sessionId, input) => {
+      received.approve = { sessionId, input };
+      if (input.requestId === "already-done") {
+        throw Object.assign(new Error("Already resolved"), { status: 409, errorCode: "already_resolved" });
+      }
+      return { ok: true };
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = {
+      Authorization: `Bearer ${url.hash.slice(1)}`,
+      Origin: url.origin,
+      "Content-Type": "application/json",
+    };
+
+    // Unauthenticated rejected with 401
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/delegate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "hi", fromMachineName: "mac" }),
+    })).status, 401);
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1`)).status, 401);
+
+    // Cross-origin CSRF rejected with 403
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/delegate`, {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body: JSON.stringify({ prompt: "hi", fromMachineName: "mac" }),
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1`, {
+      headers: { Authorization: headers.Authorization, Origin: "https://evil.example" },
+    })).status, 403);
+
+    // 403 unregistered_workspace passthrough
+    const unregRes = await fetch(`${url.origin}/api/peer-host/sessions/delegate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ workspacePath: "/unregistered", prompt: "run", fromMachineName: "mac" }),
+    });
+    assert.equal(unregRes.status, 403);
+    assert.equal((await unregRes.json()).errorCode, "unregistered_workspace");
+
+    // 200 delegate
+    const okDelegate = await fetch(`${url.origin}/api/peer-host/sessions/delegate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: "build", fromMachineName: "mac", title: "Build" }),
+    });
+    assert.equal(okDelegate.status, 200);
+    assert.equal((await okDelegate.json()).sessionId, "del-1");
+
+    // Invalid sessionId rejected with 400 (use raw http.request for literal `.` / `..` since fetch normalizes dot-segments).
+    const http = await import("node:http");
+    const rawStatus = (method: string, reqPath: string, body?: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          hostname: url.hostname,
+          port: url.port,
+          method,
+          path: reqPath,
+          headers: body ? headers : { Authorization: headers.Authorization },
+        }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        });
+        req.on("error", reject);
+        if (body) req.write(body);
+        req.end();
+      });
+    for (const bad of ["..", ".", "%2e%2e", "%2e", "a%2fb", "a%5cb", "x".repeat(201)]) {
+      assert.equal(await rawStatus("GET", `/api/peer-host/sessions/${bad}`), 400, `expected 400 for GET ${bad}`);
+      assert.equal(await rawStatus("POST", `/api/peer-host/sessions/${bad}/abort`, JSON.stringify({})), 400, `expected 400 for abort ${bad}`);
+      assert.equal(
+        await rawStatus("POST", `/api/peer-host/sessions/${bad}/approve`, JSON.stringify({ approvalKind: "interaction", requestId: "req-1", allow: true })),
+        400,
+        `expected 400 for approve ${bad}`,
+      );
+    }
+
+    // 200 status & abort
+    assert.equal((await (await fetch(`${url.origin}/api/peer-host/sessions/del-1`, {
+      headers: { Authorization: headers.Authorization },
+    })).json()).state, "running");
+    assert.deepEqual(await (await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    })).json(), { ok: true, state: "aborted" });
+    assert.equal(received.abort, "del-1");
+
+    // Empty-body POST without Content-Type (matching pi-link PeerP2pRequest::SessionAbort) succeeds with 200;
+    // non-JSON Content-Type is rejected with 415, and cross-origin CSRF without Content-Type is rejected with 403.
+    const emptyAbortRes = await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: url.origin },
+    });
+    assert.equal(emptyAbortRes.status, 200);
+    assert.deepEqual(await emptyAbortRes.json(), { ok: true, state: "aborted" });
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: url.origin, "Content-Type": "text/plain" },
+      body: "abort",
+    })).status, 415);
+    assert.equal((await fetch(`${url.origin}/api/peer-host/sessions/del-1/abort`, {
+      method: "POST",
+      headers: { Authorization: headers.Authorization, Origin: "https://evil.example" },
+    })).status, 403);
+
+    // 409 already_resolved passthrough on approve
+    const conflictRes = await fetch(`${url.origin}/api/peer-host/sessions/del-1/approve`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ approvalKind: "interaction", requestId: "already-done", allow: true }),
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal((await conflictRes.json()).errorCode, "already_resolved");
+
+    // 200 approve with explicit value
+    const approveRes = await fetch(`${url.origin}/api/peer-host/sessions/del-1/approve`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        approvalKind: "interaction",
+        requestId: "req-1",
+        pluginId: "builtin.terminal",
+        allow: true,
+        value: { allow: true, extra: 1 },
+      }),
+    });
+    assert.equal(approveRes.status, 200);
+    assert.deepEqual(received.approve, {
+      sessionId: "del-1",
+      input: {
+        approvalKind: "interaction",
+        requestId: "req-1",
+        pluginId: "builtin.terminal",
+        allow: true,
+        value: { allow: true, extra: 1 },
+      },
+    });
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("local /api/peers/sessions/*, /api/peers/delegations/read, and /api/peers/fleet?refresh=1 enforce guards, passthrough errorCodes, and refresh fleet on approve/409", async () => {
+  const { PeerAdapterClientError } = await import("../../src/server/peers/peer-adapter-client.ts");
+  const fleetCalls: Array<{ force?: boolean } | undefined> = [];
+  const reads: Array<{ peerId: string; sessionId: string }> = [];
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: fixture,
+    send() {},
+    abort() {},
+    async newSession() {},
+    peerFleet: async (options) => {
+      fleetCalls.push(options);
+      return {
+        configured: true,
+        localHostname: "local-box",
+        machines: [],
+        pendingApprovals: [],
+        jobs: [],
+        delegations: [],
+        syncedAt: "2026-12-25T00:00:00.000Z",
+      };
+    },
+    peerDelegateSession: async (input) => {
+      if (input.workspacePath === "/denied") {
+        throw new PeerAdapterClientError("peer_request_failed", "Denied", { status: 403, errorCode: "unregistered_workspace" });
+      }
+      return {
+        sessionId: "del-2",
+        workspaceId: "ws-2",
+        workspacePath: input.workspacePath ?? "/scratch",
+        title: "[委派] Task",
+        status: "running",
+        createdAt: "2026-12-25T00:00:00.000Z",
+      };
+    },
+    peerDelegatedSessionStatus: async (_peerId, sessionId) => ({
+      sessionId,
+      state: "done",
+      summary: "All good",
+      pendingApprovals: [],
+      updatedAt: "2026-12-25T00:00:02.000Z",
+    }),
+    peerAbortDelegatedSession: async () => ({ ok: true, state: "aborted" }),
+    peerApproveDelegatedSession: async (input) => {
+      if (input.requestId === "stale-req") {
+        throw new PeerAdapterClientError("peer_request_failed", "Already resolved", { status: 409, errorCode: "already_resolved" });
+      }
+      return { ok: true };
+    },
+    peerMarkDelegationRead: (peerId, sessionId) => {
+      reads.push({ peerId, sessionId });
+    },
+  }, webRoot);
+  try {
+    const url = new URL(bridge.url);
+    const headers = {
+      Authorization: `Bearer ${url.hash.slice(1)}`,
+      Origin: url.origin,
+      "Content-Type": "application/json",
+    };
+
+    // ?refresh=1 passes { force: true }
+    assert.equal((await fetch(`${url.origin}/api/peers/fleet?refresh=1`, {
+      headers: { Authorization: headers.Authorization },
+    })).status, 200);
+    assert.deepEqual(fleetCalls.at(-1), { force: true });
+
+    // CSRF rejection
+    assert.equal((await fetch(`${url.origin}/api/peers/sessions/delegate`, {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body: JSON.stringify({ peerId: "peer-1", prompt: "go" }),
+    })).status, 403);
+    assert.equal((await fetch(`${url.origin}/api/peers/delegations/read`, {
+      method: "POST",
+      headers: { ...headers, Origin: "https://evil.example" },
+      body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2" }),
+    })).status, 403);
+
+    // 403 unregistered_workspace passthrough from PeerAdapterClientError
+    const deniedRes = await fetch(`${url.origin}/api/peers/sessions/delegate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", workspacePath: "/denied", prompt: "go" }),
+    });
+    assert.equal(deniedRes.status, 403);
+    assert.equal((await deniedRes.json()).errorCode, "unregistered_workspace");
+
+    // 200 delegate
+    assert.equal((await fetch(`${url.origin}/api/peers/sessions/delegate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", prompt: "go" }),
+    })).status, 200);
+
+    // 400 invalid query params on status & 200 valid
+    assert.equal((await fetch(`${url.origin}/api/peers/sessions/status?peerId=..&sessionId=del-2`, {
+      headers: { Authorization: headers.Authorization },
+    })).status, 400);
+    assert.equal((await (await fetch(`${url.origin}/api/peers/sessions/status?peerId=peer-1&sessionId=del-2`, {
+      headers: { Authorization: headers.Authorization },
+    })).json()).state, "done");
+
+    // abort
+    assert.deepEqual(await (await fetch(`${url.origin}/api/peers/sessions/abort`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2" }),
+    })).json(), { ok: true, state: "aborted" });
+
+    // approve refreshes fleet on 200
+    const countBeforeApprove = fleetCalls.length;
+    assert.equal((await fetch(`${url.origin}/api/peers/sessions/approve`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2", approvalKind: "hosted_execute", requestId: "ok-req", allow: true }),
+    })).status, 200);
+    assert.equal(fleetCalls.length, countBeforeApprove + 1);
+    assert.deepEqual(fleetCalls.at(-1), { force: true });
+
+    // approve preserves 409 already_resolved AND refreshes fleet
+    const staleRes = await fetch(`${url.origin}/api/peers/sessions/approve`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2", approvalKind: "hosted_execute", requestId: "stale-req", allow: true }),
+    });
+    assert.equal(staleRes.status, 409);
+    assert.equal((await staleRes.json()).errorCode, "already_resolved");
+    assert.equal(fleetCalls.length, countBeforeApprove + 2);
+    assert.deepEqual(fleetCalls.at(-1), { force: true });
+
+    // delegations/read
+    assert.deepEqual(await (await fetch(`${url.origin}/api/peers/delegations/read`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2" }),
+    })).json(), { ok: true });
+    assert.deepEqual(reads, [{ peerId: "peer-1", sessionId: "del-2" }]);
   } finally {
     await bridge.close();
   }
