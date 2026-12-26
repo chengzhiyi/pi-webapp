@@ -46,7 +46,7 @@ import { parseEmbeddedStageConfig, useEmbeddedStageBridge } from "../peers/embed
 import { PeerDelegateApproval, parsePeerDelegateApproval } from "../peers/PeerDelegateApproval.tsx";
 import { PeerDelegateToolCard, formatDelegationHandbackPrompt } from "../peers/PeerDelegateToolCard.tsx";
 import { RemoteStageHost, type RemoteStageStateUpdate, type RemoteStageTarget } from "../peers/RemoteStageHost.tsx";
-import { RailMachineStrip, UnifiedFleetSidebar, shouldShowMultiMachineChrome } from "../peers/UnifiedFleetSidebar.tsx";
+import { RailMachineStrip, UnifiedFleetSidebar, resolveRemoteNewSessionWorkspaceId, shouldShowMultiMachineChrome } from "../peers/UnifiedFleetSidebar.tsx";
 import type { LayoutInfo, PanelInfo } from "#ui/contract.ts";
 import type { SidebarPanelMetadata } from "#client/workspace/sidebar/contract/slots.ts";
 import { LazyMarkdownText, loadMarkdownText, useMarkdownLabels } from "../conversation/view/markdown-text.tsx";
@@ -319,6 +319,28 @@ export function PiApp() {
       selectionSeq: ++remoteSelectionSeqRef.current,
     });
   }, [closeSidebar, subagentId]);
+  const openRemoteInBrowser = useCallback((peerId: string) => {
+    const isCurrent = resolvedRemoteTarget?.peerId === peerId;
+    void bridge.openPeerStage({
+      peerId,
+      ...(isCurrent && resolvedRemoteTarget?.workspaceId ? { workspaceId: resolvedRemoteTarget.workspaceId } : {}),
+      ...(isCurrent && resolvedRemoteTarget?.sessionId ? { sessionId: resolvedRemoteTarget.sessionId } : {}),
+    })
+      .then((result) => {
+        const parsed = new URL(result.url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+        window.open(parsed.href, "_blank", "noopener,noreferrer");
+      })
+      .catch((cause) => {
+        showToast({
+          key: `open-remote-browser:${peerId}`,
+          tone: "error",
+          message: cause instanceof Error
+            ? cause.message
+            : t("无法在系统浏览器中打开远端工作台", "Could not open remote workbench in system browser"),
+        });
+      });
+  }, [bridge.openPeerStage, resolvedRemoteTarget]);
   const handleRemoteStageStateChange = useCallback((update: RemoteStageStateUpdate) => {
     setActiveRemoteTarget((current) => {
       if (!current || current.peerId !== update.peerId) return current;
@@ -805,9 +827,11 @@ export function PiApp() {
       wide={owner.wide}
       fleet={bridge.fleet}
       activeRemoteTarget={resolvedRemoteTarget}
+      onSelectLocal={() => { clearRemoteTarget(); closeSidebar(); }}
       onSelectRemoteMachine={selectRemoteMachine}
       onSelectRemoteSession={selectRemoteSession}
       onNewRemoteSession={newRemoteSession}
+      onOpenRemoteInBrowser={openRemoteInBrowser}
       onOpenCoordination={multiMachineChrome ? () => setCoordinationOpen(true) : undefined}
       localWorkspaceBrowser={<PiWorkspaceBrowser
       wide={owner.wide}
@@ -832,13 +856,29 @@ export function PiApp() {
     />;
     return options?.fallback ?? null;
   };
+  const activeRemoteMachine = resolvedRemoteTarget
+    ? bridge.fleet.machines.find((machine) => machine.nodeId === resolvedRemoteTarget.peerId)
+    : undefined;
+  const activeRemoteNewSessionWorkspaceId = resolvedRemoteTarget
+    ? resolveRemoteNewSessionWorkspaceId(activeRemoteMachine, resolvedRemoteTarget.workspaceId)
+    : null;
   const renderSlot = (key: string, owner: any) => {
     if (key === "sidebar") return <SidebarRoot
       collapsed={owner.collapsed}
       width={owner.width}
       hideToggle={owner.hideToggle}
-      startSession={() => { void navigate(bridge.newSession).catch(() => {}); }}
-      sessionBusy={navigationBusy || bridge.connection !== "connected" || bridge.session === null}
+      startSession={() => {
+        if (resolvedRemoteTarget) {
+          if (activeRemoteMachine && activeRemoteNewSessionWorkspaceId) {
+            newRemoteSession(activeRemoteMachine.nodeId, activeRemoteNewSessionWorkspaceId);
+          }
+          return;
+        }
+        void navigate(bridge.newSession).catch(() => {});
+      }}
+      sessionBusy={resolvedRemoteTarget
+        ? !activeRemoteNewSessionWorkspaceId
+        : (navigationBusy || bridge.connection !== "connected" || bridge.session === null)}
       toggleSidebar={actions.toggleSidebar}
       selectPanel={() => { clearRemoteTarget(); setPluginsOpen(true); closeSidebar(); }}
       usePanels={usePanels}

@@ -10,8 +10,11 @@ import type { FleetSnapshotView, PeerFleetMachineView, PeerSessionSummary } from
 
 interface UnifiedSidebarExports {
   shouldShowMultiMachineChrome: (fleet: FleetSnapshotView) => boolean;
+  formatMachineDisplayName: (rawName: string) => string;
+  resolveRemoteNewSessionWorkspaceId: (machine: PeerFleetMachineView | undefined, preferredWorkspaceId?: string) => string | null;
   sortFleetMachines: (machines: readonly PeerFleetMachineView[]) => PeerFleetMachineView[];
   filterActiveRemoteSessions: (machine: PeerFleetMachineView, onlyActive: boolean) => PeerSessionSummary[];
+  MachineSwitcherMenu: (props: Record<string, unknown>) => ReactNode;
   UnifiedFleetSidebar: (props: Record<string, unknown>) => ReactNode;
   RailMachineStrip: (props: Record<string, unknown>) => ReactNode;
   createElement: typeof import("react").createElement;
@@ -49,8 +52,11 @@ async function loadUnifiedSidebarModule(): Promise<UnifiedSidebarExports> {
   const entry = [
     `export {`,
     `  shouldShowMultiMachineChrome,`,
+    `  formatMachineDisplayName,`,
+    `  resolveRemoteNewSessionWorkspaceId,`,
     `  sortFleetMachines,`,
     `  filterActiveRemoteSessions,`,
+    `  MachineSwitcherMenu,`,
     `  UnifiedFleetSidebar,`,
     `  RailMachineStrip,`,
     `} from ${JSON.stringify(join(repoRoot, "src/client/peers/UnifiedFleetSidebar.tsx"))};`,
@@ -233,11 +239,54 @@ test("UnifiedFleetSidebar and RailMachineStrip emit zero extra chrome for single
   }
 });
 
-test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, statuses, and badges", async () => {
-  const { UnifiedFleetSidebar, RailMachineStrip, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
+test("formatMachineDisplayName strips .local and .lan suffixes without returning empty", async () => {
+  const { formatMachineDisplayName } = await loadUnifiedSidebarModule();
+  assert.equal(formatMachineDisplayName("wangbodeMac-mini.local"), "wangbodeMac-mini");
+  assert.equal(formatMachineDisplayName("studio-box.LAN"), "studio-box");
+  assert.equal(formatMachineDisplayName("  mac-mini  "), "mac-mini");
+  assert.equal(formatMachineDisplayName(".local"), ".local");
+  assert.equal(formatMachineDisplayName("   "), "");
+});
+
+test("resolveRemoteNewSessionWorkspaceId prefers active available workspace and falls back cleanly", async () => {
+  const { resolveRemoteNewSessionWorkspaceId } = await loadUnifiedSidebarModule();
+  const machine = makeMachine("peer-a", {
+    snapshot: {
+      protocolVersion: 1,
+      piWebappVersion: "0.1.68",
+      embeddedStageSupported: true,
+      hostname: "peer-a.local",
+      workspaces: [
+        { id: "ws-unavail", title: "Gone", path: "/gone", available: false },
+        { id: "ws-1", title: "Alpha", path: "/alpha", available: true },
+        { id: "ws-2", title: "Beta", path: "/beta", available: true },
+      ],
+      sessions: [],
+      pendingApprovals: [],
+      workflowJobs: [],
+      installedPlugins: [],
+    },
+  });
+
+  assert.equal(resolveRemoteNewSessionWorkspaceId(machine, "ws-2"), "ws-2");
+  assert.equal(resolveRemoteNewSessionWorkspaceId(machine, "ws-unavail"), "ws-1");
+  assert.equal(resolveRemoteNewSessionWorkspaceId(machine, undefined), "ws-1");
+  assert.equal(resolveRemoteNewSessionWorkspaceId(makeMachine("peer-off", { online: false }), "ws-1"), null);
+  assert.equal(resolveRemoteNewSessionWorkspaceId(makeMachine("peer-stop", { webappState: "stopped" }), "ws-1"), null);
+});
+
+test("UnifiedFleetSidebar renders compact scope switcher, single-machine workspace view, dropdown menu, and rail strip", async () => {
+  const {
+    UnifiedFleetSidebar,
+    MachineSwitcherMenu,
+    RailMachineStrip,
+    sortFleetMachines,
+    createElement,
+    renderToStaticMarkup,
+  } = await loadUnifiedSidebarModule();
 
   const lanMachine = makeMachine("peer-lan", {
-    name: "mac-mini",
+    name: "mac-mini.local",
     online: true,
     linkType: "lan",
     rttMs: 2.4,
@@ -288,11 +337,11 @@ test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, s
 
   const fleet = makeFleet({
     configured: true,
-    localHostname: "dev-macbook",
+    localHostname: "dev-macbook.local",
     machines: [offlineMachine, stoppedMachine, lanMachine],
     pendingApprovals: [{
       peerId: "peer-lan",
-      peerName: "mac-mini",
+      peerName: "mac-mini.local",
       approvalKind: "interaction",
       requestId: "req-1",
       sessionId: "s-run",
@@ -302,36 +351,78 @@ test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, s
     }],
   });
 
-  const html = renderToStaticMarkup(
+  // Local view: compact switcher shows "本机" and mounts LOCAL_TREE directly without nested machine headers.
+  const localHtml = renderToStaticMarkup(
     createElement(UnifiedFleetSidebar, {
       wide: true,
       fleet,
       activeRemoteTarget: null,
       localWorkspaceBrowser: createElement("div", { "data-local": "browser" }, "LOCAL_TREE"),
+      onSelectLocal: () => {},
       onSelectRemoteMachine: () => {},
       onSelectRemoteSession: () => {},
     }),
   );
 
-  assert.match(html, /机器与工作区/);
-  assert.match(html, /全部/);
-  assert.match(html, /仅活跃/);
-  assert.match(html, /本机 · dev-macbook/);
-  assert.match(html, /LOCAL_TREE/);
-  assert.match(html, /LAN 2ms/);
-  assert.match(html, /P2P 14ms/);
-  assert.match(html, /未启动工作台/);
-  assert.match(html, /Blender job/);
-  assert.match(html, /待确认/);
-  assert.ok(html.indexOf("mac-mini") < html.indexOf("studio-pc"));
-  assert.ok(html.indexOf("studio-pc") < html.indexOf("dormant-box"));
-  assert.doesNotMatch(html, /Should Stay Collapsed/);
+  assert.doesNotMatch(localHtml, /机器与工作区/);
+  assert.match(localHtml, /data-machine-switcher=""/);
+  assert.match(localHtml, />本机</);
+  assert.match(localHtml, /LOCAL_TREE/);
+  assert.match(localHtml, /activityStrip/);
+  assert.match(localHtml, /待确认/);
+  assert.doesNotMatch(localHtml, /Blender job/);
+  assert.doesNotMatch(localHtml, /Should Stay Collapsed/);
 
-  // Quiet fleet (no pending approvals, no active remote sessions) omits the activity strip.
+  // Remote view: switcher strips .local suffix and renders flat 2-level remote workspaces & sessions.
+  const remoteHtml = renderToStaticMarkup(
+    createElement(UnifiedFleetSidebar, {
+      wide: true,
+      fleet,
+      activeRemoteTarget: { peerId: "peer-lan" },
+      localWorkspaceBrowser: createElement("div", { "data-local": "browser" }, "LOCAL_TREE"),
+      onSelectLocal: () => {},
+      onSelectRemoteMachine: () => {},
+      onSelectRemoteSession: () => {},
+    }),
+  );
+
+  assert.match(remoteHtml, />mac-mini</);
+  assert.match(remoteHtml, />工作区</);
+  assert.match(remoteHtml, /全部/);
+  assert.match(remoteHtml, /仅活跃/);
+  assert.match(remoteHtml, /Render Farm/);
+  assert.match(remoteHtml, /Blender job/);
+  assert.doesNotMatch(remoteHtml, /LOCAL_TREE/);
+
+  // Switcher menu lists local (with clean hostname subtitle) + sorted peers with statuses, latencies, and external-open button.
+  const menuHtml = renderToStaticMarkup(
+    createElement(MachineSwitcherMenu, {
+      fleet,
+      sortedMachines: sortFleetMachines(fleet.machines),
+      activePeerId: null,
+      locale: "zh",
+      onSelectLocal: () => {},
+      onSelectRemoteMachine: () => {},
+      onOpenRemoteInBrowser: () => {},
+      onOpenCoordination: () => {},
+      onClose: () => {},
+    }),
+  );
+
+  assert.match(menuHtml, />本机</);
+  assert.match(menuHtml, />dev-macbook</);
+  assert.match(menuHtml, /未启动工作台/);
+  assert.match(menuHtml, /离线/);
+  assert.match(menuHtml, /在系统浏览器中打开 mac-mini/);
+  assert.match(menuHtml, /多机协作中心/);
+  assert.ok(menuHtml.indexOf("mac-mini") < menuHtml.indexOf("studio-pc"));
+  assert.ok(menuHtml.indexOf("studio-pc") < menuHtml.indexOf("dormant-box"));
+
+  // Quiet fleet (no pending approvals, no active remote sessions) omits the activity strip and shows latency in menu.
   const quietFleet = makeFleet({
     configured: true,
     localHostname: "dev-macbook",
-    machines: [makeMachine("peer-quiet", { name: "quiet-box", online: true, linkType: "direct", rttMs: 9 })],
+    machines: [makeMachine("peer-quiet", { name: "quiet-box.local", online: true, linkType: "direct", rttMs: 9 })],
   });
   const quietHtml = renderToStaticMarkup(
     createElement(UnifiedFleetSidebar, {
@@ -344,6 +435,19 @@ test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, s
     }),
   );
   assert.doesNotMatch(quietHtml, /activityStrip/);
+
+  const quietMenuHtml = renderToStaticMarkup(
+    createElement(MachineSwitcherMenu, {
+      fleet: quietFleet,
+      sortedMachines: sortFleetMachines(quietFleet.machines),
+      activePeerId: null,
+      locale: "zh",
+      onSelectLocal: () => {},
+      onSelectRemoteMachine: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.match(quietMenuHtml, /P2P 9ms/);
 
   // Rail strip shows local + online peers with 2-char badges, omitting offline peers.
   const railHtml = renderToStaticMarkup(
@@ -361,7 +465,7 @@ test("UnifiedFleetSidebar and RailMachineStrip render multi-machine hierarchy, s
 });
 
 test("non-running online peers with stale active snapshots hide activity strip and preserve warning/error dots", async () => {
-  const { UnifiedFleetSidebar, RailMachineStrip, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
+  const { UnifiedFleetSidebar, MachineSwitcherMenu, RailMachineStrip, sortFleetMachines, createElement, renderToStaticMarkup } = await loadUnifiedSidebarModule();
 
   for (const { state, expectedDot } of [
     { state: "stopped" as const, expectedDot: "warning" },
@@ -396,7 +500,7 @@ test("non-running online peers with stale active snapshots hide activity strip a
       createElement(UnifiedFleetSidebar, {
         wide: true,
         fleet,
-        activeRemoteTarget: null,
+        activeRemoteTarget: { peerId: stalePeer.nodeId },
         localWorkspaceBrowser: createElement("div", null, "LOCAL"),
         onSelectRemoteMachine: () => {},
         onSelectRemoteSession: () => {},
@@ -406,6 +510,19 @@ test("non-running online peers with stale active snapshots hide activity strip a
     assert.doesNotMatch(html, /Stale Running Session/, `state=${state} must not render stale session row`);
     assert.doesNotMatch(html, /data-state="ongoing"/, `state=${state} must not mask state with ongoing matrix`);
     assert.match(html, new RegExp(`data-state="${expectedDot}"`), `state=${state} must keep ${expectedDot} dot`);
+
+    const menuHtml = renderToStaticMarkup(
+      createElement(MachineSwitcherMenu, {
+        fleet,
+        sortedMachines: sortFleetMachines(fleet.machines),
+        activePeerId: null,
+        locale: "zh",
+        onSelectLocal: () => {},
+        onSelectRemoteMachine: () => {},
+        onClose: () => {},
+      }),
+    );
+    assert.match(menuHtml, new RegExp(`data-state="${expectedDot}"`), `menu state=${state} must keep ${expectedDot} dot`);
 
     const railHtml = renderToStaticMarkup(
       createElement(RailMachineStrip, {
