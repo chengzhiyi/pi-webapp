@@ -153,11 +153,13 @@ test("shouldShowMultiMachineChrome stays false unless configured and at least on
   );
 });
 
-test("sortFleetMachines orders online before offline, ascending rttMs (undefined last), tie-breaking by name", async () => {
+test("sortFleetMachines orders running before legacy/stopped/offline, ascending rttMs (undefined last), tie-breaking by name", async () => {
   const { sortFleetMachines } = await loadUnifiedSidebarModule();
 
   const input = [
     makeMachine("off-b", { name: "zeta-box", online: false, rttMs: 1 }),
+    makeMachine("stop-fast", { name: "fast-stopped", online: true, webappState: "stopped", rttMs: 1 }),
+    makeMachine("legacy-fast", { name: "fast-legacy", online: true, webappState: "legacy", rttMs: 1 }),
     makeMachine("on-undef-b", { name: "bravo", online: true, rttMs: undefined }),
     makeMachine("on-14", { name: "studio-mac", online: true, rttMs: 14 }),
     makeMachine("on-2-b", { name: "beta-mini", online: true, rttMs: 2 }),
@@ -170,7 +172,7 @@ test("sortFleetMachines orders online before offline, ascending rttMs (undefined
   const sorted = sortFleetMachines(input);
   assert.deepEqual(
     sorted.map((m: PeerFleetMachineView) => m.nodeId),
-    ["on-2-a", "on-2-b", "on-14", "on-undef-a", "on-undef-b", "off-b", "off-a"],
+    ["on-2-a", "on-2-b", "on-14", "on-undef-a", "on-undef-b", "legacy-fast", "stop-fast", "off-b", "off-a"],
   );
   assert.deepEqual(input.map((m) => m.nodeId), snapshot, "must not mutate input array");
 });

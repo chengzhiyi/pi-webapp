@@ -74,10 +74,13 @@
 
 .switcherMenu {
   position: fixed;
-  z-index: 80;
+  z-index: 1100;
   max-width: 296px;
   padding: 4px;
+  border: 0;
   box-sizing: border-box;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
 }
 
 .menuList {
@@ -376,9 +379,16 @@
 }
 
 .workspaceHeaderRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
+  border-radius: var(--dsw-radius-md);
+}
+
+.workspaceHeaderRow:hover,
+.workspaceHeaderRow:focus-within {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .workspaceHeader {
@@ -400,8 +410,6 @@
   cursor: pointer;
 }
 
-.workspaceHeader:hover,
-.workspaceAction:hover,
 .sessionRow:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -429,12 +437,32 @@
   justify-content: center;
   width: 26px;
   height: 26px;
+  margin-right: 2px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms var(--ds-ease-in-out);
+}
+
+.workspaceHeaderRow:hover .workspaceAction,
+.workspaceHeaderRow:focus-within .workspaceAction {
+  opacity: 1;
+}
+
+.workspaceAction:hover,
+.workspaceAction:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .workspaceAction {
+    opacity: 1;
+  }
 }
 
 .sessionList {
