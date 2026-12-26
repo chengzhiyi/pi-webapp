@@ -14,7 +14,7 @@ export interface HostedFileHandler {
 }
 /** JSON-only browser API. The server resolves cwd/workspace from authenticated session access. */
 export interface HostedContribution {
-  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean };
+  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean; hidden?: boolean };
   panels: string[]; artifactTools: string[]; toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
   fileHandlers?: HostedFileHandler[];
@@ -74,6 +74,12 @@ export interface HostedPluginCard {
   frameAllow?: string[];
   /** True when this enabled plugin declares and is granted the `selection.references` capability. */
   selectionReferences?: boolean;
+  /** True when this enabled plugin declares `ui.overlay` for persistent companion overlay mounting. */
+  overlay?: boolean;
+  /** True when this enabled plugin declares `session.events` for read-only sanitized session activity streams. */
+  sessionEvents?: boolean;
+  /** True when this enabled plugin declares `voice.broker` for host-mediated voice capabilities. */
+  voiceBroker?: boolean;
 }
 /** A plugin asked to lift a background session's read-only restriction; only the user can answer. */
 export interface HostedExecuteApproval { id: string; pluginId: string; sessionId: string; title: string }
@@ -92,7 +98,7 @@ export interface HostedActionInput {
   viewToken?: string; mountId?: string;
 }
 export interface HostedMount {
-  kind: "controller" | "workspace" | "editor" | "tool"; sessionId: string;
+  kind: "controller" | "workspace" | "editor" | "tool" | "overlay"; sessionId: string;
   locale: "zh" | "en"; theme: "light" | "dark"; contentId?: string;
   /** Optional workspace-relative path when this view was opened directly for a workspace file. */
   filePath?: string;

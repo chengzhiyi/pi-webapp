@@ -38,7 +38,7 @@ import { buildPeerHostSnapshot, executeApprovalToPeerApproval, filterRemotePendi
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { builtinAgentTools, hashWorkspaceInputFile, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
+import { builtinAgentTools, createHubPeerAccessPolicy, hashWorkspaceInputFile, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { WebPluginCatalog } from "../plugins/registry/web-plugins.ts";
@@ -118,6 +118,8 @@ interface SharedState {
   tools?: ToolDiagnostics;
   hosted?: HostedPluginIntegration;
   hostedPolicies?: Map<string, HostedPluginPolicy>;
+  sessionActivity?: import("../plugins/hosted/capabilities/session-activity.ts").SessionActivityBus;
+  voiceBroker?: import("../plugins/hosted/capabilities/voice.ts").VoiceBrokerService;
   hostedApprovals?: ExecuteApprovals;
   peerAdapter?: PeerAdapterClient;
   peerTrust?: PeerTrustStore;
@@ -695,6 +697,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       remoteJobsRoot,
       remoteCasRoot,
       localHostname: hostname(),
+      peerAccessPolicy: createHubPeerAccessPolicy(),
       sessions: () => shared.workspaceSessions,
       activeWorkspace: () => shared.workspaceSessions?.path ?? null,
       trustedScope,
@@ -708,12 +711,22 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
       invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
       isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false,
+      getLoopbackOrigin: () => {
+        const u = shared.bridge?.url;
+        if (!u) return null;
+        try { return new URL(u).origin; } catch { return null; }
+      },
     });
     const hostedPolicies = new Map([...DEFAULT_POLICIES, ...dev.policies]);
     shared.peerAdapter = hostedCaps.peerAdapter;
     shared.workflowJobs = hostedCaps.workflowJobs;
     shared.hostedApprovals = hostedCaps.approvals;
     shared.hostedPolicies = hostedPolicies;
+    shared.sessionActivity = hostedCaps.sessionActivity;
+    shared.voiceBroker = hostedCaps.voiceBroker;
+    hostedCaps.sessionActivity.subscribe((event) => {
+      shared.bridge?.publish({ type: "session_activity", event });
+    });
     shared.hosted = new HostedPluginIntegration({
       root: hostedRoot,
       ...(dev.enabled ? { dev, devStatusPath: hostedDevStatusPath(getAgentDir()) } : {}),
@@ -1090,7 +1103,13 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               ...(peerConfigured ? { peers: peerToolDeps(), delegated } : {}),
             });
           }, { adapter: shared.hosted!.adapter, scope: trustedScope }, {
-            onSessionClosed: (sessionId) => { shared.peerTrust?.clearSession(sessionId); },
+            onSessionClosed: (sessionId) => {
+              shared.peerTrust?.clearSession(sessionId);
+              shared.sessionActivity?.forget(sessionId);
+            },
+            onSessionActivity: (sessionId, activity) => {
+              shared.sessionActivity?.record(sessionId, activity);
+            },
           });
           if (retained) await shared.workspaceSessions.open(retained.path, { sessionManager: retained.sessionManager });
           shared.sideChats ??= new SideChatManager({
@@ -1175,7 +1194,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           });
           shared.fleetCoordinator?.close();
           shared.fleetCoordinator = new FleetCoordinator({
-            peerAdapter: shared.peerAdapter ?? new PeerAdapterClient(),
+            peerAdapter: shared.peerAdapter ?? new PeerAdapterClient({ accessPolicy: createHubPeerAccessPolicy() }),
             localHostname,
             localJobs: () => shared.workflowJobs?.list() ?? [],
             syncRemoteJobs: () => shared.workflowJobs?.syncActiveRemoteJobs() ?? Promise.resolve(),
@@ -1183,6 +1202,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           });
           const host: BridgeHost = {
             hosted: shared.hosted?.handlers,
+            consumeVoiceRelayTicket: ticket => shared.voiceBroker?.consumeRelayTicket(ticket) ?? null,
             peerHostSnapshot: () => buildPeerHostSnapshot({
               piWebappVersion: hostVersion,
               hostname: localHostname,

@@ -128,6 +128,12 @@
   gap: 10px;
 }
 
+.pi-hub-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .pi-hub-section h3 {
   margin: 0;
   font-size: 14px;
@@ -269,6 +275,7 @@
   font: inherit;
   font-size: 13px;
   line-height: 18px;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -322,6 +329,10 @@
   width: fit-content;
   cursor: pointer;
   user-select: none;
+}
+
+.pi-hub-revoked-list {
+  margin-top: 10px;
 }
 
 .pi-hub-field {
@@ -413,6 +424,10 @@
   border: 1px solid var(--dsw-alias-border-l3);
   border-radius: 14px;
   background: var(--dsw-alias-bg-base);
+}
+
+.pi-hub-item-card-disabled .pi-hub-item-main {
+  opacity: 0.62;
 }
 
 .pi-hub-item-row {

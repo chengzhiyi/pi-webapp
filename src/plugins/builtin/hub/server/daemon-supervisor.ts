@@ -64,6 +64,7 @@ export interface HubDaemonSupervisorOptions {
 type BridgeProbeResult =
   | { kind: "free" }
   | { kind: "pi_link"; machineId: string; machineName: string; irohNodeId: string; hubUrl: string }
+  | { kind: "auth_rejected"; detail: string | null }
   | { kind: "occupied" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -247,6 +248,14 @@ export class HubDaemonSupervisor {
         this.error = null;
         return this.snapshot();
       }
+      if (probe.kind === "auth_rejected") {
+        this.clearTimers();
+        this.mode = "none";
+        this.state = "error";
+        this.bridgeReachable = false;
+        this.error = this.bridgeAuthRejectedMessage(probe.detail);
+        return this.snapshot();
+      }
       this.clearTimers();
       this.mode = "none";
       this.state = "port_conflict";
@@ -279,11 +288,14 @@ export class HubDaemonSupervisor {
     if (typeof targetMachineId !== "string" || !UUID_RE.test(targetMachineId)) {
       throw new Error("Invalid target machine ID");
     }
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    const authHeader = await this.readBridgeAuthHeader();
+    if (authHeader) headers.authorization = authHeader;
     let response: Response;
     try {
       response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/open`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ target_machine_id: targetMachineId }),
         signal: AbortSignal.timeout(this.openTimeoutMs),
       });
@@ -366,6 +378,11 @@ export class HubDaemonSupervisor {
     return `本地桥接端口 ${this.bridgePort} 已被其他实例占用`;
   }
 
+  private bridgeAuthRejectedMessage(detail: string | null): string {
+    const suffix = detail ? `（${this.redact(detail)}）` : "";
+    return `本地桥接端口 ${this.bridgePort} 鉴权失败${suffix}，请重启本机 pi-link 后重试`;
+  }
+
   private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.opChain.then(fn, fn);
     this.opChain = next.then(() => undefined, () => undefined);
@@ -387,15 +404,70 @@ export class HubDaemonSupervisor {
     return this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
   }
 
+  private isLoopbackMatchingBridgePort(rawUrl: string): boolean {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== "http:" || parsed.username || parsed.password) return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") return false;
+      const port = parsed.port ? Number(parsed.port) : 80;
+      return port === this.bridgePort;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readBridgeAuthHeader(): Promise<string | null> {
+    const envUrl = this.env.PI_PEER_ADAPTER_URL?.trim();
+    if (envUrl) {
+      if (!this.isLoopbackMatchingBridgePort(envUrl)) return null;
+      const envToken = this.env.PI_PEER_ADAPTER_TOKEN?.trim();
+      return envToken ? `Bearer ${envToken}` : null;
+    }
+    const discoveryPath = this.env.PI_PEER_ADAPTER_FILE?.trim()
+      || join(this.resolveAgentDir(), "pi-web", "peer-adapter.json");
+    try {
+      const raw = await readFile(discoveryPath, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed) || typeof parsed.url !== "string" || typeof parsed.token !== "string") {
+        return null;
+      }
+      if (!this.isLoopbackMatchingBridgePort(parsed.url)) return null;
+      const token = parsed.token.trim();
+      return token ? `Bearer ${token}` : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async probeBridge(): Promise<BridgeProbeResult> {
+    const headers: Record<string, string> = {};
+    const authHeader = await this.readBridgeAuthHeader();
+    if (authHeader) headers.authorization = authHeader;
     let response: Response;
     try {
       response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/status`, {
         method: "GET",
+        headers,
         signal: AbortSignal.timeout(this.probeTimeoutMs),
       });
     } catch (error) {
       return isConnectionRefused(error) ? { kind: "free" } : { kind: "occupied" };
+    }
+    if (response.status === 401 || response.status === 403) {
+      let detail: string | null = null;
+      const text = await response.text().catch(() => "");
+      if (text) {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (isRecord(parsed) && typeof parsed.error === "string" && parsed.error.trim()) {
+            detail = parsed.error.trim();
+          }
+        } catch {
+          detail = text.trim().slice(0, 160) || null;
+        }
+      }
+      return { kind: "auth_rejected", detail };
     }
     if (!response.ok) return { kind: "occupied" };
     let payload: unknown;
@@ -454,6 +526,14 @@ export class HubDaemonSupervisor {
       this.state = "port_conflict";
       this.bridgeReachable = false;
       this.error = this.portConflictMessage();
+      return this.snapshot();
+    }
+
+    if (probe.kind === "auth_rejected") {
+      this.mode = "none";
+      this.state = "error";
+      this.bridgeReachable = false;
+      this.error = this.bridgeAuthRejectedMessage(probe.detail);
       return this.snapshot();
     }
 
@@ -533,6 +613,7 @@ export class HubDaemonSupervisor {
       this.handleUnexpectedExit(target, gen, code, signal);
     });
 
+    let lastAuthRejectedDetail: string | null | undefined;
     const deadline = Date.now() + this.readyTimeoutMs;
     while (Date.now() < deadline) {
       if (this.generation !== gen || !this.desired) {
@@ -560,6 +641,11 @@ export class HubDaemonSupervisor {
         await this.terminateManagedChild();
         this.childStarting = false;
         return this.snapshot();
+      }
+      if (probe.kind === "auth_rejected") {
+        lastAuthRejectedDetail = probe.detail;
+      } else {
+        lastAuthRejectedDetail = undefined;
       }
       if (probe.kind === "pi_link") {
         if (probe.machineId.toLowerCase() === target.machineId.toLowerCase()) {
@@ -592,7 +678,10 @@ export class HubDaemonSupervisor {
     this.mode = "none";
     this.state = "error";
     this.bridgeReachable = false;
-    this.error = `pi-link daemon did not become reachable on port ${this.bridgePort} in time`;
+    this.error =
+      lastAuthRejectedDetail !== undefined
+        ? this.bridgeAuthRejectedMessage(lastAuthRejectedDetail)
+        : `pi-link daemon did not become reachable on port ${this.bridgePort} in time`;
     return this.snapshot();
   }
 

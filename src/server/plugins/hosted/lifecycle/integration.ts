@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
+import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "../views/views.ts";
 import type { HostedBridgeHandlers } from "../views/routes.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
 import { frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "../catalog/plugin-policies.ts";
-import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "../views/frame-csp.ts";
+import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsVoiceBroker, manifestRequestsWasm } from "../views/frame-csp.ts";
 import { decodeWorkspaceAssetSegments, parseWorkspaceAssetRoute, parseWorkspacePosterPath } from "../views/workspace-asset.ts";
 import { toToolResult } from "../runtime/tool-result.ts";
 import type { ExecuteApprovals } from "../capabilities/execute-approvals.ts";
@@ -209,17 +210,19 @@ export class HostedPluginIntegration {
         if (!asset) return null;
         if (asset.mime === "image/svg+xml") return { bytes: asset.bytes, mime: asset.mime, csp: HOSTED_SVG_ASSET_CSP };
         const policy = this.trusted.get(asset.pluginId);
+        const servedManifest = this.manager.servedManifest(asset.pluginId);
         // Both the reviewed host policy and the served package must ask for WebAssembly.
-        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(servedManifest);
         const media = Boolean(policy?.browser?.media);
+        const voiceRealtime = manifestRequestsVoiceBroker(servedManifest);
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
-        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
+        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(servedManifest, s));
         const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
         const servicePorts = frames.length ? this.options.capabilities?.jobs?.servicePortsForPlugin?.(asset.pluginId) ?? [] : [];
         return {
           bytes: asset.bytes,
           mime: asset.mime,
-          csp: hostedFrameCsp({ wasm, media, frames }),
+          csp: hostedFrameCsp({ wasm, media, frames, voiceRealtime }),
           ...(servicePorts.length ? { servicePorts } : {}),
         };
       },
@@ -589,6 +592,9 @@ export class HostedPluginIntegration {
         && manifestCaps.includes("panels")
         && policy.contribution.panels.length > 0,
       );
+      const overlay = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(UI_OVERLAY_CAPABILITY) && doc.document);
+      const sessionEvents = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(SESSION_EVENTS_CAPABILITY));
+      const voiceBroker = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(VOICE_BROKER_CAPABILITY));
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
       const viewCoord = this.views.get(p.id);
@@ -628,6 +634,9 @@ export class HostedPluginIntegration {
           contribution: structuredClone(policy.contribution),
           ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
           ...(selectionReferences ? { selectionReferences: true } : {}),
+          ...(overlay ? { overlay: true } : {}),
+          ...(sessionEvents ? { sessionEvents: true } : {}),
+          ...(voiceBroker ? { voiceBroker: true } : {}),
         } : {}),
       };
     }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };

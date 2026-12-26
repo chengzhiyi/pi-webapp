@@ -7,10 +7,12 @@ import { workspaceSessionsHost } from "./workspace-sessions-host.ts";
 import { HostedJobRunner } from "./jobs.ts";
 import { WorkspaceAssetService } from "#server/assets/workspace-asset-service.ts";
 import { WorkflowJobService } from "#server/assets/workflow-job-service.ts";
-import { PeerAdapterClient } from "#server/peers/peer-adapter-client.ts";
+import { PeerAdapterClient, type PeerAccessPolicy } from "#server/peers/peer-adapter-client.ts";
 import { DEFAULT_POLICIES } from "../catalog/official-catalog.ts";
 import type { WorkflowJobsPolicy } from "../catalog/plugin-policies.ts";
 import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
+import { SessionActivityBus } from "./session-activity.ts";
+import { VoiceBrokerService, type VoiceModelRuntimeAuth } from "./voice.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
 export interface HostedCapabilityWiring {
@@ -40,6 +42,12 @@ export interface HostedCapabilityWiring {
   workflowJobPolicy?(pluginId: string): WorkflowJobsPolicy | undefined;
   /** Known reviewed plugin ids for resolving adopted service ownership in `HostedJobRunner`. */
   pluginIds?(): Iterable<string>;
+  /** Optional fallback ModelRuntime resolver when no SDK workspace session is active yet. */
+  getModelRuntime?(): Promise<VoiceModelRuntimeAuth | null>;
+  /** Loopback HTTP origin of the local bridge for zero-key realtime WS relays (e.g. `google-vertex`). */
+  getLoopbackOrigin?(): string | null;
+  /** Optional local access policy controlling master Remote Link switch and per-machine enablement. */
+  peerAccessPolicy?: PeerAccessPolicy;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -50,6 +58,8 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
   approvals: ExecuteApprovals;
   peerAdapter: PeerAdapterClient;
   workflowJobs: WorkflowJobService;
+  sessionActivity: SessionActivityBus;
+  voiceBroker: VoiceBrokerService;
 } {
   const approvals = new ExecuteApprovals({ describe: wiring.sessionTitle, changed: wiring.changed });
   const need = () => { const s = wiring.sessions(); if (!s) throw Object.assign(new Error("Workspace sessions are not available yet"), { code: "sessions_unavailable", status: 503 }); return s; };
@@ -62,7 +72,9 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     releaseDetached: async id => { approvals.forget(id); await need().releaseDetached(id); },
     detachedEvents: (...a) => need().detachedEvents(...a),
   };
-  const peerAdapter = new PeerAdapterClient();
+  const peerAdapter = new PeerAdapterClient(
+    wiring.peerAccessPolicy ? { accessPolicy: wiring.peerAccessPolicy } : {},
+  );
   const remoteCasRoot = wiring.remoteCasRoot ?? (wiring.remoteJobsRoot ? join(wiring.remoteJobsRoot, "_cas") : undefined);
   const assets = new WorkspaceAssetService({
     peerAdapter,
@@ -86,14 +98,27 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
       return wiring.invokePluginAction(pluginId, scope, action, params, signal);
     },
   });
+  const sessionActivity = new SessionActivityBus();
+  const voiceBroker = new VoiceBrokerService({
+    getModelRuntime: async () => {
+      const fromSessions = await wiring.sessions()?.getActiveModelRuntime();
+      if (fromSessions) return fromSessions;
+      return (await wiring.getModelRuntime?.()) ?? null;
+    },
+    ...(wiring.getLoopbackOrigin ? { getLoopbackOrigin: wiring.getLoopbackOrigin } : {}),
+  });
   return {
     approvals,
     peerAdapter,
     workflowJobs,
+    sessionActivity,
+    voiceBroker,
     capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
       assets,
       workflowJobs,
       peerAdapter,
+      sessionActivity,
+      voice: voiceBroker,
       // Inert unless a reviewed policy names a toolchain; installs on first use, not at startup.
       jobs: new HostedJobRunner({
         root: join(wiring.root, "toolchains"),

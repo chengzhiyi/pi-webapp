@@ -675,23 +675,32 @@ test("dual-instance E2E embeds remote stage with CSP rewrite, nested hosted fram
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(hostBridge.url);
 
-      // Unified sidebar renders both local machine and remote machine with workspaces & sessions.
+      // Scope-switcher sidebar starts on local view with zero nested machine chrome.
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
-      await expect(page.locator('section[aria-label="本机 · macbook-local"]')).toBeVisible();
-      const remoteSection = page.locator(`section[aria-label="${PEER_NAME}"]`).filter({ hasText: "Remote workspace" });
-      await expect(remoteSection).toBeVisible();
-      await expect(remoteSection.getByText("Remote workspace", { exact: true })).toBeVisible();
-      await expect(remoteSection.getByRole("button", { name: "Alpha session" })).toBeVisible();
-      await expect(remoteSection.getByRole("button", { name: "Beta session" })).toBeVisible();
+      const switcher = page.locator("[data-machine-switcher]");
+      await expect(switcher).toBeVisible();
+      await expect(switcher).toContainText("本机");
+      await expect(page.getByText("机器与工作区", { exact: true })).toHaveCount(0);
 
-      // Click Alpha session -> mounts RemoteStageHost with Safety Banner, embedded remoteBridge, and nested hosted frame.
-      await remoteSection.getByRole("button", { name: "Alpha session" }).click();
+      // Open machine switcher dropdown -> switch to remote machine.
+      await switcher.click();
+      const switcherMenu = page.getByRole("menu", { name: "切换机器" });
+      await expect(switcherMenu).toBeVisible();
+      await expect(switcherMenu.getByRole("menuitemradio", { name: /本机/ })).toHaveAttribute("aria-checked", "true");
+      await expect(switcherMenu.getByRole("button", { name: `在系统浏览器中打开 ${PEER_NAME}` })).toBeVisible();
+      await switcherMenu.getByRole("menuitemradio", { name: new RegExp(PEER_NAME) }).click();
 
-      const stageSection = page.locator(`section[aria-label="${PEER_NAME}"]`).filter({ hasText: "文件与终端执行于远端磁盘" });
+      // Sidebar switches to flat 2-level remote workspaces & sessions; right stage renders with NO top safety banner.
+      await expect(switcher).toContainText(PEER_NAME);
+      const remoteBrowser = page.locator('section[aria-label="工作区"]');
+      await expect(remoteBrowser).toBeVisible();
+      await expect(remoteBrowser.getByText("Remote workspace", { exact: true })).toBeVisible();
+      await expect(remoteBrowser.getByRole("button", { name: "Alpha session" })).toBeVisible();
+      await expect(remoteBrowser.getByRole("button", { name: "Beta session" })).toBeVisible();
+
+      const stageSection = page.locator(`section[data-remote-stage="${PEER_ID}"]`);
       await expect(stageSection).toBeVisible();
-      await expect(stageSection.getByText(PEER_NAME, { exact: true })).toBeVisible();
-      await expect(stageSection.getByText("文件与终端执行于远端磁盘", { exact: true })).toBeVisible();
-      await expect(stageSection.getByRole("button", { name: "返回本机", exact: true })).toBeVisible();
+      await expect(page.getByText("文件与终端执行于远端磁盘")).toHaveCount(0);
       await expect(page.getByText("远端机器 pi-webapp 版本较旧")).toHaveCount(0);
 
       const remoteIframe = page.locator(`iframe[data-peer-id="${PEER_ID}"]`);
@@ -718,20 +727,23 @@ test("dual-instance E2E embeds remote stage with CSP rewrite, nested hosted fram
       expect(adapter.getStageOpenCount()).toBe(1);
 
       // Click second remote session -> switches via postMessage with zero iframe reload.
-      await remoteSection.getByRole("button", { name: "Beta session" }).click();
+      await remoteBrowser.getByRole("button", { name: "Beta session" }).click();
       await expect(remoteFrame.getByText("Beta remote message", { exact: true })).toBeVisible();
       await expect(remoteFrame.getByText("Alpha remote message", { exact: true })).toHaveCount(0);
       expect(await page.evaluate(() => (window as unknown as { __remoteStageLoads: number }).__remoteStageLoads)).toBe(1);
       expect(adapter.getStageOpenCount()).toBe(1);
 
-      // Click [返回本机] -> immediately returns to local conversation canvas.
-      await stageSection.getByRole("button", { name: "返回本机", exact: true }).click();
+      // Switch back to local via compact machine switcher -> immediately returns to local conversation canvas.
+      await switcher.click();
+      await page.getByRole("menu", { name: "切换机器" }).getByRole("menuitemradio", { name: /本机/ }).click();
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
+      await expect(switcher).toContainText("本机");
       await expect(stageSection).toBeHidden();
       expect(await page.evaluate(() => (window as unknown as { __remoteStageLoads: number }).__remoteStageLoads)).toBe(1);
 
-      // Click back into mac-mini-test -> reuses warm iframe with zero reload and preserves Beta session.
-      await remoteSection.getByRole("button", { name: new RegExp(`^${PEER_NAME}`) }).click();
+      // Switch back into mac-mini-test -> reuses warm iframe with zero reload and preserves Beta session.
+      await switcher.click();
+      await page.getByRole("menu", { name: "切换机器" }).getByRole("menuitemradio", { name: new RegExp(PEER_NAME) }).click();
       await expect(stageSection).toBeVisible();
       await expect(remoteFrame.getByText("Beta remote message", { exact: true })).toBeVisible();
       expect(await page.evaluate(() => (window as unknown as { __remoteStageLoads: number }).__remoteStageLoads)).toBe(1);

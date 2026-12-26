@@ -287,9 +287,15 @@ test("hub client renders logged-out, authorizing, authenticated, and revoked vie
     assert.match(authenticatedHtml, /统一模型网关/);
     assert.match(authenticatedHtml, /即将支持/);
     assert.match(authenticatedHtml, /studio-mac/);
-    assert.match(authenticatedHtml, /打开工作台/);
-    assert.match(authenticatedHtml, /disabled=""[^>]*title="这是当前机器"/);
-    assert.match(authenticatedHtml, /<button[^>]*class="pi-hub-btn pi-hub-btn-sm"[^>]*type="button"[^>]*>打开工作台<\/button>/);
+    assert.match(authenticatedHtml, /我的机器 <span>2<\/span>/);
+    const currentRowChunk = authenticatedHtml.slice(
+      authenticatedHtml.indexOf("this-mac"),
+      authenticatedHtml.indexOf("studio-mac"),
+    );
+    assert.doesNotMatch(currentRowChunk, /打开工作台/);
+    const remoteRowChunk = authenticatedHtml.slice(authenticatedHtml.indexOf("studio-mac"));
+    assert.match(remoteRowChunk, /<button[^>]*class="pi-hub-btn pi-hub-btn-sm"[^>]*type="button"[^>]*>打开工作台<\/button>/);
+    assert.match(remoteRowChunk, /在浏览器打开/);
 
     const modelGatewayOnHtml = renderToStaticMarkup(
       createElement(
@@ -330,7 +336,99 @@ test("hub client renders logged-out, authorizing, authenticated, and revoked vie
     assert.match(modelGatewayOnHtml, /已开通/);
     assert.match(modelGatewayOnHtml, /port busy/);
     assert.match(modelGatewayOnHtml, /重试/);
-    assert.match(modelGatewayOnHtml, /disabled=""[^>]*title="该机器已被吊销"/);
+    assert.match(modelGatewayOnHtml, /我的机器 <span>0<\/span>/);
+    assert.match(modelGatewayOnHtml, /<summary>已吊销机器 \(1\)<\/summary>/);
+    const revokedChunk = modelGatewayOnHtml.slice(modelGatewayOnHtml.indexOf("old-laptop"));
+    assert.match(revokedChunk, />已吊销</);
+    assert.doesNotMatch(revokedChunk, /打开工作台/);
+    assert.doesNotMatch(revokedChunk, /在浏览器打开/);
+
+    const offlineStaleRunningHtml = renderToStaticMarkup(
+      createElement(
+        HubSettingsView,
+        viewProps(baseStatus({
+          authState: "authenticated",
+          user: {
+            id: "u1",
+            email: "dev@example.com",
+            displayName: "Dev",
+            planTier: "free",
+            createdAt: "2026-12-20T00:00:00Z",
+          },
+          capabilities: {
+            remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+            modelGateway: { enabled: false, baseUrl: null },
+          },
+          daemon: { state: "running", pid: null, exposure: "ready", bridgeReachable: true, error: null },
+          machines: [
+            {
+              id: "m-offline",
+              name: "mac-mini",
+              os: "macos",
+              arch: "aarch64",
+              hostname: "mac-mini.local",
+              online: false,
+              piWebappRunning: true,
+              piWebappVersion: "0.1.68",
+              lastSeenAt: "2026-12-25T17:52:44Z",
+              revokedAt: null,
+              tags: [],
+              isCurrent: false,
+            },
+          ],
+        })),
+      ),
+    );
+    const machineListChunk = offlineStaleRunningHtml.slice(offlineStaleRunningHtml.indexOf("mac-mini"));
+    assert.match(machineListChunk, />离线</);
+    assert.doesNotMatch(machineListChunk, />运行中</);
+    assert.match(offlineStaleRunningHtml, /在 Pi Hub 管理/);
+    assert.match(machineListChunk, /role="switch"[^>]*aria-checked="true"/);
+
+    const disabledMachineHtml = renderToStaticMarkup(
+      createElement(
+        HubSettingsView,
+        {
+          ...viewProps(baseStatus({
+            authState: "authenticated",
+            user: {
+              id: "u1",
+              email: "dev@example.com",
+              displayName: "Dev",
+              planTier: "free",
+              createdAt: "2026-12-20T00:00:00Z",
+            },
+            capabilities: {
+              remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+              modelGateway: { enabled: false, baseUrl: null },
+            },
+            daemon: { state: "running", pid: null, exposure: "ready", bridgeReachable: true, error: null },
+            machines: [
+              {
+                id: "m-disabled",
+                name: "studio-mini",
+                os: "macos",
+                arch: "aarch64",
+                hostname: "studio-mini.local",
+                online: true,
+                piWebappRunning: true,
+                piWebappVersion: "0.1.71",
+                lastSeenAt: "2026-12-26T07:55:00Z",
+                revokedAt: null,
+                tags: [],
+                isCurrent: false,
+                enabled: false,
+              },
+            ],
+          })),
+          onToggleMachine: noop,
+        },
+      ),
+    );
+    const disabledRowChunk = disabledMachineHtml.slice(disabledMachineHtml.indexOf("studio-mini"));
+    assert.match(disabledRowChunk, />已停用</);
+    assert.match(disabledRowChunk, /role="switch"[^>]*aria-checked="false"/);
+    assert.match(disabledRowChunk, /disabled=""[^>]*title="已停用该远程机器"/);
 
     const sidebarWideHtml = renderToStaticMarkup(
       createElement(HubSidebarStatus, {
@@ -530,6 +628,78 @@ test("hub client handles unstable invokePluginAction, poll error recovery, and m
     await flush();
     assert.equal(sidebarCalls, 1);
     sidebar.unmount();
+
+    // 1b. HubSidebarStatus reflects active remote-link daemon error & starting states.
+    const findProps = (node: unknown, predicate: (props: Record<string, unknown>) => boolean): Record<string, unknown> | null => {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findProps(item, predicate);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const el = node as { props?: Record<string, unknown> };
+      if (el.props) {
+        if (predicate(el.props)) return el.props;
+        return findProps(el.props.children, predicate);
+      }
+      return null;
+    };
+
+    const renderSidebarWithStatus = async (status: HubStatusView) => {
+      const harness = __createHarness(HubSidebarStatus);
+      const props = {
+        wide: true,
+        locale: "zh" as const,
+        invokePluginAction: async () => status,
+        openSettings: () => {},
+      };
+      harness.render(props);
+      await flush();
+      const tree = harness.render(props);
+      harness.unmount();
+      return tree;
+    };
+
+    const errorSidebarTree = await renderSidebarWithStatus(baseStatus({
+      authState: "authenticated",
+      capabilities: {
+        remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+        modelGateway: { enabled: false, baseUrl: null },
+      },
+      daemon: { state: "error", pid: null, exposure: "ready", bridgeReachable: false, error: "bridge auth error" },
+    }));
+    const errorDot = findProps(errorSidebarTree, (p) => p.className === "pi-hub-status-dot");
+    const errorBtn = findProps(errorSidebarTree, (p) => p.className === "pi-hub-sidebar-btn");
+    assert.equal(errorDot?.["data-state"], "error");
+    assert.equal(errorBtn?.["aria-label"], "Pi Hub · 远程互联异常");
+
+    const startingSidebarTree = await renderSidebarWithStatus(baseStatus({
+      authState: "authenticated",
+      capabilities: {
+        remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+        modelGateway: { enabled: false, baseUrl: null },
+      },
+      daemon: { state: "starting", pid: null, exposure: "ready", bridgeReachable: false, error: null },
+    }));
+    const startingDot = findProps(startingSidebarTree, (p) => p.className === "pi-hub-status-dot");
+    const startingBtn = findProps(startingSidebarTree, (p) => p.className === "pi-hub-sidebar-btn");
+    assert.equal(startingDot?.["data-state"], "pending");
+    assert.equal(startingBtn?.["aria-label"], "Pi Hub · 远程互联启动中");
+
+    const disabledLinkSidebarTree = await renderSidebarWithStatus(baseStatus({
+      authState: "authenticated",
+      capabilities: {
+        remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+        modelGateway: { enabled: false, baseUrl: null },
+      },
+      daemon: { state: "error", pid: null, exposure: "disabled", bridgeReachable: false, error: "stale" },
+    }));
+    const disabledLinkDot = findProps(disabledLinkSidebarTree, (p) => p.className === "pi-hub-status-dot");
+    const disabledLinkBtn = findProps(disabledLinkSidebarTree, (p) => p.className === "pi-hub-sidebar-btn");
+    assert.equal(disabledLinkDot?.["data-state"], "online");
+    assert.equal(disabledLinkBtn?.["aria-label"], "Pi Hub · 已登录");
 
     // 2. Track intervals deterministically for HubSettingsSection.
     const intervals = new Map<number, { fn: () => void; ms: number }>();

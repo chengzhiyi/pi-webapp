@@ -61,9 +61,11 @@ import {
   MERMAID_RENDERER_PATH,
   mermaidRendererCsp,
 } from "./code-preview-sandbox.ts";
+import { installVoiceWsRelay, type VoiceRelayTarget } from "./voice-ws-relay.ts";
 
 export interface BridgeHost {
   hosted?: HostedBridgeHandlers;
+  consumeVoiceRelayTicket?(ticket: string): VoiceRelayTarget | null;
   plugins?(): WebPluginCatalogView | Promise<WebPluginCatalogView>;
   pluginAsset?(path: string): Promise<{ bytes: Buffer; type: string } | null>;
   invokePluginAction?(sessionId: string, pluginId: string, action: string, input: unknown): Promise<unknown>;
@@ -456,7 +458,16 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const selectionRefKeyFile = join(dirname(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json")), "selection-ref-key");
   const selectionRefs = new SelectionRefService({ keyFile: selectionRefKeyFile });
   const lookupSelectionRefPolicy = (pluginId: string): SelectionRefPluginPolicy => host.hosted?.selectionRefPolicy?.(pluginId) ?? { available: false, authorized: false };
-  const pluginRegistry = new ServerPluginRegistry(builtinServerPlugins(), preferences);
+  const pluginRegistry = new ServerPluginRegistry(
+    builtinServerPlugins({
+      hub: {
+        onRemotePolicyChanged: () => {
+          if (host.peerFleet) void Promise.resolve(host.peerFleet({ force: true })).catch(() => {});
+        },
+      },
+    }),
+    preferences,
+  );
   const externalCatalog = async () => await host.plugins?.() ?? { plugins: [], errors: [] };
   const pluginState = () => ({ type: "plugin_state" as const, disabled: pluginRegistry.plugins.filter(plugin => !preferences.enabled(plugin.metadata.id)).map(plugin => plugin.metadata.id) });
   const publishPluginState = () => streams.publish(pluginState());
@@ -1895,6 +1906,12 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     throw new Error(`无法监听 ${listenHost}:${requestedPort}：${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
   origin = new URL(`http://127.0.0.1:${port}`).origin;
+  const disposeVoiceRelay = host.consumeVoiceRelayTicket
+    ? installVoiceWsRelay(server, {
+        getExpectedOrigin: () => origin,
+        consumeTicket: ticket => host.consumeVoiceRelayTicket?.(ticket) ?? null,
+      })
+    : undefined;
   return {
     protocolVersion: 7,
     buildId,
@@ -1910,6 +1927,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       streams.publish(event);
     },
     async close(options) {
+      disposeVoiceRelay?.();
       logins.close();
       await pluginRegistry.close();
       streams.close(options?.reconnect ?? restarting);

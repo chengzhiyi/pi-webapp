@@ -97,11 +97,15 @@ const isBuiltinPlugin = (id: string) => (Object.values(BUILTIN_IDS) as string[])
 const MAX_DETACHED_EVENTS = 200;
 const DEFAULT_MAX_RETAINED_IDLE_SESSIONS = 12;
 
+import type { SessionActivityRecordInput } from "../plugins/hosted/capabilities/session-activity.ts";
+
 export interface WorkspaceSessionsOptions {
   /** Maximum number of idle non-active background sessions kept warm in memory. */
   maxRetainedIdleSessions?: number;
   /** Invoked when a retained or background runtime closes (discard, eviction, replace, dispose). */
   onSessionClosed?: (sessionId: string) => void;
+  /** Optional read-only sanitized session activity hook for hosted `session.events` plugins. */
+  onSessionActivity?: (sessionId: string, event: SessionActivityRecordInput) => void;
 }
 
 export interface WorkspaceTelemetry {
@@ -133,6 +137,7 @@ export class WorkspaceSessions {
   private readonly telemetry: WorkspaceTelemetry;
   private readonly onSessionsChanged: () => void;
   private readonly onSessionClosed?: (sessionId: string) => void;
+  private readonly onSessionActivity?: (sessionId: string, event: SessionActivityRecordInput) => void;
   private readonly customTools: WorkspaceCustomTools;
   private readonly offHosted?: () => void;
   private readonly hosted?: HostedWorkspaceOptions;
@@ -143,6 +148,7 @@ export class WorkspaceSessions {
     this.publish = publish; this.fallbackModel = fallbackModel; this.isProjectTrusted = isProjectTrusted; this.reportError = reportError;
     this.onSessionsChanged = onSessionsChanged;
     this.onSessionClosed = options?.onSessionClosed;
+    this.onSessionActivity = options?.onSessionActivity;
     this.customTools = customTools;
     this.offHosted = hosted?.adapter.onThaw(() => { for (const runtime of this.runtimes.values()) this.scheduleQueued(runtime); });
     this.telemetry = {
@@ -190,6 +196,16 @@ export class WorkspaceSessions {
   async refreshModelRuntimes(options?: { providers?: string[]; allowNetwork?: boolean }): Promise<void> {
     const runtimes = await Promise.all([...this.modelRuntimes.values()].map((promise) => promise.catch(() => null)));
     await Promise.all(runtimes.map((runtime) => runtime?.refresh(options)));
+  }
+
+  /** Returns the active session's ModelRuntime (or creates the default agent-dir runtime lazily). */
+  async getActiveModelRuntime(): Promise<ModelRuntime | null> {
+    if (this.disposed) return null;
+    if (this.active) return this.active.session.modelRuntime;
+    const first = this.modelRuntimes.values().next().value;
+    if (first) return first.catch(() => null);
+    const agentDir = getAgentDir();
+    return this.getModelRuntime(agentDir, false).catch(() => null);
   }
 
   /** Pre-compile global extension factories in the background so even the first cross-project switch is instant. */
@@ -583,19 +599,38 @@ export class WorkspaceSessions {
           }
         }
         if (!this.disposed && !runtime.closing) {
-          const context: DiagnosticFields = { ...runtime.operation, session: this.telemetry.anonymize(session.sessionManager.getSessionId()), piVersion: VERSION, model: session.model ? `${session.model.provider}/${session.model.id}` : null, thinkingLevel: session.thinkingLevel };
-          if (event.type === "agent_start") { runtime.activityId++; this.telemetry.breadcrumb("agent_start", context); }
-          if (event.type === "tool_execution_start") tools.start(event, context);
-          if (event.type === "tool_execution_end") tools.end(event, context);
+          const sid = session.sessionManager.getSessionId();
+          const context: DiagnosticFields = { ...runtime.operation, session: this.telemetry.anonymize(sid), piVersion: VERSION, model: session.model ? `${session.model.provider}/${session.model.id}` : null, thinkingLevel: session.thinkingLevel };
+          if (event.type === "agent_start") {
+            runtime.activityId++;
+            this.telemetry.breadcrumb("agent_start", context);
+            this.onSessionActivity?.(sid, { type: "thinking" });
+          }
+          if (event.type === "tool_execution_start") {
+            tools.start(event, context);
+            const toolEv = event as { toolName?: string; toolCallId?: string };
+            this.onSessionActivity?.(sid, { type: "tool_start", ...(toolEv.toolName ? { toolName: toolEv.toolName } : {}), ...(toolEv.toolCallId ? { toolCallId: toolEv.toolCallId } : {}) });
+          }
+          if (event.type === "tool_execution_end") {
+            tools.end(event, context);
+            const toolEv = event as { toolName?: string; toolCallId?: string };
+            this.onSessionActivity?.(sid, { type: "tool_end", ...(toolEv.toolName ? { toolName: toolEv.toolName } : {}), ...(toolEv.toolCallId ? { toolCallId: toolEv.toolCallId } : {}) });
+          }
           if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "error") {
             runtime.agentErrorReported = true;
             const network = runtime.networkDiagnostic;
             const errorId = this.reportError(new Error("Agent response failed"), { ...runtime.operation, stage: "agent", code: "agent_failed", piVersion: VERSION,
               ...(network ? { networkKind: network.kind, networkStage: network.stage, causeCodes: network.causes.flatMap(cause => cause.code ? [cause.code] : []).join(","), requestId: network.requestId } : {}) }) ?? network?.errorId;
             publish({ type: "error", message: event.message.errorMessage ?? "Agent response failed", errorCode: "unexpected_error", errorId, inTranscript: true, ...runtime.operation });
+            this.onSessionActivity?.(sid, { type: "error", errorCode: "agent_failed" });
           }
           if (event.type === "message_end" && event.message.role === "toolResult") tools.message(event.message, context);
-          if (event.type === "agent_settled") { this.telemetry.breadcrumb("agent_end", context); tools.clear(); runtime.operation = undefined; }
+          if (event.type === "agent_settled") {
+            this.telemetry.breadcrumb("agent_end", context);
+            tools.clear();
+            runtime.operation = undefined;
+            this.onSessionActivity?.(sid, { type: "idle" });
+          }
         }
         if (event.type === "message_update" && event.message.role === "assistant") {
           const blocks = contentBlocks(event.message.content);
@@ -610,6 +645,8 @@ export class WorkspaceSessions {
           if (Date.now() - lastStreamAt >= 60) {
             lastStreamAt = Date.now();
             publish({ type: "stream", message: runtime.streaming });
+            const preview = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ").slice(-200);
+            if (preview) this.onSessionActivity?.(session.sessionManager.getSessionId(), { type: "assistant_delta", textPreview: preview });
           }
         }
         if (event.type === "agent_settled") this.scheduleQueued(runtime);

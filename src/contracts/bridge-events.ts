@@ -1,6 +1,7 @@
 import type { BridgeEvent, SessionView, SideChatView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
 import type { FleetSnapshotView } from "./fleet.ts";
+import type { HostedSessionActivityEvent } from "./voice-companion.ts";
 
 // Validate known fields, allow additive fields and preserve plugin-owned data as opaque.
 type RecordValue = Record<string, unknown>;
@@ -180,6 +181,17 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       break;
     case "plugins_changed": return { type: "plugins_changed" };
     case "hosted_plugins_changed": return { type: "hosted_plugins_changed" };
+    case "session_activity": {
+      const ev = value.event;
+      if (record(ev) && number(ev.seq) && Number.isSafeInteger(ev.seq) && (ev.seq as number) >= 0
+        && number(ev.ts) && string(ev.sessionId) && (ev.sessionId as string).length > 0 && (ev.sessionId as string).length <= 200
+        && string(ev.type) && ["idle", "thinking", "tool_start", "tool_end", "assistant_delta", "interaction_pending", "error"].includes(ev.type as string)
+        && optional(ev, "toolName", string) && optional(ev, "toolCallId", string)
+        && optional(ev, "textPreview", string) && optional(ev, "errorCode", string)) {
+        return { type: "session_activity", event: ev as unknown as HostedSessionActivityEvent };
+      }
+      break;
+    }
     case "plugin_state":
       if (Array.isArray(value.disabled) && value.disabled.every(id => typeof id === "string" && id.length <= 200)) return { type: "plugin_state", disabled: value.disabled };
       break;
