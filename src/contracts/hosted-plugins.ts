@@ -2,6 +2,11 @@ import type { HostedPalette, HostedSafeAreaInsets } from "@chengzhiyi/pi-web-pro
 import type { WorkbenchEntryCategory } from "./workbench.ts";
 
 export type { HostedPalette, HostedSafeAreaInsets };
+/** Standard npm discovery keyword for pi-webapp hosted v2 plugins. */
+export const COMMUNITY_PLUGIN_KEYWORD = "pi-webapp-plugin" as const;
+/** Official npm package scope automatically recognized as verified official plugins. */
+export const OFFICIAL_PLUGIN_SCOPE = "@chengzhiyi/" as const;
+export type DiscoveredPluginCategory = "design" | "docs" | "media3d" | "workflow" | "devdata";
 export type HostedCatalogIcon = "drawing" | "design" | "video" | "spreadsheet" | "stage3d" | "document";
 export type HostedFileHandlerMode = "default" | "option";
 export interface HostedFileHandler {
@@ -84,6 +89,54 @@ export interface HostedDevInfo {
   sources: Array<{ pluginId: string; root: string; state: "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error"; version?: string; code?: string; message?: string }>;
 }
 export interface HostedPluginCatalog { plugins: HostedPluginCard[]; offline?: boolean; approvals?: HostedExecuteApproval[]; dev?: HostedDevInfo }
+export interface DiscoveredPluginSummary {
+  pluginId: string;
+  name: string;
+  description: { zh: string; en: string };
+  version: string;
+  hostRange?: string;
+  official: boolean;
+  category: DiscoveredPluginCategory;
+  frontendMode?: "iframe" | "declarative";
+  capabilities?: string[];
+  author?: string;
+  updatedAt?: string;
+  monthlyDownloads?: number;
+  keywords?: string[];
+  links?: { npm?: string; homepage?: string; repository?: string };
+  icon?: HostedCatalogIcon;
+  installed: boolean;
+  enabled: boolean;
+  registered: boolean;
+  bundledOffline?: boolean;
+}
+export interface CommunityPluginDiscoveryResult {
+  keyword: string;
+  query: string;
+  total: number;
+  items: DiscoveredPluginSummary[];
+  cachedAt: string;
+  source: "snapshot" | "npm" | "cache" | "offline";
+  offline?: boolean;
+}
+export interface ExternalPluginInspection {
+  pluginId: string;
+  name: string;
+  description: { zh: string; en: string };
+  version: string;
+  hostRange: string;
+  registry: string;
+  official: boolean;
+  alreadyOfficial: boolean;
+  alreadyRegistered: boolean;
+  frontendMode: "iframe" | "declarative";
+  capabilities: string[];
+  workspaceFiles: Array<{ extension: string; binary: boolean; maxBytes: number; createDirectory?: string }>;
+  browser?: { wasm?: boolean; media?: boolean; allow?: string[] };
+  downloads?: { extensions: string[]; maxBytes?: number };
+  panels: string[];
+  fileHandlers?: HostedFileHandler[];
+}
 export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "rollback" | "refresh" | "policy" | "cancel-download" | "register-external" | "remove-external";
 export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Optional npm registry URL for `register-external`. */ registry?: string; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; /** Optional explicit installed version to roll back to (defaults to previous installed/active version). */ targetVersion?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
 export interface HostedActionInput {

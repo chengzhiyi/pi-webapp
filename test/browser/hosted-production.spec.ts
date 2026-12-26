@@ -80,7 +80,10 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
     await ensureSidebarVisible(page);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await expect(manager).toBeVisible();
-    const open = manager.getByRole("button", { name: "Excalidraw (Official)", exact: true });
+    const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
+    if (!(await open.isVisible())) {
+      await page.getByRole("tab", { name: "Discover", exact: true }).click();
+    }
     if (await open.isVisible()) await open.click();
   };
   let primaryError: unknown;

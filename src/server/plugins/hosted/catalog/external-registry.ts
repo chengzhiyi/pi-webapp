@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, isHostedPluginManifest, type HostedPluginManifest } from "@chengzhiyi/pi-web-protocol";
+import { OFFICIAL_PLUGIN_SCOPE } from "#contracts/hosted-plugins.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { parseCatalogEntry, type CatalogEntry } from "./catalog-schema.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
@@ -10,6 +11,21 @@ import { stableVersion } from "./versions.ts";
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const EXTERNAL_FRAME_FEATURES: ReadonlySet<string> = new Set(FRAME_FEATURES);
+
+export function isOfficialScopedPackage(pluginId: string): boolean {
+  return pluginId.startsWith(OFFICIAL_PLUGIN_SCOPE);
+}
+
+/** Optional mirror registry override via `PI_WEBAPP_PLUGIN_REGISTRY` (bare https origin only). */
+export function configuredPluginRegistry(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.PI_WEBAPP_PLUGIN_REGISTRY?.trim();
+  if (!raw) return DEFAULT_NPM_REGISTRY;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" && parsed.origin === raw) return raw;
+  } catch { /* fall back to official default */ }
+  return DEFAULT_NPM_REGISTRY;
+}
 
 /**
  * Filters a self-described package's `browser.allow` list against the host's strict
@@ -83,9 +99,10 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
     const actions = isDeclarativeFrontend(pkg.piWebapp.frontend) && !base.policy.actions.includes(HOSTED_DECLARATIVE_RENDER_ACTION)
       ? [...base.policy.actions, HOSTED_DECLARATIVE_RENDER_ACTION]
       : base.policy.actions;
+    const official = isOfficialScopedPackage(pkg.name);
     return {
       ...base,
-      official: false,
+      ...(official ? {} : { official: false as const }),
       external: true,
       policy: {
         ...base.policy,
@@ -141,6 +158,7 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
     ...(pkg.piWebapp.recovery ? { recovery: { ...pkg.piWebapp.recovery } } : {}),
     selfDescribedTools: true,
   };
+  const official = isOfficialScopedPackage(pkg.name);
   return {
     id: pkg.name,
     name: display.name,
@@ -148,7 +166,7 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
     registry: normalizedRegistry,
     recommendedVersion: version,
     requiredCapabilities: [...pkg.piWebapp.capabilities],
-    official: false,
+    ...(official ? {} : { official: false as const }),
     external: true,
     policy,
   };
@@ -168,7 +186,8 @@ export class ExternalPluginRegistry {
     const entries: CatalogEntry[] = [];
     for (const record of data.plugins) {
       if (!record?.entry || typeof record.entry.id !== "string") continue;
-      entries.push({ ...record.entry, official: false, external: true });
+      const official = isOfficialScopedPackage(record.entry.id);
+      entries.push({ ...record.entry, ...(official ? {} : { official: false as const }), external: true });
     }
     return entries;
   }
@@ -176,9 +195,10 @@ export class ExternalPluginRegistry {
     await privateDirectory(this.dir);
     await withStorageLock(this.dir, async () => {
       const existing = await this.list();
+      const official = isOfficialScopedPackage(entry.id);
       const next: ExternalPluginRecord[] = [
         ...existing.filter(item => item.id !== entry.id).map(item => ({ entry: item, registeredAt: new Date().toISOString() })),
-        { entry: { ...entry, official: false, external: true }, registeredAt: new Date().toISOString() },
+        { entry: { ...entry, ...(official ? {} : { official: false as const }), external: true }, registeredAt: new Date().toISOString() },
       ];
       await atomicJson(this.file, { schema: 1, plugins: next } satisfies ExternalRegistryFile);
     });

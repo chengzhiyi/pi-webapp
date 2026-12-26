@@ -650,6 +650,24 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
         return;
       }
+      if (req.method === "GET" && path === "/api/hosted-plugins/discover") {
+        try {
+          const sp = new URL(req.url ?? "/", origin).searchParams;
+          const sizeRaw = sp.get("size");
+          const fromRaw = sp.get("from");
+          const size = sizeRaw !== null && /^\d+$/.test(sizeRaw) ? Number(sizeRaw) : undefined;
+          const from = fromRaw !== null && /^\d+$/.test(fromRaw) ? Number(fromRaw) : undefined;
+          json(res, 200, await hostedApi(host.hosted, path, {
+            ...(sp.has("q") ? { q: sp.get("q") ?? "" } : {}),
+            ...(sp.has("category") ? { category: sp.get("category") ?? "" } : {}),
+            ...(sp.has("source") ? { source: sp.get("source") ?? "" } : {}),
+            ...(size !== undefined ? { size } : {}),
+            ...(from !== undefined ? { from } : {}),
+            ...(sp.get("refresh") === "1" || sp.get("refresh") === "true" ? { refresh: true } : {}),
+          }));
+        } catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
+        return;
+      }
       if (req.method === "POST" && HOSTED_API_PATHS.includes(path)) {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
         if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }

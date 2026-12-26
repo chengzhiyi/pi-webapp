@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { access, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
-import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
+import type { ExternalPluginInspection, HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
@@ -19,7 +19,8 @@ import { DeviceFlows, secretAuthFor } from "../capabilities/oauth.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import { atomicJson, privateDirectory, readJson } from "../state/storage.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../catalog/official-catalog.ts";
-import { DEFAULT_NPM_REGISTRY, ExternalPluginRegistry, splitCatalogEntry } from "../catalog/external-registry.ts";
+import { configuredPluginRegistry, ExternalPluginRegistry, isOfficialScopedPackage, splitCatalogEntry } from "../catalog/external-registry.ts";
+import { CommunityPluginDiscovery, type DiscoverQueryInput } from "../catalog/community-discovery.ts";
 import type { CatalogEntry } from "../catalog/catalog-schema.ts";
 import { HostedDevWatcher, type HostedDevSources } from "./dev-plugins.ts";
 
@@ -48,6 +49,7 @@ export class HostedPluginIntegration {
   private readonly views = new Map<string, HostedViewCoordinator>();
   private readonly documents = new Map<string, { mode: "iframe" | "declarative"; document?: string; controller?: string; secrets: string[] }>();
   private readonly externalRegistry: ExternalPluginRegistry;
+  private readonly discovery: CommunityPluginDiscovery;
   private queue: Promise<unknown> = Promise.resolve();
   private switches: Promise<unknown> = Promise.resolve();
   private readonly recovery = new Map<string, unknown>();
@@ -65,6 +67,11 @@ export class HostedPluginIntegration {
     this.options = options;
     this.trusted = new Map(options.policies ?? DEFAULT_POLICIES);
     this.externalRegistry = new ExternalPluginRegistry(options.root);
+    this.discovery = new CommunityPluginDiscovery({
+      root: options.root,
+      officialCatalog: options.catalog ?? OFFICIAL_PLUGINS,
+      fetch: options.fetch,
+    });
     if (options.dev?.enabled) {
       this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(),
         // The same serialized path as the "Update" button; editors reopen because a developer's own save must not wait on a click.
@@ -144,7 +151,10 @@ export class HostedPluginIntegration {
       resume: () => this.coordinator(id).resume(),
     }) });
     this.handlers = {
-      inventory: () => this.inventory(), manage: input => this.manage(input),
+      inventory: () => this.inventory(),
+      discover: input => this.discover(input),
+      inspectExternal: input => this.inspectExternal(input),
+      manage: input => this.manage(input),
       secret: async (pluginId, name, value) => {
         const store = this.options.capabilities?.secrets, declared = this.documents.get(pluginId)?.secrets;
         if (!store) throw new HostedPluginError("hosted_unavailable", "Secrets are not available", { status: 503 });
@@ -632,6 +642,42 @@ export class HostedPluginIntegration {
       };
     }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
   }
+  async discover(input: DiscoverQueryInput = {}) {
+    const inv = await this.manager.inventory();
+    const localStates = new Map(inv.plugins.map(p => [p.id, { installed: p.installed, enabled: p.enabled, registered: true }]));
+    return this.discovery.discover(input, localStates);
+  }
+  async inspectExternal(input: { pluginId: string; registry?: string }): Promise<ExternalPluginInspection> {
+    const registry = input.registry ?? configuredPluginRegistry();
+    const alreadyOfficial = (this.options.catalog ?? OFFICIAL_PLUGINS).some(item => item.id === input.pluginId);
+    const alreadyRegistered = this.manager.installer.catalog.some(item => item.id === input.pluginId);
+    const { entry, release } = await this.manager.installer.inspectExternal(input.pluginId, registry);
+    const manifest = release.piWebapp as HostedPluginManifest;
+    return {
+      pluginId: entry.id,
+      name: entry.name,
+      description: { ...entry.description },
+      version: release.version,
+      hostRange: manifest.hostRange,
+      registry: entry.registry,
+      official: isOfficialScopedPackage(entry.id),
+      alreadyOfficial,
+      alreadyRegistered,
+      frontendMode: isDeclarativeFrontend(manifest.frontend) ? "declarative" : "iframe",
+      capabilities: [...manifest.capabilities],
+      workspaceFiles: (entry.policy.workspace?.files ?? []).map(f => ({ ...f })),
+      ...(entry.policy.browser ? {
+        browser: {
+          ...(entry.policy.browser.wasm !== undefined ? { wasm: entry.policy.browser.wasm } : {}),
+          ...(entry.policy.browser.media !== undefined ? { media: entry.policy.browser.media } : {}),
+          ...(entry.policy.browser.allow?.length ? { allow: [...entry.policy.browser.allow] } : {}),
+        },
+      } : {}),
+      ...(entry.policy.downloads ? { downloads: { extensions: [...entry.policy.downloads.extensions], ...(entry.policy.downloads.maxBytes !== undefined ? { maxBytes: entry.policy.downloads.maxBytes } : {}) } } : {}),
+      panels: [...entry.policy.contribution.panels],
+      ...(entry.policy.contribution.fileHandlers?.length ? { fileHandlers: entry.policy.contribution.fileHandlers.map(h => ({ ...h, extensions: [...h.extensions] })) } : {}),
+    };
+  }
   private readonly downloads = new Map<string, { id: string; abort: AbortController }>();
   async manage(input: HostedManageInput): Promise<HostedPluginCatalog> {
     if (input.operation === "cancel-download") {
@@ -650,7 +696,7 @@ export class HostedPluginIntegration {
         if ((this.options.catalog ?? OFFICIAL_PLUGINS).some(item => item.id === input.pluginId)) {
           throw new HostedPluginError("invalid_operation", "Plugin is already in the official catalog");
         }
-        const { entry } = await this.manager.installer.inspectExternal(input.pluginId, input.registry ?? DEFAULT_NPM_REGISTRY, download?.abort.signal);
+        const { entry } = await this.manager.installer.inspectExternal(input.pluginId, input.registry ?? configuredPluginRegistry(), download?.abort.signal);
         await this.externalRegistry.upsert(entry);
         await this.attachCatalogEntry(entry);
         await this.manager.manage(input.pluginId, "install", input.version, download?.abort.signal);

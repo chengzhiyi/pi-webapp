@@ -11,9 +11,11 @@ import { hostedApi, hostedHttpFailure } from "../../src/server/plugins/hosted/vi
 
 test("hosted production HTTP routes require bearer/origin, preserve domain errors and keep parent CSP unchanged", async t => {
   const root = await mkdtemp(join(tmpdir(),"pi-hosted-routes-")), {host} = terminalHost(root);
-  let action: unknown, managed: unknown, activated: unknown;
+  let action: unknown, managed: unknown, activated: unknown, discovered: unknown, inspected: unknown;
   host.hosted = {
     inventory:async()=>({plugins:[{id:"@example/plugin",installed:false}],errors:[]}),
+    discover:async input=>{discovered=input; return {keyword:"pi-webapp-plugin",query:input.q??"",total:0,items:[],cachedAt:"2026-12-26T00:00:00.000Z",source:"snapshot"}},
+    inspectExternal:async input=>{inspected=input; return {pluginId:input.pluginId,name:"Example",description:{zh:"示例",en:"Example"},version:"1.0.0",hostRange:">=0.1.0",registry:"https://registry.npmjs.org",official:false,alreadyOfficial:false,alreadyRegistered:false,frontendMode:"declarative",capabilities:["state"],workspaceFiles:[],panels:["workspace"]}},
     manage:async input=>{managed=input;return {installed:true}},
     activateTools:async input=>{activated=input; return {ok:true as const,activated:true}},
     action:async input=>{action=input; if(input.action==="get") throw new HostedPluginError("plugin_failed","missing",{status:404,reason:"diagram_unavailable"}); return {ok:true}},
@@ -26,6 +28,15 @@ test("hosted production HTTP routes require bearer/origin, preserve domain error
   const post = (path:string,body:unknown,extra:Record<string,string>={})=>fetch(url.origin+path,{method:"POST",headers:{...headers,...extra},body:JSON.stringify(body)});
   assert.equal((await fetch(url.origin+"/api/hosted-plugins")).status,401);
   assert.equal((await fetch(url.origin+"/api/hosted-plugins",{headers})).status,200);
+  assert.equal((await fetch(url.origin+"/api/hosted-plugins/discover")).status,401);
+  assert.equal((await fetch(url.origin+"/api/hosted-plugins/discover?q=kanban&category=workflow&size=10&from=0&refresh=1",{headers})).status,200);
+  assert.deepEqual(discovered,{q:"kanban",category:"workflow",size:10,from:0,refresh:true});
+  assert.equal((await post("/api/hosted-plugins/inspect-external",{pluginId:"@example/plugin"},{Origin:"https://other.invalid"})).status,403);
+  assert.equal((await post("/api/hosted-plugins/inspect-external",{pluginId:"@example/plugin"},{Authorization:"Bearer wrong"})).status,401);
+  assert.equal((await post("/api/hosted-plugins/inspect-external",{pluginId:"NOT VALID!"})).status,400);
+  assert.equal((await post("/api/hosted-plugins/inspect-external",{pluginId:"@example/plugin",registry:"http://insecure.example"})).status,400);
+  assert.equal((await post("/api/hosted-plugins/inspect-external",{pluginId:"@example/plugin"})).status,200);
+  assert.deepEqual(inspected,{pluginId:"@example/plugin"});
   const manage = {pluginId:"@example/plugin",operation:"install",cwd:"/untrusted",workspaceId:"forged"};
   assert.equal((await post("/api/hosted-plugins/manage",manage,{Origin:"https://other.invalid"})).status,403);
   assert.equal((await post("/api/hosted-plugins/manage",manage,{Authorization:"Bearer wrong"})).status,401);

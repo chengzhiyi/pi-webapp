@@ -25,6 +25,8 @@ test("ORI-39 A04/A21: packed real v1 plan extension command, UI approval and v2 
     const boot = await page.evaluate(() => ((window as any).__ori39Boot = crypto.randomUUID()));
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const manager = page.locator("[data-hosted-management]");
+    await page.getByRole("tab", { name: "Discover", exact: true }).click();
+    await manager.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(manager).toContainText("Not installed");
     await manager.getByRole("button", { name: "Download", exact: true }).click(); await expect(manager).toContainText("Installed · Disabled");
     await manager.getByRole("switch", { name: "Enable Excalidraw", exact: true }).click(); await expect(manager).toContainText("Installed · Enabled");

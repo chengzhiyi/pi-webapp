@@ -6,9 +6,11 @@ export interface HostedProblem {
 /** One actionable message per failure; raw diagnostics remain inspectable, not repeated. */
 export function hostedProblemText(problem: HostedProblem, installed: boolean, t: (zh: string, en: string) => string): string {
   const messages: Record<string, string> = {
-    metadata_not_found: t("官方插件暂未发布，暂不可安装。稍后可重新检查。", "The official package is not currently published. Check again later."),
+    metadata_not_found: t("未找到该插件包或暂未发布。请检查包名或稍后重试。", "Package not found or not currently published. Check the name or try again later."),
     tarball_not_found: t("发行文件暂不可用。请重新检查或稍后重试。", "The release file is unavailable. Check again or retry later."),
     no_compatible_version: t("暂无适用于此软件版本的插件。稍后可重新检查。", "No compatible release for this app version. Check again later."),
+    invalid_catalog: t("该 npm 包未提供兼容的 pi-webapp v2 插件清单，无法作为工作台插件安装。", "This npm package does not declare a compatible pi-webapp v2 plugin manifest."),
+    registry_invalid: t("插件源返回的数据格式无效，请稍后重试。", "The plugin registry returned invalid metadata. Please try again later."),
     registry_unreachable: t("暂时无法访问下载服务。请检查网络后重试。", "Cannot reach the download service. Check your network and retry."),
     download_cancelled: t("下载已取消。", "Download cancelled."),
     incompatible_plugin: t(

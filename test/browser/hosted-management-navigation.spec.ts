@@ -33,12 +33,14 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await page.goto(bridge.url); await ensureSidebarVisible(page); await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]"), toggle = panel.getByRole("switch", { name: "Enable Excalidraw", exact: true });
     const refresh = page.getByRole("button", { name: "Refresh plugins", exact: true });
-    await expect(panel).toContainText("Installation unknown"); await expect(toggle).toBeDisabled();
-    await expect(panel.getByRole("button", { name: "Download", exact: true })).toBeDisabled();
+    await expect(panel.getByRole("alert")).toContainText("Cannot read plugin status");
     offline = false; await refresh.click();
-    await expect(panel).toContainText("Not installed · Disabled"); await expect(panel.getByRole("alert")).toHaveCount(0);
-    await panel.getByRole("button", { name: "Download", exact: true }).click();
-    await expect(panel).toContainText("Installed · Disabled 0.1.0"); await expect(toggle).toBeEnabled();
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await page.getByRole("tab", { name: "Discover", exact: true }).click();
+    await panel.locator("[data-discover-card='@chengzhiyi/pi-excalidraw']").getByRole("button", { name: "Install", exact: true }).click();
+    await expect(panel.locator("[data-discover-card='@chengzhiyi/pi-excalidraw']")).toContainText("Installed");
+    await page.getByRole("tab", { name: /^Installed/ }).click();
+    await expect(toggle).toBeEnabled();
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
     let failEnable = true, enableCount = 0;
     const enableGate = new Promise<void>(resolve => { releaseEnable = resolve; });
@@ -59,13 +61,12 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await expect(toggle).toBeDisabled(); await expect(toggle).not.toBeChecked();
     await expect(refresh).toBeDisabled();
     await expect(page.getByRole("switch", { name: "Enable Git", exact: true })).toBeDisabled();
-    await expect(panel.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
     releaseEnable?.();
     await expect(toggle).toBeChecked(); await expect(toggle).toBeEnabled();
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
     // Keyboard navigation opens a real detail page, not an expanding row.
-    const open = panel.getByRole("button", { name: "Excalidraw (Official)", exact: true });
+    const open = panel.getByRole("button", { name: "Excalidraw", exact: true });
     await open.focus(); await page.keyboard.press("Enter");
     await expect(page.locator("[data-hosted-detail]")).toBeVisible();
     await expect(page.getByRole("searchbox", { name: "Search plugins", exact: true })).toHaveCount(0);
@@ -78,20 +79,19 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click(); await expect(toggle).toBeChecked();
     await toggle.click(); await dialog.getByRole("button", { name: "Disable", exact: true }).click();
     await expect(toggle).not.toBeChecked(); await expect(toggle).toBeEnabled();
-    // Updating from the row cannot accidentally enter details or enable a disabled plugin.
-    release = integrationFixture("0.2.0");
-    await panel.getByRole("button", { name: "Update", exact: true }).click();
-    await expect(panel).toContainText("Installed · Disabled 0.2.0"); await expect(toggle).not.toBeChecked();
-    await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
-    await refresh.click(); await expect(toggle).toBeEnabled(); await expect(toggle).not.toBeChecked();
     await page.screenshot({ path: info.outputPath(`official-list-${width}.png`), fullPage: true });
-    // The description participates in whole-row pointer navigation too.
+    // The description participates in whole-card pointer navigation too.
     const description = await panel.getByText("Local sketch canvas, AI diagrams and workspace drawings. Optional download.", { exact: true }).boundingBox();
     expect(description).not.toBeNull();
     // The title button's stretched hit target intentionally overlays the description.
     await page.mouse.click(description!.x + description!.width / 2, description!.y + description!.height / 2);
     await expect(page.locator("[data-hosted-detail]")).toBeVisible();
     await expect(toggle).not.toBeChecked();
+    // Updating from detail cannot accidentally enable a disabled plugin.
+    release = integrationFixture("0.2.0");
+    await panel.getByRole("button", { name: "Update", exact: true }).click();
+    await expect(panel).toContainText("Installed · Disabled 0.2.0"); await expect(toggle).not.toBeChecked();
+    await refresh.click(); await expect(toggle).toBeEnabled(); await expect(toggle).not.toBeChecked();
     await page.screenshot({ path: info.outputPath(`official-detail-${width}.png`), fullPage: true });
     await panel.getByRole("button", { name: "Uninstall", exact: true }).click();
     await page.getByRole("dialog", { name: "Uninstall Excalidraw?", exact: true }).getByRole("button", { name: "Uninstall", exact: true }).click();

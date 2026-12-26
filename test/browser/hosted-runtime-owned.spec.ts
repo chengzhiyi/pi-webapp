@@ -31,7 +31,7 @@ for (const locale of ["zh", "en"] as const) test(`retained runtime lock is unava
     await page.getByRole("button", { name: locale === "zh" ? "插件" : "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]");
     await expect(panel).toContainText(locale === "zh" ? "运行时不可用" : "Runtime unavailable");
-    await panel.getByRole("button", { name: locale === "zh" ? "Excalidraw（官方）" : "Excalidraw (Official)", exact: true }).click();
+    await panel.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(panel.getByRole("alert")).toContainText(locale === "zh" ? "重新安装不会清除此锁" : "reinstalling does not clear the lock");
     await panel.getByRole("button", { name: locale === "zh" ? "卸载" : "Uninstall", exact: true }).click();
     await page.getByRole("dialog", { name: locale === "zh" ? "卸载 Excalidraw？" : "Uninstall Excalidraw?", exact: true }).getByRole("button", { name: locale === "zh" ? "卸载" : "Uninstall", exact: true }).click();
