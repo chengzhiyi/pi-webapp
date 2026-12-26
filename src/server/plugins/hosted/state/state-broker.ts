@@ -179,12 +179,25 @@ export class HostedStateBroker {
     if (!request.scope || typeof request.scope.cwd !== "string" || !request.scope.cwd || typeof request.scope.sessionId !== "string" || !request.scope.sessionId || typeof request.scope.workspaceId !== "string" || !request.scope.workspaceId) throw new HostedPluginError("invalid_scope", "Missing authenticated plugin scope");
     return JSON.stringify([request.scope.workspaceId, request.scope.cwd, request.scope.sessionId]);
   }
-  /** `workspace` state is shared by every session and scheduled tick of the same authenticated workspace; the default stays per session. */
+  /** `workspace` state is shared across sessions in one workspace; `global` state is shared across all workspaces for this plugin. */
   private statePath(active: ActiveHostedPlugin, request: HostedInvocation, key: string, scope: unknown = "session"): string {
-    if (scope !== "session" && scope !== "workspace") throw new HostedPluginError("invalid_input", "Invalid state scope");
-    // A two-element array can never equal the three-element session key.
-    const owner = scope === "workspace" ? (this.scopeKey(request), JSON.stringify([request.scope.workspaceId, request.scope.cwd])) : this.scopeKey(request);
+    if (scope !== "session" && scope !== "workspace" && scope !== "global") throw new HostedPluginError("invalid_input", "Invalid state scope");
+    // 1-element (global), 2-element (workspace), and 3-element (session) JSON arrays can never collide.
+    const owner = scope === "global"
+      ? (this.scopeKey(request), JSON.stringify(["global"]))
+      : scope === "workspace"
+        ? (this.scopeKey(request), JSON.stringify([request.scope.workspaceId, request.scope.cwd]))
+        : this.scopeKey(request);
     return join(this.root, "states", active.stateRef, `${sha256(owner + ":state:" + key)}.json`);
+  }
+  private async fileRoot(request: HostedInvocation, scope: unknown): Promise<string> {
+    if (scope === undefined || scope === "workspace") return request.scope.cwd;
+    if (scope === "global") {
+      const dir = join(this.root, "global-files");
+      await privateDirectory(dir);
+      return dir;
+    }
+    throw new HostedPluginError("invalid_input", "Invalid file scope");
   }
   async call(request: HostedInvocation, method: string, raw: unknown): Promise<unknown> {
     if (!Number.isSafeInteger(request.generation) || !/^[\w-]{1,160}$/.test(request.requestId)) throw new HostedPluginError("invalid_lease", "Invalid invocation lease");
@@ -216,7 +229,8 @@ export class HostedStateBroker {
         }
         case "workspace.read": {
           const rule = this.rule(input.path);
-          const { target } = await this.fileTarget(request.scope.cwd, input.path);
+          const rootDir = await this.fileRoot(request, input.scope);
+          const { target } = await this.fileTarget(rootDir, input.path);
           const max = input.maxBytes === undefined ? rule.maxBytes : input.maxBytes;
           if (!Number.isSafeInteger(max) || (max as number) <= 0 || (max as number) > rule.maxBytes) throw new HostedPluginError("invalid_input", "Invalid workspace read limit");
           if (input.encoding !== undefined && input.encoding !== (rule.binary ? "base64" : "utf-8")) throw new HostedPluginError("invalid_input", "Encoding does not match the reviewed file rule");
@@ -225,7 +239,7 @@ export class HostedStateBroker {
           return rule.binary ? { base64: bytes.toString("base64"), bytes: bytes.length, hash: sha256(bytes) } : { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), hash: sha256(bytes) };
         }
         case "workspace.commit": return this.commitFile(active, request, input);
-        case "workspace.list": return this.listFiles(request.scope.cwd, input);
+        case "workspace.list": return this.listFiles(await this.fileRoot(request, input.scope), input);
         case "legacy.read": return this.legacy ? this.legacy(request) : null;
         default: throw new HostedPluginError("method_denied", "Unknown host broker method");
       }
@@ -425,7 +439,8 @@ export class HostedStateBroker {
       ? (typeof input.base64 === "string" && input.text === undefined && /^[A-Za-z0-9+/]*={0,2}$/.test(input.base64) ? Buffer.from(input.base64, "base64") : null)
       : (typeof input.text === "string" && input.base64 === undefined ? Buffer.from(input.text) : null);
     if (!content || content.length > rule.maxBytes || !(input.expectedHash === null || typeof input.expectedHash === "string" && /^[a-f0-9]{64}$/.test(input.expectedHash))) throw new HostedPluginError("invalid_input", "Invalid file content or expected hash");
-    const { target, parent } = await this.fileTarget(request.scope.cwd, input.path, true);
+    const rootDir = await this.fileRoot(request, input.scope);
+    const { target, parent } = await this.fileTarget(rootDir, input.path, true);
     const path = join(this.root, "states", active.stateRef, `${sha256(this.scopeKey(request) + ":file:" + request.requestId + ":" + String(input.path))}.json`);
     const inputHash = sha256(JSON.stringify(input)), nextHash = sha256(content);
     const intent = await readJson<FileIntent>(path);
@@ -443,12 +458,12 @@ export class HostedStateBroker {
       temp = join(parent, `.plugin-${randomUUID()}.tmp`);
       const file = await open(temp, "wx", 0o600);
       try { await file.writeFile(content); await file.sync(); } finally { await file.close(); }
-      const checked = await this.fileTarget(request.scope.cwd, input.path);
+      const checked = await this.fileTarget(rootDir, input.path);
       if (checked.parent !== parent) throw new HostedPluginError("file_conflict", "Workspace directory changed during save");
       const latest = await boundedRead(target, rule.maxBytes);
       if ((latest ? sha256(latest) : null) !== input.expectedHash) throw new HostedPluginError("file_conflict", "Workspace file changed during save");
       await this.assertGeneration(request.generation); // Still inside the shared activation/commit lock.
-      if (input.expectedHash !== null && this.commitHooks?.onBeforeCommit) {
+      if (input.scope !== "global" && input.expectedHash !== null && this.commitHooks?.onBeforeCommit) {
         await this.commitHooks.onBeforeCommit(request.scope.cwd, String(input.path)).catch(() => {});
       }
       if (input.expectedHash === null) {
@@ -456,7 +471,7 @@ export class HostedStateBroker {
         await unlink(temp); temp = undefined;
       } else { await rename(temp, target); temp = undefined; }
       await atomicJson(path, { requestId: request.requestId, inputHash, nextHash, committed: true } satisfies FileIntent);
-      if (this.commitHooks?.onAfterCommit) {
+      if (input.scope !== "global" && this.commitHooks?.onAfterCommit) {
         await this.commitHooks.onAfterCommit(request.scope.cwd, request.scope.workspaceId, String(input.path)).catch(() => {});
       }
       return { hash: nextHash };

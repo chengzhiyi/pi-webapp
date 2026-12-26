@@ -32,6 +32,19 @@ import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
 
+interface DesktopOverlayBridge {
+  status?: () => Promise<{ supported: boolean; visible: boolean }>;
+  show?: (options?: { pluginId?: string; width?: number; height?: number }) => Promise<unknown>;
+  hide?: () => Promise<unknown>;
+  setIgnoreMouse?: (ignore: boolean) => void;
+  moveBy?: (dx: number, dy: number) => void;
+  focusMain?: () => void;
+  onPowerState?: (cb: (state: { onBattery?: boolean; sleeping?: boolean }) => void) => () => void;
+  onWakeShortcut?: (cb: () => void) => () => void;
+}
+const desktopOverlayBridge = (): DesktopOverlayBridge | undefined =>
+  typeof window !== "undefined" ? (window as unknown as { piDesktopOverlay?: DesktopOverlayBridge }).piDesktopOverlay : undefined;
+
 const viewFailures = createHostedViewFailureTracker({ show: showToast, dismiss: dismissToast });
 const viewFailed = viewFailures.failed;
 const viewRecovered = viewFailures.recovered;
@@ -226,6 +239,32 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         target.dispatchEvent(new CustomEvent(HOSTED_POINTER_ACTIVITY_EVENT, { bubbles: true }));
         return null;
       }
+      if (method === "desktopOverlayStatus" && card.overlay) {
+        const bridge = desktopOverlayBridge();
+        return bridge?.status ? await bridge.status() : { supported: false, visible: false };
+      }
+      if (method === "desktopOverlayShow" && card.overlay) {
+        const bridge = desktopOverlayBridge();
+        return bridge?.show ? await bridge.show({ pluginId: identity.pluginId }) : { ok: false, reason: "unsupported" };
+      }
+      if (method === "desktopOverlayHide" && card.overlay) {
+        const bridge = desktopOverlayBridge();
+        return bridge?.hide ? await bridge.hide() : { ok: false, reason: "unsupported" };
+      }
+      if (method === "desktopOverlayIgnoreMouse" && mount.kind === "overlay") {
+        desktopOverlayBridge()?.setIgnoreMouse?.(Boolean(value?.ignore));
+        return null;
+      }
+      if (method === "desktopOverlayMoveBy" && mount.kind === "overlay") {
+        const dx = typeof value?.dx === "number" && Number.isFinite(value.dx) ? value.dx : 0;
+        const dy = typeof value?.dy === "number" && Number.isFinite(value.dy) ? value.dy : 0;
+        desktopOverlayBridge()?.moveBy?.(dx, dy);
+        return null;
+      }
+      if (method === "desktopOverlayFocusMain" && mount.kind === "overlay") {
+        desktopOverlayBridge()?.focusMain?.();
+        return null;
+      }
       throw new Error(`Unsupported frame host method: ${method}`);
     });
     client = new HostedViewClient(identity, frame, mount, () => callbacks.current.reconnect(), report);
@@ -297,6 +336,18 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
     window.addEventListener("pi:session-activity", onActivity);
     return () => window.removeEventListener("pi:session-activity", onActivity);
   }, [card.sessionEvents, mount.sessionId]);
+  useEffect(() => {
+    if (mount.kind !== "overlay") return;
+    const bridge = desktopOverlayBridge();
+    if (!bridge) return;
+    const offPower = bridge.onPowerState?.((state) => {
+      void ready.current.then(() => adapter.current?.call("desktopOverlayPower", state)).catch(() => {});
+    });
+    const offWake = bridge.onWakeShortcut?.(() => {
+      void ready.current.then(() => adapter.current?.call("desktopOverlayWake", null)).catch(() => {});
+    });
+    return () => { offPower?.(); offWake?.(); };
+  }, [mount.kind]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
@@ -490,8 +541,10 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   }), [cards, reconnect, callbacks]);
   const controllers = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.controllerUrl).map(card => <HostedFrame key={`${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
     abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "controller", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
-  const overlays = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.overlay && card.documentUrl).map(card => <HostedFrame key={`overlay:${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
-    abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "overlay", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
+  const overlays = connected && sessionId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1"
+    ? cards.filter(card => card.frontendMode !== "declarative" && card.overlay && card.documentUrl).map(card => <HostedFrame key={`overlay:${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
+    abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "overlay", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />)
+    : null;
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));
   }, []);
