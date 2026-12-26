@@ -1,3 +1,11 @@
+---
+id: hosted-production-acceptance
+title: "Hosted Excalidraw Production Integration Acceptance"
+layer: runbook
+triggers: [hosted, acceptance, production, matrix]
+updated: "2026-12-26"
+status: active
+---
 # Hosted Excalidraw — final local integration acceptance
 
 ## Verdict and authorization

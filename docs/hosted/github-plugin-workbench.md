@@ -1,3 +1,11 @@
+---
+id: hosted-github-plugin-workbench
+title: "GitHub Plugin Workbench Redesign Proposal"
+layer: domain
+triggers: [hosted, github-plugin, workbench, proposal]
+updated: "2026-12-26"
+status: active
+---
 # GitHub plugin: workbench redesign (proposal)
 
 Status: proposal. Replaces the "issue-processing bot" framing in `pi-extensions/packages/github/docs/DESIGN.md`.

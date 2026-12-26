@@ -1,39 +1,37 @@
-# pi-webapp Agent Guide
+# pi-webapp Agent Guide (Layer 0)
 
-`pi-webapp` 是一个同时面向浏览器与 Electron 桌面端的统一前端应用（`src/ui/` 与 `src/client/` 负责 UI 与前端业务，`src/server/` 负责服务端，`src/plugins/builtin/` 负责内置垂直切片插件，`shared/` 负责跨壳体共享内核，`desktop/` 与 `bin/` 负责桌面壳与 CLI 启动器，`web/` 负责 Vite 入口与产物，`docs/` 负责对内工程文档与知识库，`website/` 负责对外 VitePress 用户文档站）。
+`pi-webapp` 是面向浏览器与 Electron 桌面端的本地优先个人 Agent 工作台（`src/ui/`、`src/client/`、`src/server/`、`src/plugins/builtin/`、`shared/`、`desktop/`、`bin/`、`web/`）。
 
-## 渐进式知识加载规则（Progressive Disclosure）
+## 渐进式知识加载（L0 → L3）
 
-本项目采用**按需分层加载**的知识沉淀体系，请遵循以下原则：
+1. **L0（本文件）**：只放全局红线与领域路由。
+2. **L1（[INDEX.md](INDEX.md)）**：由 `scripts/verify/knowledge-guard.mjs` 自动生成的全部活跃 L2 文档检索索引（含 `id` / `layer` / `triggers`）。
+3. **L2（`docs/`）**：按领域匹配后再读，避免冷启动全量加载。
+4. **L3（[docs/archive/README.md](docs/archive/README.md)）**：冻结历史快照与取证日志，默认不加载。
 
-1. **先匹配再读取**：不要一次性通读全部文档；根据当前任务涉及的领域，从下方索引表中只读取命中的入口文档（Layer 1）。
-2. **按需下钻**：阅读领域入口后，仅当任务涉及具体子专题时，再读取对应的专题细节文档（Layer 2）。
-3. **以代码与规范双重校验**：文档中的代码锚点用于快速定位，改动前仍以当前仓库实际代码为准。
+## 全局硬红线
 
----
+- **零单插件特判**：宿主核心（`src/`、`shared/`、`desktop/`、`bin/`）严禁新增单个官方/第三方插件硬编码或特判分支；扩展点不足只允许升级 `@chengzhiyi/pi-web-protocol`（由 `test/architecture/architecture.test.ts` 守卫）。
+- **QA-with-Code**：凡新增或修改 `/api/*` 路由、服务端核心服务、Hosted 能力或协议交互，必须同步更新单元测试与 `pi-qa` 覆盖，防止未覆盖路由基线回退。
+- **公开仓零泄漏**：禁止出现本机绝对路径（真实 `/Users/<name>/`）、私有仓引用或凭据/Token（由 `test/architecture/knowledge-guard.test.ts` 守卫）。
+- **分支与发版边界**：日常开发 PR 面向 `alpha`（仅 CI 验证）；`main` 为发版分支，未经人工批准禁止合入或触发发版。
 
-## 项目知识索引（Knowledge Index）
+## 领域知识路由（When to read）
 
 | 领域 | 触发场景（When to read） | 入口文档 |
 | --- | --- | --- |
-| **UI 设计规范** | 修改或新增 UI 布局、顶栏、侧边栏、桌面窗口框架、原生全屏、配色、圆角、边框、交互控件，或评审视觉设计时 | [docs/agent-knowledge/design/README.md](docs/agent-knowledge/design/README.md) |
-| **系统架构** | 理解前后端通信、插件宿主、工作区与会话状态流转时 | [docs/architecture.md](docs/architecture.md) |
-| **桌面端机制** | 修改 Electron 窗口、窗口状态与全屏 IPC、更新器、本地文件权限、预览或原生集成时 | [docs/desktop.md](docs/desktop.md) |
-| **架构决策记录 (ADR)** | 涉及终端、Git Review、滚动策略、桥接协议或侧边栏历史决策时 | [docs/decisions/](docs/decisions/) |
+| **UI 设计规范** | 改动布局、融合顶栏、侧边栏 Rail、主题 Tokens 或交互控件时 | [docs/agent-knowledge/design/README.md](docs/agent-knowledge/design/README.md) |
+| **系统架构与内置插件** | 理解前后端桥接、Builtin 插件归属、本地文件动作与资源边界时 | [docs/architecture.md](docs/architecture.md) |
+| **Hosted 插件宿主** | 改动插件安装、CSP iframe、Worker、Capabilities、锁定与恢复时 | [docs/agent-knowledge/hosted/README.md](docs/agent-knowledge/hosted/README.md) |
+| **多机协同 Peers** | 改动 Fleet 状态、跨机委派会话、远程审批或 Remote Stage 时 | [docs/agent-knowledge/peers/README.md](docs/agent-knowledge/peers/README.md) |
+| **Pi Hub 与隐私诊断** | 改动无 SDK 遥测、脱敏 Allowlist、Source Map 上传或 Hub 开关时 | [docs/diagnostics.md](docs/diagnostics.md) |
+| **桌面壳体与兼容性** | 改动 Electron 窗口/IPC/更新器、协议兼容或 macOS 小范围测试说明时 | [docs/desktop.md](docs/desktop.md) · [docs/desktop-testing.md](docs/desktop-testing.md) |
+| **CI、发版通道与验证** | 改动 CI 矩阵、`alpha`/`main` 发版流程、指纹校验或 Smoke 门禁时 | [docs/ci/ci.md](docs/ci/ci.md) · [docs/release-channels.md](docs/release-channels.md) |
+| **架构决策记录 (ADR)** | 涉及终端、Git Review、滚动策略、桥接契约或目录分层历史决策时 | [docs/decisions/](docs/decisions/) |
 
----
+## 常用验证命令
 
-## 扩展项目知识沉淀（How to Extend）
-
-未来新增领域知识（如测试规范、插件开发规范、发布流程、状态管理约定等）时，请按以下结构沉淀，保持 `AGENTS.md` 长期精简：
-
-```text
-AGENTS.md                                  # Layer 0: 轻量路由索引（只写触发条件与入口链接）
-docs/agent-knowledge/
-  <domain>/
-    README.md                              # Layer 1: 领域核心原则（5 条以内）+ 子专题路由表
-    <topic>.md                             # Layer 2: 具体规范、尺寸/约束、Do/Don't、代码锚点
+```sh
+npm run lint && npm run check && npm test
+node scripts/verify/knowledge-guard.mjs --check
 ```
-
-- **新增专题**：在对应 `<domain>/` 下新增 `<topic>.md`，并在该领域 `README.md` 的子专题表中注册。
-- **新增领域**：在 `docs/agent-knowledge/` 下新建 `<domain>/README.md`，并在本文件上方「项目知识索引」中增加一行路由。

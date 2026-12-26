@@ -1,3 +1,11 @@
+---
+id: system-architecture
+title: "Source Ownership and Builtin Plugins"
+layer: architecture
+triggers: [architecture, ownership, builtin, plugins, shared, server, client]
+updated: "2026-12-26"
+status: active
+---
 # Source ownership and builtin plugins
 
 ![pi-webapp system architecture](../assets/readme/architecture-en.png)

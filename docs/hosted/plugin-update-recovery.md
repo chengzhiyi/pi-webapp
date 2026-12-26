@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-update-recovery
+title: "Plugin Lifecycle and Host Update Recovery"
+layer: runbook
+triggers: [hosted, lifecycle, update-recovery, uninstall]
+updated: "2026-12-26"
+status: active
+---
 # Plugin lifecycle and host update recovery
 
 ## Scope and reproduced failures

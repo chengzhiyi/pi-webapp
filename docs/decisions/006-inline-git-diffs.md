@@ -1,3 +1,11 @@
+---
+id: adr-006-inline-git-diffs
+title: "ADR-006: Inline Git File Review"
+layer: architecture
+triggers: [adr, git, diff, inline]
+updated: "2026-12-26"
+status: active
+---
 # ADR-006: Inline Git file review
 
 Status: Accepted

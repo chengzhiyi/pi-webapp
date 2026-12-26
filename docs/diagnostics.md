@@ -1,3 +1,11 @@
+---
+id: privacy-first-diagnostics
+title: "Privacy-First Diagnostics (Pi Hub)"
+layer: domain
+triggers: [diagnostics, telemetry, pi-hub, privacy, scrubbing, sourcemaps]
+updated: "2026-12-26"
+status: active
+---
 # Privacy-First Diagnostics (Pi Hub)
 
 `pi-webapp` includes zero third-party telemetry SDKs (no Sentry, no analytics).

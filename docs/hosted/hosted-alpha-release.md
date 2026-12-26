@@ -1,3 +1,11 @@
+---
+id: hosted-alpha-release
+title: "Hosted Excalidraw Alpha Integration"
+layer: domain
+triggers: [hosted, alpha, integration, activity]
+updated: "2026-12-26"
+status: active
+---
 # Hosted Excalidraw alpha integration
 
 This integrates the previously accepted optional official Excalidraw plugin runtime

@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-gc
+title: "Hosted Plugin Reference-Aware GC"
+layer: domain
+triggers: [hosted, gc, retention, cleanup]
+updated: "2026-12-26"
+status: active
+---
 # Hosted plugin reference-aware GC (ORI-29)
 
 This implements disk retention, not cross-schema migration or final browser/desktop acceptance.

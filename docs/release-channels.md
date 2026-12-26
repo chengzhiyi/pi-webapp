@@ -1,3 +1,11 @@
+---
+id: release-channels
+title: "Release Channels (alpha / main / desktop)"
+layer: runbook
+triggers: [release, alpha, main, npm, desktop, fingerprint]
+updated: "2026-12-26"
+status: active
+---
 # Release channels / 发布通道
 
 ## Development workflow

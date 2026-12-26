@@ -1,3 +1,11 @@
+---
+id: ci-verification-layout
+title: "CI Verification Layout"
+layer: runbook
+triggers: [ci, verification, matrix, smoke]
+updated: "2026-12-26"
+status: active
+---
 # CI verification layout
 
 See [CI verification and release browsers](ci.md) for the current environment,

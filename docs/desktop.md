@@ -1,3 +1,11 @@
+---
+id: desktop-application
+title: "Desktop Application (Electron Shell)"
+layer: domain
+triggers: [desktop, electron, ipc, updater, runtime, compatibility]
+updated: "2026-12-26"
+status: active
+---
 # Desktop application
 
 The desktop application **pi** is an optional Electron host for the existing Web UI.

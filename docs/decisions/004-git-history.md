@@ -1,3 +1,11 @@
+---
+id: adr-004-git-history
+title: "ADR-004: Commit History and Branch Graph"
+layer: architecture
+triggers: [adr, git, history, graph]
+updated: "2026-12-26"
+status: active
+---
 # ADR-004: Commit history and branch graph
 
 Status: Accepted

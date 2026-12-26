@@ -1,3 +1,11 @@
+---
+id: hosted-host-versions
+title: "Hosted Plugin Host Versions"
+layer: domain
+triggers: [hosted, versions, compatibility, alpha]
+updated: "2026-12-26"
+status: active
+---
 # Hosted plugin host versions
 
 The host supports exact stable `x.y.z` and `x.y.z-alpha.N` identities. Core
