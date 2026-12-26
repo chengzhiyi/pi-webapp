@@ -44,6 +44,8 @@ export interface HostedCapabilityWiring {
   pluginIds?(): Iterable<string>;
   /** Optional fallback ModelRuntime resolver when no SDK workspace session is active yet. */
   getModelRuntime?(): Promise<VoiceModelRuntimeAuth | null>;
+  /** Loopback HTTP origin of the local bridge for zero-key realtime WS relays (e.g. `google-vertex`). */
+  getLoopbackOrigin?(): string | null;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -99,6 +101,7 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
       if (fromSessions) return fromSessions;
       return (await wiring.getModelRuntime?.()) ?? null;
     },
+    ...(wiring.getLoopbackOrigin ? { getLoopbackOrigin: wiring.getLoopbackOrigin } : {}),
   });
   return {
     approvals,

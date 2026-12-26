@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import test from "node:test";
 import type { HostedInvocation } from "@chengzhiyi/pi-web-protocol";
 import { parseBridgeEvent } from "#contracts/bridge-events.ts";
@@ -9,6 +10,7 @@ import { MemorySecretStore } from "#server/plugins/hosted/capabilities/secrets.t
 import { SessionActivityBus } from "#server/plugins/hosted/capabilities/session-activity.ts";
 import { VoiceBrokerService } from "#server/plugins/hosted/capabilities/voice.ts";
 import { HostedViewCoordinator } from "#server/plugins/hosted/views/views.ts";
+import { installVoiceWsRelay } from "#server/transport/voice-ws-relay.ts";
 
 const scope = { cwd: "/tmp/ws", workspaceId: "ws-1", sessionId: "sess-1" };
 const inv = (action = "test"): HostedInvocation => ({ requestId: "req-1", generation: 1, scope, kind: "action", action, input: {} });
@@ -198,4 +200,78 @@ test("HostedViewCoordinator admits overlay mounts without blocking document swit
   );
   assert.ok(reply.viewToken);
   assert.equal(coordinator.hasBlockingViews(), false, "overlay mount must not block plugin switch barrier");
+});
+
+test("VoiceBrokerService mints single-use loopback WS relay ticket for google-vertex without leaking API key", async () => {
+  const rawVertexKey = "AQ.SUPER-SECRET-VERTEX-KEY-99999";
+  const server = createServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const origin = `http://127.0.0.1:${port}`;
+
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { "google-vertex": rawVertexKey } }),
+    resolveGcloudAdc: async () => null,
+    getLoopbackOrigin: () => origin,
+  });
+
+  let seenUpstreamUrl = "";
+  const disposeRelay = installVoiceWsRelay(server, {
+    getExpectedOrigin: () => origin,
+    consumeTicket: ticket => voice.consumeRelayTicket(ticket),
+    createUpstreamWs: (url) => {
+      seenUpstreamUrl = url;
+      const listeners = new Map<string, Set<(ev: unknown) => void>>();
+      const emit = (type: string, ev: unknown) => { for (const fn of listeners.get(type) ?? []) fn(ev); };
+      const fake = {
+        readyState: WebSocket.CONNECTING as number,
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          let set = listeners.get(type);
+          if (!set) { set = new Set(); listeners.set(type, set); }
+          set.add(fn);
+        },
+        send(data: string) {
+          emit("message", { data: JSON.stringify({ echoed: data }) });
+        },
+        close() {
+          fake.readyState = WebSocket.CLOSED;
+          emit("close", { code: 1000, reason: "" });
+        },
+      };
+      setImmediate(() => {
+        fake.readyState = WebSocket.OPEN;
+        emit("open", {});
+      });
+      return fake as unknown as WebSocket;
+    },
+  });
+
+  try {
+    const caps = await voice.capabilities();
+    assert.equal(caps.recommendedTrack, "realtime");
+    assert.equal(caps.providers.find(p => p.provider === "google-vertex")?.authState, "ready");
+
+    const session = await voice.mintRealtimeSession({ provider: "google-vertex" });
+    assert.equal(session.provider, "google-vertex");
+    assert.equal(session.authQueryParam, "ticket");
+    assert.ok(session.token.startsWith("rt_"));
+    assert.equal(JSON.stringify(session).includes(rawVertexKey), false, "ticket must never leak raw Vertex key");
+
+    const ws = new WebSocket(`${session.url}?ticket=${encodeURIComponent(session.token)}`);
+    const received = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WS relay echo timeout")), 5_000);
+      ws.addEventListener("open", () => ws.send("hello-companion"));
+      ws.addEventListener("message", ev => { clearTimeout(timer); resolve(String(ev.data)); });
+      ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("WS error")); });
+    });
+    assert.deepEqual(JSON.parse(received), { echoed: "hello-companion" });
+    assert.ok(seenUpstreamUrl.includes(encodeURIComponent(rawVertexKey)), "host injects key strictly server-side");
+    ws.close();
+
+    // Replaying the same single-use ticket must be rejected
+    assert.equal(voice.consumeRelayTicket(session.token), null);
+  } finally {
+    disposeRelay();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
