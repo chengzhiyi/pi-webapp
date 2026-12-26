@@ -102,6 +102,7 @@ export interface HubSettingsViewProps {
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
   onToggleDiagnostics?: (enabled: boolean) => void;
+  onToggleMachine?: (machineId: string, enabled: boolean) => void;
   onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
@@ -123,6 +124,7 @@ export function HubSettingsView({
   onLogout,
   onToggleRemoteLink,
   onToggleDiagnostics,
+  onToggleMachine,
   onFocusMachine,
   onOpenMachine,
 }: HubSettingsViewProps) {
@@ -314,6 +316,7 @@ export function HubSettingsView({
           onLogout={onLogout}
           onToggleRemoteLink={onToggleRemoteLink}
           onToggleDiagnostics={onToggleDiagnostics}
+          onToggleMachine={onToggleMachine}
           onFocusMachine={onFocusMachine}
           onOpenMachine={onOpenMachine}
         />
@@ -332,6 +335,7 @@ interface AuthenticatedSectionsProps {
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
   onToggleDiagnostics?: (enabled: boolean) => void;
+  onToggleMachine?: (machineId: string, enabled: boolean) => void;
   onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
@@ -346,6 +350,7 @@ function AuthenticatedSections({
   onLogout,
   onToggleRemoteLink,
   onToggleDiagnostics,
+  onToggleMachine,
   onFocusMachine,
   onOpenMachine,
 }: AuthenticatedSectionsProps) {
@@ -575,15 +580,29 @@ function AuthenticatedSections({
           <h3>
             {t("我的机器", "My machines")} <span>{status.machines.length}</span>
           </h3>
-          <button
-            className="pi-hub-btn pi-hub-btn-sm pi-hub-btn-ghost"
-            type="button"
-            disabled={busy}
-            onClick={onRefresh}
-          >
-            <IconRefreshOutline14 size={14} />
-            <span>{busyAction === "refresh" ? t("正在刷新…", "Refreshing…") : t("刷新", "Refresh")}</span>
-          </button>
+          <div className="pi-hub-section-actions">
+            {safeExternalUrl(`${status.hubUrl.replace(/\/+$/, "")}/machines`) && (
+              <a
+                className="pi-hub-btn pi-hub-btn-sm pi-hub-btn-ghost"
+                href={safeExternalUrl(`${status.hubUrl.replace(/\/+$/, "")}/machines`)!}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={t("在 Pi Hub 控制台重命名或吊销重复/离线机器", "Rename or revoke stale machines in Pi Hub console")}
+              >
+                <IconLinkOutline14 size={14} />
+                <span>{t("在 Pi Hub 管理", "Manage in Pi Hub")}</span>
+              </a>
+            )}
+            <button
+              className="pi-hub-btn pi-hub-btn-sm pi-hub-btn-ghost"
+              type="button"
+              disabled={busy}
+              onClick={onRefresh}
+            >
+              <IconRefreshOutline14 size={14} />
+              <span>{busyAction === "refresh" ? t("正在刷新…", "Refreshing…") : t("刷新", "Refresh")}</span>
+            </button>
+          </div>
         </div>
 
         {status.machines.length === 0 ? (
@@ -597,9 +616,10 @@ function AuthenticatedSections({
                 key={machine.id}
                 machine={machine}
                 locale={locale}
-                daemonReady={status.daemon.state === "running" && status.daemon.bridgeReachable}
+                daemonReady={remoteLinkActive && status.daemon.state === "running" && status.daemon.bridgeReachable}
                 opening={openingMachineId === machine.id}
                 disabledAny={openingMachineId !== null || busy}
+                onToggleMachine={onToggleMachine}
                 onFocusMachine={onFocusMachine}
                 onOpenMachine={onOpenMachine}
               />
@@ -617,13 +637,15 @@ interface MachineRowProps {
   daemonReady: boolean;
   opening: boolean;
   disabledAny: boolean;
+  onToggleMachine?: (machineId: string, enabled: boolean) => void;
   onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
-function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onFocusMachine, onOpenMachine }: MachineRowProps) {
+function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onToggleMachine, onFocusMachine, onOpenMachine }: MachineRowProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const revoked = Boolean(machine.revokedAt);
+  const machineEnabled = machine.isCurrent ? true : machine.enabled !== false;
   const lastSeen = formatLastSeen(machine.lastSeenAt, locale);
   const metaParts = [
     `${machine.os}/${machine.arch}`,
@@ -636,28 +658,33 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onFocu
     ? t("这是当前机器", "This is the current machine")
     : revoked
       ? t("该机器已被吊销", "This machine has been revoked")
-      : !machine.online
-        ? t("该机器当前离线", "This machine is offline")
-        : !daemonReady
-          ? t("请先开启多机远程互联", "Enable Remote Link first")
-          : undefined;
+      : !machineEnabled
+        ? t("已停用该远程机器", "This remote machine is disabled")
+        : !machine.online
+          ? t("该机器当前离线", "This machine is offline")
+          : !daemonReady
+            ? t("请先开启多机远程互联", "Enable Remote Link first")
+            : undefined;
 
   const buttonDisabled = disabledAny || Boolean(disabledReason);
 
   return (
-    <li className="pi-hub-item-card">
+    <li className={machineEnabled ? "pi-hub-item-card" : "pi-hub-item-card pi-hub-item-card-disabled"}>
       <div className="pi-hub-item-row">
         <div className="pi-hub-item-main">
           <div className="pi-hub-item-title">
             <span
               className="pi-hub-status-dot"
-              data-state={revoked ? "error" : machine.online ? "online" : "idle"}
+              data-state={revoked ? "error" : machineEnabled && machine.online ? "online" : "idle"}
               aria-hidden="true"
             />
             <span>{machine.name}</span>
             {machine.isCurrent && <span className="pi-hub-badge pi-hub-badge-accent">{t("本机", "Current")}</span>}
             {revoked && <span className="pi-hub-badge pi-hub-badge-error">{t("已吊销", "Revoked")}</span>}
-            {!revoked && machine.piWebappRunning && (
+            {!revoked && !machine.isCurrent && !machineEnabled && (
+              <span className="pi-hub-badge">{t("已停用", "Disabled")}</span>
+            )}
+            {!revoked && machineEnabled && machine.online && machine.piWebappRunning && (
               <span className="pi-hub-badge pi-hub-badge-online">{t("运行中", "Running")}</span>
             )}
             {!revoked && !machine.online && (
@@ -685,6 +712,20 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onFocu
               onClick={() => onOpenMachine(machine.id)}
             >
               {opening ? t("正在打开…", "Opening…") : t("在浏览器打开", "Open in browser")}
+            </button>
+          )}
+          {!machine.isCurrent && !revoked && (
+            <button
+              className="pi-hub-switch"
+              type="button"
+              role="switch"
+              aria-checked={machineEnabled}
+              aria-label={t(`使用远程机器 ${machine.name}`, `Use remote machine ${machine.name}`)}
+              title={machineEnabled ? t("停用后将从左侧栏隐藏并禁止远程连接", "Disable to hide from sidebar and block remote connections") : t("重新启用该远程机器", "Re-enable this remote machine")}
+              disabled={disabledAny || !onToggleMachine}
+              onClick={() => onToggleMachine?.(machine.id, !machineEnabled)}
+            >
+              <span className="pi-hub-switch-thumb" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -935,6 +976,29 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
     }
   }, [applyStatus]);
 
+  const handleToggleMachine = useCallback(async (machineId: string, enabled: boolean) => {
+    mutationEpochRef.current += 1;
+    pollSeqRef.current += 1;
+    setBusyAction(`machine-toggle:${machineId}`);
+    setActionError(null);
+    try {
+      const next = await invokeRef.current(BUILTIN_IDS.hub, "machine-toggle", {
+        machineId,
+        enabled,
+      }) as HubStatusView;
+      if (aliveRef.current) {
+        setPollError(null);
+        applyStatus(next);
+      }
+    } catch (error) {
+      if (aliveRef.current) {
+        setActionError(errorText(error, textFor(localeRef.current, "切换远程机器状态失败", "Failed to toggle remote machine")));
+      }
+    } finally {
+      if (aliveRef.current) setBusyAction(null);
+    }
+  }, [applyStatus]);
+
   const handleFocusMachine = useCallback((targetMachineId: string) => {
     setActionError(null);
     if (typeof window === "undefined") return;
@@ -980,6 +1044,7 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       onLogout={() => { void handleLogout(); }}
       onToggleRemoteLink={(enabled) => { void handleToggleRemoteLink(enabled); }}
       onToggleDiagnostics={(enabled) => { void handleToggleDiagnostics(enabled); }}
+      onToggleMachine={(machineId, enabled) => { void handleToggleMachine(machineId, enabled); }}
       onFocusMachine={handleFocusMachine}
       onOpenMachine={(machineId) => { void handleOpenMachine(machineId); }}
     />

@@ -149,6 +149,7 @@ function mapMachineDto(raw: unknown, currentMachineId: string): HubMachineView {
     os: raw.os,
     arch: raw.arch,
     hostname: typeof raw.hostname === "string" ? raw.hostname : null,
+    irohNodeId: typeof raw.iroh_node_id === "string" ? raw.iroh_node_id : null,
     online: raw.online === true,
     piWebappRunning: raw.pi_webapp_running === true,
     piWebappVersion: typeof raw.pi_webapp_version === "string" ? raw.pi_webapp_version : null,

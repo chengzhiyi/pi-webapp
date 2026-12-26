@@ -137,6 +137,20 @@ export function PiApp() {
     if (!matched || matched.nodeId === activeRemoteTarget.peerId) return activeRemoteTarget;
     return { ...activeRemoteTarget, peerId: matched.nodeId };
   }, [activeRemoteTarget, bridge.fleet.machines]);
+  useEffect(() => {
+    if (!activeRemoteTarget) return;
+    if (!bridge.fleet.configured) {
+      clearRemoteTarget();
+      return;
+    }
+    if (!bridge.fleet.syncedAt) return;
+    const stillVisible = bridge.fleet.machines.some(
+      (machine) =>
+        machine.nodeId === activeRemoteTarget.peerId
+        || (machine.machineId && machine.machineId.toLowerCase() === activeRemoteTarget.peerId.toLowerCase()),
+    );
+    if (!stillVisible) clearRemoteTarget();
+  }, [activeRemoteTarget, bridge.fleet.configured, bridge.fleet.syncedAt, bridge.fleet.machines, clearRemoteTarget]);
   const recovery = useMemo(() => drawingRecovery(() => setPluginsOpen(true)), []);
   const [sideChatFocusSignal, setSideChatFocusSignal] = useState(0);
   const sideChatControllerRef = useRef<SideChatController>(null!);

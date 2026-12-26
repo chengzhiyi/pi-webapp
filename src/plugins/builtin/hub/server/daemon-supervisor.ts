@@ -279,11 +279,14 @@ export class HubDaemonSupervisor {
     if (typeof targetMachineId !== "string" || !UUID_RE.test(targetMachineId)) {
       throw new Error("Invalid target machine ID");
     }
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    const authHeader = await this.readBridgeAuthHeader();
+    if (authHeader) headers.authorization = authHeader;
     let response: Response;
     try {
       response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/open`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ target_machine_id: targetMachineId }),
         signal: AbortSignal.timeout(this.openTimeoutMs),
       });
@@ -387,11 +390,51 @@ export class HubDaemonSupervisor {
     return this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
   }
 
+  private isLoopbackMatchingBridgePort(rawUrl: string): boolean {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== "http:" || parsed.username || parsed.password) return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") return false;
+      const port = parsed.port ? Number(parsed.port) : 80;
+      return port === this.bridgePort;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readBridgeAuthHeader(): Promise<string | null> {
+    const envUrl = this.env.PI_PEER_ADAPTER_URL?.trim();
+    if (envUrl) {
+      if (!this.isLoopbackMatchingBridgePort(envUrl)) return null;
+      const envToken = this.env.PI_PEER_ADAPTER_TOKEN?.trim();
+      return envToken ? `Bearer ${envToken}` : null;
+    }
+    const discoveryPath = this.env.PI_PEER_ADAPTER_FILE?.trim()
+      || join(this.resolveAgentDir(), "pi-web", "peer-adapter.json");
+    try {
+      const raw = await readFile(discoveryPath, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed) || typeof parsed.url !== "string" || typeof parsed.token !== "string") {
+        return null;
+      }
+      if (!this.isLoopbackMatchingBridgePort(parsed.url)) return null;
+      const token = parsed.token.trim();
+      return token ? `Bearer ${token}` : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async probeBridge(): Promise<BridgeProbeResult> {
+    const headers: Record<string, string> = {};
+    const authHeader = await this.readBridgeAuthHeader();
+    if (authHeader) headers.authorization = authHeader;
     let response: Response;
     try {
       response = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/status`, {
         method: "GET",
+        headers,
         signal: AbortSignal.timeout(this.probeTimeoutMs),
       });
     } catch (error) {
