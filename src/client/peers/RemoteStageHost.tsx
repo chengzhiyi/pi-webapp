@@ -73,13 +73,6 @@ function openExternal(url: string | undefined): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-function formatLinkLabel(linkType: string | undefined): string {
-  if (!linkType) return "";
-  if (linkType === "p2p" || linkType === "direct") return "P2P";
-  if (linkType === "relay") return "Relay";
-  return linkType;
-}
-
 function useEffectiveTheme(): "light" | "dark" {
   const preference = useThemePreference();
   const [systemDark, setSystemDark] = useState(() =>
@@ -462,9 +455,7 @@ export function RemoteStageHost({
     mountOrderRef.current = mountedEntries.map((entry) => entry.peerId);
   }, [mountedEntries]);
   const activeError = activePeerId ? openErrors[activePeerId] : undefined;
-  const bannerMachineName = activeMachine?.name ?? activeEntry?.machineName ?? activePeerId ?? "";
-  const bannerLinkLabel = formatLinkLabel(activeMachine?.linkType ?? activeEntry?.linkType);
-  const bannerRttMs = activeMachine?.rttMs ?? activeEntry?.rttMs;
+  const stageMachineName = activeMachine?.name ?? activeEntry?.machineName ?? activePeerId ?? "";
   const openUrl = isSafeHttpUrl(activeEntry?.url) ? activeEntry.url : undefined;
 
   const disconnectedMessage = !activeMachine
@@ -474,23 +465,21 @@ export function RemoteStageHost({
       : textFor(locale, "远端 pi-webapp 未在运行", "Remote pi-webapp is not running");
 
   return (
-    <section className={styles.root} hidden={!activeTarget} aria-label={bannerMachineName || textFor(locale, "远端舞台", "Remote stage")}>
-      {activeTarget && (
-        <header className={styles.banner}>
-          <div className={styles.identity}>
-            <span className={activeAvailable ? styles.dotOnline : styles.dotOffline} aria-hidden="true" />
-            <strong className={styles.machineName}>{bannerMachineName}</strong>
-            {(bannerLinkLabel || typeof bannerRttMs === "number") && (
-              <span className={styles.badge}>
-                {bannerLinkLabel}
-                {bannerLinkLabel && typeof bannerRttMs === "number" ? " · " : ""}
-                {typeof bannerRttMs === "number" ? `${Math.round(bannerRttMs)} ms` : ""}
-              </span>
+    <section
+      className={styles.root}
+      hidden={!activeTarget}
+      data-remote-stage={activeTarget?.peerId ?? undefined}
+      aria-label={stageMachineName || textFor(locale, "远端舞台", "Remote stage")}
+    >
+      {activeTarget && activeAvailable && activeEntry?.legacyFallback && (
+        <div className={styles.legacyBanner} role="status">
+          <span className={styles.legacyText}>
+            {textFor(
+              locale,
+              "远端机器 pi-webapp 版本较旧，暂不支持原生无缝嵌入，请升级远端版本或在系统浏览器中打开",
+              "Remote pi-webapp is outdated and does not support seamless embedding yet. Upgrade it or open it in the system browser.",
             )}
-            <span className={styles.contextHint}>
-              {textFor(locale, "文件与终端执行于远端磁盘", "Files and terminal run on remote disk")}
-            </span>
-          </div>
+          </span>
           <div className={styles.actions}>
             {openUrl && (
               <button
@@ -505,27 +494,6 @@ export function RemoteStageHost({
               {textFor(locale, "返回本机", "Back to local")}
             </button>
           </div>
-        </header>
-      )}
-
-      {activeTarget && activeAvailable && activeEntry?.legacyFallback && (
-        <div className={styles.legacyBanner} role="status">
-          <span className={styles.legacyText}>
-            {textFor(
-              locale,
-              "远端机器 pi-webapp 版本较旧，暂不支持原生无缝嵌入，请升级远端版本或在系统浏览器中打开",
-              "Remote pi-webapp is outdated and does not support seamless embedding yet. Upgrade it or open it in the system browser.",
-            )}
-          </span>
-          {openUrl && (
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => openExternal(openUrl)}
-            >
-              {textFor(locale, "在系统浏览器中打开", "Open in system browser")}
-            </button>
-          )}
         </div>
       )}
 

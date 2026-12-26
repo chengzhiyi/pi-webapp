@@ -40,6 +40,8 @@ function makeOnboardingHarness(options?: { initialConfigured?: boolean; delayIns
     { id: "github-copilot", name: "GitHub Copilot", configured: false, storedCredential: false, methods: ["api_key", "oauth"] },
     { id: "kimi-coding", name: "Kimi For Coding", configured: false, storedCredential: false, methods: ["api_key", "oauth"] },
     { id: "moonshotai-cn", name: "Moonshot AI CN", configured: false, storedCredential: false, methods: ["api_key"] },
+    { id: "qwen-token-plan-cn", name: "Qwen Token Plan CN", configured: false, storedCredential: false, methods: ["api_key"] },
+    { id: "zai-coding-cn", name: "Z.AI Coding CN", configured: false, storedCredential: false, methods: ["api_key"] },
   ];
 
   const hostedPlugins: HostedPluginCard[] = [
@@ -312,6 +314,59 @@ test("empty-hero starter tiles activate tools on ready plugins, support cancel d
     await expect(page.getByRole("textbox")).toContainText("请帮我画一张订单履约流程图。");
     expect(harness.activatedTools.at(-1)).toEqual({ sessionId: "onboarding-session", pluginId: "@example/starter-draw" });
     await expect(page.getByText(/Draw 已就绪/)).toBeVisible();
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("settings add-provider sub-view offers categories, smart alias/configured/custom search, and focused connect step", async ({ page }) => {
+  const harness = makeOnboardingHarness({ initialConfigured: true });
+  const bridge = await startBridge(harness.host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  try {
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto(bridge.url);
+
+    await page.getByRole("button", { name: /Pi 设置/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    await dialog.getByRole("button", { name: "＋ 添加提供方" }).click();
+
+    // Dedicated sub-view replaces configured cards and shows back button + total count + balanced 4-card recommended grid.
+    await expect(dialog.getByRole("button", { name: /返回模型/ })).toBeVisible();
+    await expect(dialog.getByText(/共 \d+ 个/)).toBeVisible();
+    const quickList = dialog.getByRole("list", { name: "常用模型提供方" });
+    await expect(quickList.getByRole("listitem")).toHaveCount(4);
+    await expect(quickList).toContainText("Moonshot AI CN");
+
+    // Category filter pills narrow the catalog cleanly.
+    const otherList = dialog.getByRole("list", { name: "其他模型提供方" });
+    await expect(otherList).toContainText("GitHub Copilot");
+    await dialog.getByRole("tab", { name: /编程套餐/ }).click();
+    await expect(otherList).toContainText("Z.AI Coding CN");
+    await expect(otherList).toContainText("套餐专属");
+    await expect(otherList).not.toContainText("OpenAI");
+
+    // Smart search matches model aliases, already-configured providers, and local/custom endpoints.
+    const search = dialog.getByRole("searchbox", { name: "搜索模型提供方" });
+    await search.fill("claude");
+    await expect(otherList).toContainText("Anthropic");
+
+    await search.fill("deepseek");
+    const configuredMatches = dialog.getByRole("list", { name: "已匹配的已配置提供方" });
+    await expect(configuredMatches).toContainText("DeepSeek");
+    await expect(configuredMatches).toContainText("去编辑");
+
+    await search.fill("ollama");
+    await expect(dialog.getByRole("button", { name: /添加自定义提供方（Ollama \/ 中转）/ })).toBeVisible();
+
+    // Clicking a provider transitions to the focused connect step and back button returns cleanly.
+    await search.fill("智谱");
+    await otherList.getByRole("button", { name: /Z\.AI Coding CN/ }).click();
+    await expect(dialog.getByRole("heading", { name: "连接 Z.AI Coding CN" })).toBeVisible();
+    await expect(dialog).toContainText("仅适用于智谱 GLM Coding 套餐专属 Key");
+    await dialog.getByRole("button", { name: /返回提供方列表/ }).click();
+    await expect(search).toHaveValue("智谱");
   } finally {
     await bridge.close();
   }

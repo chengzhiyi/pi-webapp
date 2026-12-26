@@ -7,7 +7,7 @@ import { workspaceSessionsHost } from "./workspace-sessions-host.ts";
 import { HostedJobRunner } from "./jobs.ts";
 import { WorkspaceAssetService } from "#server/assets/workspace-asset-service.ts";
 import { WorkflowJobService } from "#server/assets/workflow-job-service.ts";
-import { PeerAdapterClient } from "#server/peers/peer-adapter-client.ts";
+import { PeerAdapterClient, type PeerAccessPolicy } from "#server/peers/peer-adapter-client.ts";
 import { DEFAULT_POLICIES } from "../catalog/official-catalog.ts";
 import type { WorkflowJobsPolicy } from "../catalog/plugin-policies.ts";
 import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
@@ -44,6 +44,8 @@ export interface HostedCapabilityWiring {
   pluginIds?(): Iterable<string>;
   /** Optional fallback ModelRuntime resolver when no SDK workspace session is active yet. */
   getModelRuntime?(): Promise<VoiceModelRuntimeAuth | null>;
+  /** Optional local access policy controlling master Remote Link switch and per-machine enablement. */
+  peerAccessPolicy?: PeerAccessPolicy;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -68,7 +70,9 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     releaseDetached: async id => { approvals.forget(id); await need().releaseDetached(id); },
     detachedEvents: (...a) => need().detachedEvents(...a),
   };
-  const peerAdapter = new PeerAdapterClient();
+  const peerAdapter = new PeerAdapterClient(
+    wiring.peerAccessPolicy ? { accessPolicy: wiring.peerAccessPolicy } : {},
+  );
   const remoteCasRoot = wiring.remoteCasRoot ?? (wiring.remoteJobsRoot ? join(wiring.remoteJobsRoot, "_cas") : undefined);
   const assets = new WorkspaceAssetService({
     peerAdapter,

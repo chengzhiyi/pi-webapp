@@ -12,67 +12,6 @@
   display: none;
 }
 
-.banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  flex: none;
-  flex-wrap: wrap;
-  background: var(--dsw-alias-state-business-tertiary);
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
-}
-
-.identity {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dotOnline,
-.dotOffline {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dotOnline {
-  background: var(--dsw-alias-state-success-primary);
-}
-
-.dotOffline {
-  background: var(--dsw-alias-state-error-primary);
-}
-
-.machineName {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-bg-layer-1);
-  border: 1px solid var(--dsw-alias-border-l2);
-}
-
-.contextHint {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
 .actions {
   display: flex;
   align-items: center;

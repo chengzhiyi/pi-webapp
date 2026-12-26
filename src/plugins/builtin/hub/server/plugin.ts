@@ -37,6 +37,7 @@ const HUB_ACTIONS = [
   "login-cancel",
   "logout",
   "capability-toggle",
+  "machine-toggle",
   "machine-open",
 ] as const;
 
@@ -74,6 +75,7 @@ export interface HubPluginOptions {
   defaultHubUrl?: string;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   upgradeCheckCooldownMs?: number;
+  onRemotePolicyChanged?: () => void;
   supervisorOptions?: Omit<HubDaemonSupervisorOptions, "agentDir" | "bridgePort" | "env" | "fetchImpl" | "spawnImpl">;
 }
 
@@ -108,6 +110,7 @@ class HubPluginController {
   private readonly supervisor: HubDaemonSupervisor;
   private readonly defaultHubUrl: string;
   private readonly upgradeCheckCooldownMs: number;
+  private readonly onRemotePolicyChanged?: () => void;
 
   private closed = false;
   private lifecycleEpoch = 0;
@@ -129,6 +132,7 @@ class HubPluginController {
     const hubDir = options.hubDir ?? resolveHubDir(env);
     this.defaultHubUrl = options.defaultHubUrl ?? DEFAULT_HUB_URL;
     this.upgradeCheckCooldownMs = options.upgradeCheckCooldownMs ?? DEFAULT_UPGRADE_CHECK_COOLDOWN_MS;
+    this.onRemotePolicyChanged = options.onRemotePolicyChanged;
     this.store = new HubStateStore(hubDir);
     this.provisioner = new PiLinkProvisioner({
       hubDir,
@@ -167,6 +171,7 @@ class HubPluginController {
         if (state.capabilities?.remoteLink.enabled && state.autoStartRemoteLink) {
           void this.enqueueReconcile(state, config, epoch, false);
         }
+        this.notifyRemotePolicyChanged();
       },
       onError: (message) => {
         if (this.closed) return;
@@ -221,6 +226,10 @@ class HubPluginController {
       }
       if (path === `${HUB_ROUTE_PREFIX}/capability-toggle`) {
         await this.handleCapabilityToggle(body, json);
+        return;
+      }
+      if (path === `${HUB_ROUTE_PREFIX}/machine-toggle`) {
+        await this.handleMachineToggle(body, json);
         return;
       }
       if (path === `${HUB_ROUTE_PREFIX}/machine-open`) {
@@ -293,7 +302,60 @@ class HubPluginController {
     this.lifecycleEpoch += 1;
     this.reconcileEpoch += 1;
     this.resetTransientProvisionStatus();
+    this.notifyRemotePolicyChanged();
     json(200, await this.getStatus(true));
+  }
+
+  private notifyRemotePolicyChanged(): void {
+    try {
+      this.onRemotePolicyChanged?.();
+    } catch {
+      // Best-effort notification to refresh fleet subscribers.
+    }
+  }
+
+  private decorateMachines(machines: readonly HubMachineView[], state: HubState): HubMachineView[] {
+    const disabled = new Set((state.disabledMachineIds ?? []).map((id) => id.toLowerCase()));
+    return machines.map((machine) => ({
+      ...machine,
+      enabled: machine.isCurrent ? true : !disabled.has(machine.id.toLowerCase()),
+    }));
+  }
+
+  private syncDisabledPeerNodeIds(
+    disabledMachineIds: readonly string[],
+    existingNodeIds: readonly string[],
+    machines: readonly HubMachineView[],
+  ): string[] {
+    const disabledSet = new Set(disabledMachineIds.map((id) => id.toLowerCase()));
+    const knownByNode = new Map<string, string>();
+    for (const machine of machines) {
+      if (machine.irohNodeId) {
+        knownByNode.set(machine.irohNodeId.toLowerCase(), machine.id.toLowerCase());
+      }
+    }
+    const nextNodes: string[] = [];
+    const seen = new Set<string>();
+    const addNode = (nodeId: string) => {
+      const trimmed = nodeId.trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      nextNodes.push(trimmed);
+    };
+    for (const existing of existingNodeIds) {
+      const matchedMachineId = knownByNode.get(existing.toLowerCase());
+      if (matchedMachineId && !disabledSet.has(matchedMachineId)) continue;
+      if (disabledSet.size === 0) continue;
+      addNode(existing);
+    }
+    for (const machine of machines) {
+      if (machine.irohNodeId && disabledSet.has(machine.id.toLowerCase())) {
+        addNode(machine.irohNodeId);
+      }
+    }
+    return nextNodes;
   }
 
   private async handleCapabilityToggle(
@@ -348,6 +410,66 @@ class HubPluginController {
       json(outcome.status, { error: outcome.error });
       return;
     }
+    if (capability === "remote_link") {
+      this.notifyRemotePolicyChanged();
+    }
+    json(200, await this.getStatus());
+  }
+
+  private async handleMachineToggle(
+    body: Record<string, unknown>,
+    json: PluginRequestContext["json"],
+  ): Promise<void> {
+    if (typeof body.machineId !== "string" || !UUID_RE.test(body.machineId) || typeof body.enabled !== "boolean") {
+      json(400, { error: "远程机器开关参数无效" });
+      return;
+    }
+    const targetMachineId = body.machineId;
+    const enabled = body.enabled;
+    const lifeEpoch = this.lifecycleEpoch;
+    const outcome = await this.runSerialized(async (): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
+      if (this.closed || lifeEpoch !== this.lifecycleEpoch) {
+        return { ok: false, status: 409, error: "登录状态已变更，请重试" };
+      }
+      if (this.revoked) {
+        return { ok: false, status: 409, error: this.revokedError ?? "此设备已被吊销，请重新登录" };
+      }
+      const stateRes = await this.store.readHubState();
+      if (!stateRes.ok) return { ok: false, status: 409, error: this.redact(stateRes.error) };
+      if (!stateRes.value) return { ok: false, status: 409, error: "请先登录 Pi Hub" };
+      const cfgRes = await this.store.readPiLinkConfig();
+      if (!cfgRes.ok) return { ok: false, status: 409, error: this.redact(cfgRes.error) };
+      if (!cfgRes.value) return { ok: false, status: 409, error: "缺少 pi-link.json 配置" };
+      if (cfgRes.value.machine_id.toLowerCase() === targetMachineId.toLowerCase()) {
+        return { ok: false, status: 400, error: "无法停用本机" };
+      }
+
+      const targetLower = targetMachineId.toLowerCase();
+      const prevDisabled = stateRes.value.disabledMachineIds ?? [];
+      const nextDisabled = enabled
+        ? prevDisabled.filter((id) => id.toLowerCase() !== targetLower)
+        : prevDisabled.some((id) => id.toLowerCase() === targetLower)
+          ? [...prevDisabled]
+          : [...prevDisabled, targetMachineId];
+      const nextDisabledNodes = this.syncDisabledPeerNodeIds(
+        nextDisabled,
+        stateRes.value.disabledPeerNodeIds ?? [],
+        this.cachedMachines,
+      );
+      const updated: HubState = {
+        ...stateRes.value,
+        disabledMachineIds: nextDisabled,
+        disabledPeerNodeIds: nextDisabledNodes,
+      };
+      await this.store.writeHubState(updated);
+      return { ok: true };
+    });
+
+    if (!outcome.ok) {
+      json(outcome.status, { error: outcome.error });
+      return;
+    }
+    this.notifyRemotePolicyChanged();
     json(200, await this.getStatus());
   }
 
@@ -359,6 +481,7 @@ class HubPluginController {
       json(400, { error: "目标机器 ID 无效" });
       return;
     }
+    const targetMachineId = body.targetMachineId;
     if (this.revoked) {
       json(409, { error: this.revokedError ?? "此设备已被吊销，请重新登录" });
       return;
@@ -368,12 +491,20 @@ class HubPluginController {
       json(409, { error: "请先登录 Pi Hub" });
       return;
     }
+    if (stateRes.value.autoStartRemoteLink === false) {
+      json(409, { error: "请先开启多机远程互联" });
+      return;
+    }
+    if ((stateRes.value.disabledMachineIds ?? []).some((id) => id.toLowerCase() === targetMachineId.toLowerCase())) {
+      json(409, { error: "该远程机器已停用，请先启用后再打开" });
+      return;
+    }
     if (this.knownSecrets.length === 0) {
       const cfgRes = await this.store.readPiLinkConfig();
       if (cfgRes.ok && cfgRes.value) this.recordSecrets(cfgRes.value);
     }
     try {
-      const opened = await this.supervisor.openRemoteMachine(body.targetMachineId);
+      const opened = await this.supervisor.openRemoteMachine(targetMachineId);
       json(200, opened);
     } catch (error) {
       json(502, { error: this.redact(error instanceof Error ? error.message : String(error)) });
@@ -396,6 +527,7 @@ class HubPluginController {
       await this.supervisor.stop();
       await this.store.clearLogoutState();
     });
+    this.notifyRemotePolicyChanged();
   }
 
   private async buildUnauthenticatedStatus(): Promise<HubStatusView> {
@@ -545,6 +677,12 @@ class HubPluginController {
         if (this.closed || this.revoked || epoch !== this.lifecycleEpoch) return null;
         const latestRes = await this.store.readHubState();
         if (!latestRes.ok || !latestRes.value) return null;
+        const latestDisabled = latestRes.value.disabledMachineIds ?? [];
+        const syncedDisabledNodes = this.syncDisabledPeerNodeIds(
+          latestDisabled,
+          latestRes.value.disabledPeerNodeIds ?? [],
+          refresh.machines,
+        );
         const merged: HubState = {
           hubUrl: state.hubUrl,
           configOwnership: latestRes.value.configOwnership,
@@ -553,6 +691,8 @@ class HubPluginController {
           irohNodeId: state.irohNodeId,
           autoStartRemoteLink: latestRes.value.autoStartRemoteLink,
           diagnosticsEnabled: latestRes.value.diagnosticsEnabled ?? true,
+          ...(latestDisabled.length > 0 ? { disabledMachineIds: latestDisabled } : {}),
+          ...(syncedDisabledNodes.length > 0 ? { disabledPeerNodeIds: syncedDisabledNodes } : {}),
           lastSyncedAt: refresh.syncedAt,
         };
         await this.store.writeHubState(merged);
@@ -588,7 +728,7 @@ class HubPluginController {
       hasCliConfig: false,
       user: effectiveState.user,
       currentMachine,
-      machines: this.cachedMachines,
+      machines: this.decorateMachines(this.cachedMachines, effectiveState),
       capabilities: effectiveState.capabilities,
       pendingLogin: this.auth.getPendingLogin(),
       provision: this.provisionStatus,

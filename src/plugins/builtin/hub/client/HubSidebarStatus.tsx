@@ -14,9 +14,32 @@ export function notifyHubStatusUpdated(status: HubStatusView): void {
   window.dispatchEvent(new CustomEvent<HubStatusView>(HUB_STATUS_EVENT, { detail: status }));
 }
 
+function isRemoteLinkActive(status: HubStatusView): boolean {
+  return Boolean(status.capabilities?.remoteLink.enabled) && status.daemon.exposure !== "disabled";
+}
+
+function isProvisionActive(state: HubStatusView["provision"]["state"]): boolean {
+  return state === "checking" || state === "downloading" || state === "verifying" || state === "extracting";
+}
+
+function isRemoteLinkError(status: HubStatusView): boolean {
+  return (
+    isRemoteLinkActive(status) &&
+    (status.daemon.state === "error" || status.provision.state === "error" || status.provision.state === "unsupported")
+  );
+}
+
+function isRemoteLinkStarting(status: HubStatusView): boolean {
+  return isRemoteLinkActive(status) && (status.daemon.state === "starting" || isProvisionActive(status.provision.state));
+}
+
 function dotState(status: HubStatusView | null): "online" | "pending" | "error" | "idle" {
   if (!status) return "idle";
-  if (status.authState === "authenticated") return "online";
+  if (status.authState === "authenticated") {
+    if (isRemoteLinkError(status)) return "error";
+    if (isRemoteLinkStarting(status)) return "pending";
+    return "online";
+  }
   if (status.authState === "authorizing" || status.pendingLogin) return "pending";
   if (status.authState === "revoked" || status.authState === "error") return "error";
   return "idle";
@@ -28,6 +51,8 @@ function statusHint(status: HubStatusView | null, locale: "zh" | "en"): string {
   if (status.authState === "authorizing" || status.pendingLogin) return t("Pi Hub · 等待授权", "Pi Hub · Waiting for approval");
   if (status.authState === "revoked") return t("Pi Hub · 设备已吊销", "Pi Hub · Device revoked");
   if (status.authState === "error") return t("Pi Hub · 连接异常", "Pi Hub · Connection issue");
+  if (isRemoteLinkError(status)) return t("Pi Hub · 远程互联异常", "Pi Hub · Remote Link issue");
+  if (isRemoteLinkStarting(status)) return t("Pi Hub · 远程互联启动中", "Pi Hub · Starting Remote Link");
   return status.daemon.state === "running"
     ? t("Pi Hub · 已登录（远程互联运行中）", "Pi Hub · Signed in (Remote Link running)")
     : t("Pi Hub · 已登录", "Pi Hub · Signed in");
