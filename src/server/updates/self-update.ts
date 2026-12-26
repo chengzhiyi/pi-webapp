@@ -56,6 +56,7 @@ export class SelfUpdater {
   private readonly desktopManaged: boolean;
   private readonly desktopPackageUpdates: boolean;
   private readonly desktopReleaseChannels: boolean;
+  private readonly packageUpdatesPaused: boolean;
   private readonly targetPeerSpecs: (version: string) => Promise<string[]>;
   private readonly verifyPackage: typeof verifyDesktopPackage;
   private readonly pluginWarnings?: (version: string) => Promise<Array<{ pluginId: string; message: string }>>;
@@ -80,7 +81,7 @@ export class SelfUpdater {
   }
 
   constructor(options: { agentDir: string; packageRoot: string; launcherNonce?: string; runNpm?: (args: string[], signal?: AbortSignal) => Promise<string>; desktopManaged?: boolean;
-    desktopPackageUpdates?: boolean; desktopReleaseChannels?: boolean; peerSpecs?: typeof desktopPeerSpecs; verifyPackage?: typeof verifyDesktopPackage;
+    desktopPackageUpdates?: boolean; desktopReleaseChannels?: boolean; packageUpdatesPaused?: boolean; peerSpecs?: typeof desktopPeerSpecs; verifyPackage?: typeof verifyDesktopPackage;
     /** Plugins unavailable on a target version. Shown before updating; never a gate. */
     pluginWarnings?: (version: string) => Promise<Array<{ pluginId: string; message: string }>>;
     /** Best-effort download of plugin releases compatible with the target. Failures never reach the update. */
@@ -97,6 +98,7 @@ export class SelfUpdater {
     // Old shells retain their protection until upgraded once to a capable shell.
     this.desktopPackageUpdates = options.desktopPackageUpdates ?? process.env.PI_WEBAPP_DESKTOP_PACKAGE_UPDATES === "1";
     this.desktopReleaseChannels = options.desktopReleaseChannels ?? process.env.PI_WEBAPP_DESKTOP_RELEASE_CHANNELS === "1";
+    this.packageUpdatesPaused = options.packageUpdatesPaused ?? process.env.PI_WEBAPP_PAUSE_PACKAGE_UPDATES === "1";
     this.targetPeerSpecs = options.peerSpecs ? async () => options.peerSpecs!(this.packageRoot) : async version => {
       const output = (await this.runNpm(["view", `pi-webapp@${version}`, "peerDependencies", "--json", "--prefer-online"], this.downloadAbort?.signal)).trim();
       // Releases predating the declared SDK contract retain the verified local pair.
@@ -278,6 +280,8 @@ export class SelfUpdater {
     const transaction = await this.transaction();
     if (transaction && !terminal(transaction.phase)) status.recovery = { version: transaction.version, phase: transaction.phase, canCancel: transaction.phase !== "restart-requested" };
     else if (transaction?.phase === "failed" && transaction.message) status.lastFailure = { version: transaction.version, message: transaction.message };
+    if (this.desktopManaged && this.packageUpdatesPaused) return { ...status, available: false, canRestart: false,
+      reason: "已在桌面菜单中暂停自动更新，当前保留本地内置业务包。" };
     if (this.desktopManaged && !this.desktopPackageUpdates) return { ...status, canRestart: false, requiresDesktopUpgrade: true,
       reason: "当前桌面外壳尚不支持业务包在线更新，请先安装新版桌面应用。" };
     if (this.desktopManaged && channel === "alpha" && !this.desktopReleaseChannels) return { ...status, canRestart: false,
@@ -331,6 +335,7 @@ export class SelfUpdater {
   /** Download and validate only, then write the candidate. The host selects nothing and holds no
    * cross-process lock; the launcher decides whether the candidate becomes the running version. */
   private async prepareUpdate(request?: UpdateRequest): Promise<PreparedUpdate> {
+    if (this.desktopManaged && this.packageUpdatesPaused) throw new Error("已在桌面菜单中暂停自动更新，当前保留本地内置业务包");
     if (this.desktopManaged && !this.desktopPackageUpdates) throw new Error("当前桌面应用不支持业务包在线更新，请先安装新版桌面应用");
     if (!this.launcherNonce) throw new Error("当前页面无法自动重启 Pi");
     if (existsSync(join(this.packageRoot, ".git"))) throw new Error("源码目录不能通过网页升级");

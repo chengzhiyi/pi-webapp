@@ -11,7 +11,7 @@ import { HostedViewCoordinator, type AuthenticatedViewScope } from "../views/vie
 import type { HostedBridgeHandlers } from "../views/routes.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
 import { frameAllowFor, invokeTimeoutFor, policyFor, workspaceRulesFor, type HostedPluginPolicy } from "../catalog/plugin-policies.ts";
-import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsWasm } from "../views/frame-csp.ts";
+import { HOSTED_SVG_ASSET_CSP, hostedFrameCsp, manifestRequestsFrames, manifestRequestsVoiceBroker, manifestRequestsWasm } from "../views/frame-csp.ts";
 import { decodeWorkspaceAssetSegments, parseWorkspaceAssetRoute, parseWorkspacePosterPath } from "../views/workspace-asset.ts";
 import { toToolResult } from "../runtime/tool-result.ts";
 import type { ExecuteApprovals } from "../capabilities/execute-approvals.ts";
@@ -210,17 +210,19 @@ export class HostedPluginIntegration {
         if (!asset) return null;
         if (asset.mime === "image/svg+xml") return { bytes: asset.bytes, mime: asset.mime, csp: HOSTED_SVG_ASSET_CSP };
         const policy = this.trusted.get(asset.pluginId);
+        const servedManifest = this.manager.servedManifest(asset.pluginId);
         // Both the reviewed host policy and the served package must ask for WebAssembly.
-        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(this.manager.servedManifest(asset.pluginId));
+        const wasm = policy?.browser?.wasm === true && manifestRequestsWasm(servedManifest);
         const media = Boolean(policy?.browser?.media);
+        const voiceRealtime = manifestRequestsVoiceBroker(servedManifest);
         // Frames: the reviewed policy names the service, the package asks for it, and the host is running it now.
-        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(this.manager.servedManifest(asset.pluginId), s));
+        const services = (policy?.browser?.frames ?? []).filter(s => manifestRequestsFrames(servedManifest, s));
         const frames = services.length ? this.options.capabilities?.jobs?.frameOrigins(asset.pluginId, services) ?? [] : [];
         const servicePorts = frames.length ? this.options.capabilities?.jobs?.servicePortsForPlugin?.(asset.pluginId) ?? [] : [];
         return {
           bytes: asset.bytes,
           mime: asset.mime,
-          csp: hostedFrameCsp({ wasm, media, frames }),
+          csp: hostedFrameCsp({ wasm, media, frames, voiceRealtime }),
           ...(servicePorts.length ? { servicePorts } : {}),
         };
       },

@@ -44,6 +44,8 @@ export interface HostedCapabilityWiring {
   pluginIds?(): Iterable<string>;
   /** Optional fallback ModelRuntime resolver when no SDK workspace session is active yet. */
   getModelRuntime?(): Promise<VoiceModelRuntimeAuth | null>;
+  /** Loopback HTTP origin of the local bridge for zero-key realtime WS relays (e.g. `google-vertex`). */
+  getLoopbackOrigin?(): string | null;
   /** Optional local access policy controlling master Remote Link switch and per-machine enablement. */
   peerAccessPolicy?: PeerAccessPolicy;
 }
@@ -103,6 +105,7 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
       if (fromSessions) return fromSessions;
       return (await wiring.getModelRuntime?.()) ?? null;
     },
+    ...(wiring.getLoopbackOrigin ? { getLoopbackOrigin: wiring.getLoopbackOrigin } : {}),
   });
   return {
     approvals,
