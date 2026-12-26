@@ -38,7 +38,7 @@ import { buildPeerHostSnapshot, executeApprovalToPeerApproval, filterRemotePendi
 import { HostedDevSources, hostedDevConfigPath, hostedDevStatusPath } from "../plugins/hosted/lifecycle/dev-plugins.ts";
 import { DEFAULT_POLICIES, OFFICIAL_PLUGINS } from "../plugins/hosted/catalog/official-catalog.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
-import { builtinAgentTools, hashWorkspaceInputFile, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
+import { builtinAgentTools, createHubPeerAccessPolicy, hashWorkspaceInputFile, PeerTrustStore, type BuiltinToolHost } from "#builtin/server.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { WebPluginCatalog } from "../plugins/registry/web-plugins.ts";
@@ -697,6 +697,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       remoteJobsRoot,
       remoteCasRoot,
       localHostname: hostname(),
+      peerAccessPolicy: createHubPeerAccessPolicy(),
       sessions: () => shared.workspaceSessions,
       activeWorkspace: () => shared.workspaceSessions?.path ?? null,
       trustedScope,
@@ -1193,7 +1194,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           });
           shared.fleetCoordinator?.close();
           shared.fleetCoordinator = new FleetCoordinator({
-            peerAdapter: shared.peerAdapter ?? new PeerAdapterClient(),
+            peerAdapter: shared.peerAdapter ?? new PeerAdapterClient({ accessPolicy: createHubPeerAccessPolicy() }),
             localHostname,
             localJobs: () => shared.workflowJobs?.list() ?? [],
             syncRemoteJobs: () => shared.workflowJobs?.syncActiveRemoteJobs() ?? Promise.resolve(),

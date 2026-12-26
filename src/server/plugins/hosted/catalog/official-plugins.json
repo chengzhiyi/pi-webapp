@@ -102,7 +102,7 @@
         "en": "Video on OpenFilm: the agent makes it, you adjust it in Studio, and the agent keeps improving it without losing your changes. Needs ffmpeg; OpenFilm and its browser (about 130 MB) download on first use."
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.4",
+      "recommendedVersion": "0.1.6",
       "requiredCapabilities": ["panels", "jobs", "browser.frames", "browser.media", "tool.images"],
       "policy": {
         "tools": {
@@ -238,7 +238,7 @@
         }
       },
       "registry": "https://registry.npmjs.org",
-      "recommendedVersion": "0.1.11",
+      "recommendedVersion": "0.1.14",
       "requiredCapabilities": ["state", "workspace", "workspace.binary", "panels", "messages", "tool.images", "browser.media"],
       "reviewed": "Reviewed hosted v2 interactive 3D stage plugin built on MIT Three.js (bundled offline, zero external network requests, zero eval). Nine agent tools (scene3d_guide, scene3d_read, scene3d_video_handoff, scene3d_inspect_world, scene3d_look readonly; scene3d_create, scene3d_patch, scene3d_save, scene3d_bundle write) never silently overwrite human-locked or manually adjusted camera/objects; candidate conflict resolution (resolve_candidate), local model import (import_glb), workspace export commits (commit_export), portable bundle export/import, asset listing/reading, file open/save, and chunked upload stay controlled actions. Checkpoint barriers flush pending stage edits via sync/get/list.",
       "policy": {

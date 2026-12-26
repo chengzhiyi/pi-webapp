@@ -458,7 +458,16 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const selectionRefKeyFile = join(dirname(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json")), "selection-ref-key");
   const selectionRefs = new SelectionRefService({ keyFile: selectionRefKeyFile });
   const lookupSelectionRefPolicy = (pluginId: string): SelectionRefPluginPolicy => host.hosted?.selectionRefPolicy?.(pluginId) ?? { available: false, authorized: false };
-  const pluginRegistry = new ServerPluginRegistry(builtinServerPlugins(), preferences);
+  const pluginRegistry = new ServerPluginRegistry(
+    builtinServerPlugins({
+      hub: {
+        onRemotePolicyChanged: () => {
+          if (host.peerFleet) void Promise.resolve(host.peerFleet({ force: true })).catch(() => {});
+        },
+      },
+    }),
+    preferences,
+  );
   const externalCatalog = async () => await host.plugins?.() ?? { plugins: [], errors: [] };
   const pluginState = () => ({ type: "plugin_state" as const, disabled: pluginRegistry.plugins.filter(plugin => !preferences.enabled(plugin.metadata.id)).map(plugin => plugin.metadata.id) });
   const publishPluginState = () => streams.publish(pluginState());

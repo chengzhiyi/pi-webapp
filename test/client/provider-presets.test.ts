@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelOption, ProviderView } from "#contracts/bridge-contract.ts";
 import {
+  getProviderCategoryTabs,
   groupProvidersForSetup,
+  matchesCustomProviderQuery,
+  matchesProviderQuery,
   pickDefaultModel,
+  providerMatchesCategory,
   providerPresetMeta,
   shouldReserveOAuthPopup,
 } from "#client/settings/provider-presets.ts";
@@ -34,6 +38,22 @@ test("groupProvidersForSetup returns at most 4 locale-ordered primary cards and 
   assert.equal(en.remaining[0]?.id, "deepseek");
 });
 
+test("groupProvidersForSetup backfills from curated secondary presets when a primary is already configured", () => {
+  const addable: ProviderView[] = [
+    makeProvider("openai-codex", "OpenAI Codex (legacy)", ["oauth"]),
+    makeProvider("openrouter", "OpenRouter", ["api_key", "oauth"]),
+    makeProvider("openai", "OpenAI", ["api_key", "oauth"]),
+    makeProvider("anthropic", "Anthropic", ["api_key", "oauth"]),
+    makeProvider("moonshotai-cn", "Moonshot AI CN", ["api_key"]),
+    makeProvider("minimax-cn", "MiniMax CN", ["api_key"]),
+    makeProvider("amazon-bedrock", "Amazon Bedrock", ["api_key"]),
+  ];
+  const zh = groupProvidersForSetup(addable, "zh");
+  assert.deepEqual(zh.primary.map((card) => card.provider.id), ["openrouter", "openai", "anthropic", "moonshotai-cn"]);
+  assert.equal(zh.remaining[0]?.id, "minimax-cn");
+  assert.ok(!zh.primary.some((card) => card.provider.id === "openai-codex"));
+});
+
 test("groupProvidersForSetup gracefully handles missing curated providers", () => {
   const addable: ProviderView[] = [
     makeProvider("custom-local", "Local Ollama", ["api_key"]),
@@ -42,6 +62,57 @@ test("groupProvidersForSetup gracefully handles missing curated providers", () =
   const grouped = groupProvidersForSetup(addable, "zh");
   assert.deepEqual(grouped.primary.map((card) => card.provider.id), ["deepseek"]);
   assert.deepEqual(grouped.remaining.map((provider) => provider.id), ["custom-local"]);
+});
+
+test("matchesProviderQuery matches provider name, id, localized cues, and common model aliases", () => {
+  const zhipu = makeProvider("zai-coding-cn", "Z.AI Coding CN", ["api_key"]);
+  const bailian = makeProvider("qwen-token-plan-cn", "Qwen Token Plan CN", ["api_key"]);
+  const openrouter = makeProvider("openrouter", "OpenRouter", ["api_key", "oauth"]);
+  const anthropic = makeProvider("anthropic", "Anthropic", ["api_key", "oauth"]);
+  const google = makeProvider("google", "Google", ["api_key"]);
+
+  assert.equal(matchesProviderQuery(zhipu, "智谱", "zh"), true);
+  assert.equal(matchesProviderQuery(zhipu, "glm", "zh"), true);
+  assert.equal(matchesProviderQuery(bailian, "百炼", "zh"), true);
+  assert.equal(matchesProviderQuery(bailian, "通义", "zh"), true);
+  assert.equal(matchesProviderQuery(openrouter, "免费模型", "zh"), true);
+  assert.equal(matchesProviderQuery(openrouter, "free models", "en"), true);
+  assert.equal(matchesProviderQuery(anthropic, "claude", "zh"), true);
+  assert.equal(matchesProviderQuery(google, "gemini", "zh"), true);
+  assert.equal(matchesProviderQuery(zhipu, "anthropic", "zh"), false);
+});
+
+test("matchesCustomProviderQuery detects local servers, relays, and custom endpoints", () => {
+  assert.equal(matchesCustomProviderQuery("ollama"), true);
+  assert.equal(matchesCustomProviderQuery("中转"), true);
+  assert.equal(matchesCustomProviderQuery("本地模型"), true);
+  assert.equal(matchesCustomProviderQuery("vllm"), true);
+  assert.equal(matchesCustomProviderQuery("claude"), false);
+  assert.equal(matchesCustomProviderQuery(""), false);
+});
+
+test("providerMatchesCategory and getProviderCategoryTabs partition addable providers accurately", () => {
+  const addable: ProviderView[] = [
+    makeProvider("deepseek", "DeepSeek", ["api_key"]),
+    makeProvider("openrouter", "OpenRouter", ["api_key", "oauth"]),
+    makeProvider("kimi-coding", "Kimi For Coding", ["api_key", "oauth"]),
+    makeProvider("amazon-bedrock", "Amazon Bedrock", ["api_key"]),
+  ];
+
+  assert.equal(providerMatchesCategory(addable[0]!, "china"), true);
+  assert.equal(providerMatchesCategory(addable[1]!, "oauth"), true);
+  assert.equal(providerMatchesCategory(addable[2]!, "coding"), true);
+  assert.equal(providerMatchesCategory(addable[3]!, "cloud"), true);
+  assert.equal(providerMatchesCategory(addable[0]!, "coding"), false);
+
+  const tabs = getProviderCategoryTabs(addable, "zh");
+  assert.deepEqual(tabs.map((tab) => [tab.id, tab.count]), [
+    ["all", 4],
+    ["china", 2],
+    ["oauth", 2],
+    ["coding", 1],
+    ["cloud", 2],
+  ]);
 });
 
 test("providerPresetMeta surfaces honest plan notes for coding/token-plan endpoints and valid https links", () => {
