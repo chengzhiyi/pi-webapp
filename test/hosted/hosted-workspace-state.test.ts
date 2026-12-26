@@ -60,5 +60,8 @@ test("workspace-scoped state is shared across sessions and ticks of one workspac
   assert.deepEqual(await run("/a", "chat-2", "get", { key: "tasks", scope: "workspace" }), ["t1"], "session write did not touch workspace state");
   await run("/a", "chat-2", "put", { key: "tasks", scope: "workspace", value: ["t1", "t2"] });
   assert.deepEqual(await run("/a", "chat-1", "get", { key: "tasks", scope: "workspace" }), ["t1", "t2"]);
-  await assert.rejects(run("/a", "chat-1", "get", { key: "tasks", scope: "global" }), { code: "invalid_input" });
+  await run("/a", "chat-1", "put", { key: "tasks", scope: "global", value: ["g1"] });
+  assert.deepEqual(await run("/b", "chat-2", "get", { key: "tasks", scope: "global" }), ["g1"], "global state is shared across workspaces");
+  assert.deepEqual(await run("/a", "chat-1", "get", { key: "tasks", scope: "workspace" }), ["t1", "t2"], "global write did not touch workspace state");
+  await assert.rejects(run("/a", "chat-1", "get", { key: "tasks", scope: "organization" }), { code: "invalid_input" });
 });
