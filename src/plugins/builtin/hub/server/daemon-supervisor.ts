@@ -64,6 +64,7 @@ export interface HubDaemonSupervisorOptions {
 type BridgeProbeResult =
   | { kind: "free" }
   | { kind: "pi_link"; machineId: string; machineName: string; irohNodeId: string; hubUrl: string }
+  | { kind: "auth_rejected"; detail: string | null }
   | { kind: "occupied" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -247,6 +248,14 @@ export class HubDaemonSupervisor {
         this.error = null;
         return this.snapshot();
       }
+      if (probe.kind === "auth_rejected") {
+        this.clearTimers();
+        this.mode = "none";
+        this.state = "error";
+        this.bridgeReachable = false;
+        this.error = this.bridgeAuthRejectedMessage(probe.detail);
+        return this.snapshot();
+      }
       this.clearTimers();
       this.mode = "none";
       this.state = "port_conflict";
@@ -369,6 +378,11 @@ export class HubDaemonSupervisor {
     return `本地桥接端口 ${this.bridgePort} 已被其他实例占用`;
   }
 
+  private bridgeAuthRejectedMessage(detail: string | null): string {
+    const suffix = detail ? `（${this.redact(detail)}）` : "";
+    return `本地桥接端口 ${this.bridgePort} 鉴权失败${suffix}，请重启本机 pi-link 后重试`;
+  }
+
   private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.opChain.then(fn, fn);
     this.opChain = next.then(() => undefined, () => undefined);
@@ -440,6 +454,21 @@ export class HubDaemonSupervisor {
     } catch (error) {
       return isConnectionRefused(error) ? { kind: "free" } : { kind: "occupied" };
     }
+    if (response.status === 401 || response.status === 403) {
+      let detail: string | null = null;
+      const text = await response.text().catch(() => "");
+      if (text) {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (isRecord(parsed) && typeof parsed.error === "string" && parsed.error.trim()) {
+            detail = parsed.error.trim();
+          }
+        } catch {
+          detail = text.trim().slice(0, 160) || null;
+        }
+      }
+      return { kind: "auth_rejected", detail };
+    }
     if (!response.ok) return { kind: "occupied" };
     let payload: unknown;
     try {
@@ -497,6 +526,14 @@ export class HubDaemonSupervisor {
       this.state = "port_conflict";
       this.bridgeReachable = false;
       this.error = this.portConflictMessage();
+      return this.snapshot();
+    }
+
+    if (probe.kind === "auth_rejected") {
+      this.mode = "none";
+      this.state = "error";
+      this.bridgeReachable = false;
+      this.error = this.bridgeAuthRejectedMessage(probe.detail);
       return this.snapshot();
     }
 
@@ -576,6 +613,7 @@ export class HubDaemonSupervisor {
       this.handleUnexpectedExit(target, gen, code, signal);
     });
 
+    let lastAuthRejectedDetail: string | null | undefined;
     const deadline = Date.now() + this.readyTimeoutMs;
     while (Date.now() < deadline) {
       if (this.generation !== gen || !this.desired) {
@@ -603,6 +641,11 @@ export class HubDaemonSupervisor {
         await this.terminateManagedChild();
         this.childStarting = false;
         return this.snapshot();
+      }
+      if (probe.kind === "auth_rejected") {
+        lastAuthRejectedDetail = probe.detail;
+      } else {
+        lastAuthRejectedDetail = undefined;
       }
       if (probe.kind === "pi_link") {
         if (probe.machineId.toLowerCase() === target.machineId.toLowerCase()) {
@@ -635,7 +678,10 @@ export class HubDaemonSupervisor {
     this.mode = "none";
     this.state = "error";
     this.bridgeReachable = false;
-    this.error = `pi-link daemon did not become reachable on port ${this.bridgePort} in time`;
+    this.error =
+      lastAuthRejectedDetail !== undefined
+        ? this.bridgeAuthRejectedMessage(lastAuthRejectedDetail)
+        : `pi-link daemon did not become reachable on port ${this.bridgePort} in time`;
     return this.snapshot();
   }
 
