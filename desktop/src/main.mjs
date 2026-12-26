@@ -161,7 +161,7 @@ async function requestQuit() {
   askingQuit = true;
   try {
     if (!await confirmDesktopQuit({ appName, backend, updater, showMessageBox: showQuitMessage })) return;
-    await projectUpdate?.prepareQuit();
+    if (!updatesPaused) await projectUpdate?.prepareQuit();
     quitting = true;
     app.quit();
   } catch (error) { dialog.showErrorBox(t("尚未退出", "Could Not Quit"), error.message); }
@@ -231,12 +231,17 @@ function installMenu() {
       { type: "checkbox", checked: updatesPaused, label: t("暂停自动更新（保护本地构建）", "Pause Automatic Updates (Protect Local Build)"), click: item => {
         updatesPaused = Boolean(item.checked);
         writeUpdatePause(app.getPath("userData"), updatesPaused);
+        if (updatesPaused) {
+          updater?.cancelDownload();
+          projectUpdate?.cancelDownload();
+          void projectUpdate?.discard();
+        }
         installMenu();
       } },
       ...(projectUpdate?.available ? [/** @type {import("electron").MenuItemConstructorOptions} */ ({ type: "checkbox", checked: projectUpdate.enabled,
         label: t("退出时自动更新桌面（测试版）", "Auto-Update Desktop on Quit (Test Builds)"), click: async item => {
           if (startup || askingQuit || quitting || updater?.busy) { installMenu(); return; }
-          try { await projectUpdate.setEnabled(item.checked); if (projectUpdate.enabled) void projectUpdate.run(); }
+          try { await projectUpdate.setEnabled(item.checked); if (projectUpdate.enabled && !updatesPaused) void projectUpdate.run(); }
           catch { void showQuitMessage({ type: "warning", message: t("无法保存桌面自动更新设置", "Could Not Save Desktop Auto-Update Preference"), buttons: [t("确定", "OK")] }); }
           if (!quitting) installMenu();
         } }), ...(projectUpdate.enabled ? [{
@@ -282,7 +287,7 @@ else {
   app.on("before-quit", event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });
   app.on("will-quit", () => {
     desktopOverlay?.destroy();
-    projectUpdate?.commitQuit();
+    if (!updatesPaused) projectUpdate?.commitQuit();
   });
   app.on("window-all-closed", () => { if (!startup && !quitting) void requestQuit(); });
   // Let the ESM entry finish evaluating before Electron emits ready.
