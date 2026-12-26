@@ -142,15 +142,31 @@ export function providerPresetMeta(providerId: string, locale: SetupLocale): { c
 }
 
 /**
- * Partition addable providers into at most 4 calm primary cards plus the searchable remainder.
- * Never invents providers missing from the live runtime list and never promotes legacy `openai-codex`.
+ * Check whether an addable provider matches a free-text search query
+ * across its display name, id, and localized preset cue.
+ */
+export function matchesProviderQuery(provider: ProviderView, query: string, locale: SetupLocale): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const meta = providerPresetMeta(provider.id, locale);
+  const haystack = `${provider.name} ${provider.id} ${meta.cue ?? ""}`.toLowerCase();
+  return haystack.includes(q);
+}
+
+/**
+ * Partition addable providers into at most 4 balanced primary cards plus the searchable remainder.
+ * When a primary preset is already configured, backfills from curated secondary presets so the
+ * 2-column grid stays balanced without inventing providers or promoting legacy `openai-codex`.
  */
 export function groupProvidersForSetup(addable: readonly ProviderView[], locale: SetupLocale): GroupedSetupProviders {
   const byId = new Map(addable.map((provider) => [provider.id, provider]));
   const primary: PrimaryProviderCard[] = [];
   const pickedIds = new Set<string>();
 
-  for (const id of PRIMARY_IDS[locale]) {
+  const candidateIds = [...PRIMARY_IDS[locale], ...SECONDARY_PRIORITY[locale]];
+  for (const id of candidateIds) {
+    if (primary.length >= 4) break;
+    if (pickedIds.has(id)) continue;
     const provider = byId.get(id);
     if (!provider) continue;
     const meta = providerPresetMeta(id, locale);

@@ -40,6 +40,8 @@ function makeOnboardingHarness(options?: { initialConfigured?: boolean; delayIns
     { id: "github-copilot", name: "GitHub Copilot", configured: false, storedCredential: false, methods: ["api_key", "oauth"] },
     { id: "kimi-coding", name: "Kimi For Coding", configured: false, storedCredential: false, methods: ["api_key", "oauth"] },
     { id: "moonshotai-cn", name: "Moonshot AI CN", configured: false, storedCredential: false, methods: ["api_key"] },
+    { id: "qwen-token-plan-cn", name: "Qwen Token Plan CN", configured: false, storedCredential: false, methods: ["api_key"] },
+    { id: "zai-coding-cn", name: "Z.AI Coding CN", configured: false, storedCredential: false, methods: ["api_key"] },
   ];
 
   const hostedPlugins: HostedPluginCard[] = [
@@ -312,6 +314,45 @@ test("empty-hero starter tiles activate tools on ready plugins, support cancel d
     await expect(page.getByRole("textbox")).toContainText("请帮我画一张订单履约流程图。");
     expect(harness.activatedTools.at(-1)).toEqual({ sessionId: "onboarding-session", pluginId: "@example/starter-draw" });
     await expect(page.getByText(/Draw 已就绪/)).toBeVisible();
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("settings add-provider view backfills 4 balanced recommended cards, shows all remaining providers by default, and searches across all providers and cues", async ({ page }) => {
+  const harness = makeOnboardingHarness({ initialConfigured: true });
+  const bridge = await startBridge(harness.host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  try {
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto(bridge.url);
+
+    await page.getByRole("button", { name: /Pi 设置/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    await dialog.getByRole("button", { name: "＋ 添加提供方" }).click();
+
+    // Total addable count is visible, and recommended grid stays balanced at 4 cards even when DeepSeek is already configured.
+    await expect(dialog.getByText(/共 \d+ 个/)).toBeVisible();
+    const quickList = dialog.getByRole("list", { name: "常用模型提供方" });
+    await expect(quickList.getByRole("listitem")).toHaveCount(4);
+    await expect(quickList).toContainText("Moonshot AI CN");
+
+    // Search box and remaining provider list are immediately visible without clicking an expand toggle.
+    const search = dialog.getByRole("searchbox", { name: "搜索模型提供方" });
+    await expect(search).toBeVisible();
+    const otherList = dialog.getByRole("list", { name: "其他模型提供方" });
+    await expect(otherList).toBeVisible();
+    await expect(otherList).toContainText("GitHub Copilot");
+
+    // Searching by Chinese cue matches providers whose name/id are English, and searching a primary provider also works.
+    await search.fill("智谱");
+    await expect(otherList).toContainText("Z.AI Coding CN");
+    await otherList.getByRole("button", { name: /Z\.AI Coding CN/ }).click();
+    await expect(dialog).toContainText("仅适用于智谱 GLM Coding 套餐专属 Key");
+
+    await search.fill("openai");
+    await expect(otherList).toContainText("OpenAI");
   } finally {
     await bridge.close();
   }

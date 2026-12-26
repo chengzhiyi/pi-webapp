@@ -3,7 +3,7 @@ import { textFor, useLocale } from "#ui/locale/preference.ts";
 import { showToast } from "#ui/primitives/Toast.tsx";
 import type { CustomProviderInput, LoginMethod, LoginView, ModelOption, ProviderModelChange, ProviderModelsView, ProviderView } from "../bridge/pi-bridge.ts";
 import { PiProviderModelsEditor } from "./PiProviderModelsEditor.tsx";
-import { groupProvidersForSetup, pickDefaultModel, providerPresetMeta, shouldReserveOAuthPopup } from "./provider-presets.ts";
+import { groupProvidersForSetup, matchesProviderQuery, pickDefaultModel, providerPresetMeta, shouldReserveOAuthPopup } from "./provider-presets.ts";
 
 interface Props {
   setupMode?: boolean;
@@ -111,7 +111,7 @@ export function PiProviderSettings({
   const [adding, setAdding] = useState<"builtin" | "custom" | null>(setupMode ? "builtin" : null);
   const [selected, setSelected] = useState("");
   const [preferKeyInput, setPreferKeyInput] = useState(false);
-  const [showAllProviders, setShowAllProviders] = useState(false);
+  const [showAllProviders, setShowAllProviders] = useState(!setupMode);
   const [providerQuery, setProviderQuery] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [logoutTarget, setLogoutTarget] = useState<string | null>(null);
@@ -139,7 +139,12 @@ export function PiProviderSettings({
     };
   }, []);
 
-  useEffect(() => { if (setupMode) setAdding((current) => current ?? "builtin"); }, [setupMode]);
+  useEffect(() => {
+    if (setupMode) {
+      setAdding((current) => current ?? "builtin");
+      setShowAllProviders(false);
+    }
+  }, [setupMode]);
 
   useEffect(() => {
     let alive = true;
@@ -188,7 +193,8 @@ export function PiProviderSettings({
       setEditing(null);
       setSelected("");
       setPreferKeyInput(false);
-      setShowAllProviders(false);
+      setProviderQuery("");
+      setShowAllProviders(!wasSetup);
       const [refreshedProviders, refreshedModels] = await Promise.all([reload(), refreshModels()]);
       if (!aliveRef.current) return;
 
@@ -243,11 +249,16 @@ export function PiProviderSettings({
   const grouped = useMemo(() => groupProvidersForSetup(addable, locale), [addable, locale]);
   const selectedProvider = addable.find((provider) => provider.id === selected);
   const selectedMeta = selectedProvider ? providerPresetMeta(selectedProvider.id, locale) : {};
+  const orderedAddable = useMemo(
+    () => [...grouped.primary.map((card) => card.provider), ...grouped.remaining],
+    [grouped.primary, grouped.remaining],
+  );
+  const hasQuery = providerQuery.trim().length > 0;
   const filteredRemaining = useMemo(() => {
-    const q = providerQuery.trim().toLowerCase();
-    if (!q) return grouped.remaining;
-    return grouped.remaining.filter((provider) => `${provider.name} ${provider.id}`.toLowerCase().includes(q));
-  }, [grouped.remaining, providerQuery]);
+    if (!hasQuery) return grouped.remaining;
+    return orderedAddable.filter((provider) => matchesProviderQuery(provider, providerQuery, locale));
+  }, [grouped.remaining, hasQuery, locale, orderedAddable, providerQuery]);
+  const isSelectedPrimary = Boolean(selectedProvider && grouped.primary.some((card) => card.provider.id === selectedProvider.id));
 
   const selectProvider = (providerId: string) => {
     setSelected((current) => (current === providerId ? "" : providerId));
@@ -334,8 +345,76 @@ export function PiProviderSettings({
   );
 
   const showConnectedSection = !setupMode || configured.length > 0;
-  const allListOpen = showAllProviders || grouped.primary.length === 0;
+  const allListOpen = !setupMode || showAllProviders || grouped.primary.length === 0;
   const connectUsingKey = Boolean(selectedProvider && (!selectedProvider.methods.includes("oauth") || preferKeyInput));
+  const methodLabelFor = (provider: ProviderView) => provider.methods.includes("oauth") && provider.methods.includes("api_key")
+    ? t("网页 / Key", "OAuth / Key")
+    : provider.methods.includes("oauth")
+      ? t("网页登录", "OAuth")
+      : "API Key";
+  const connectPanel = selectedProvider && (
+    <div className="pi-provider-connect-panel" role="region" aria-label={selectedProvider.name}>
+      <div className="pi-provider-connect-head">
+        <strong>{selectedProvider.name}</strong>
+        <div className="pi-provider-connect-links">
+          {connectUsingKey && selectedMeta.keyUrl && selectedProvider.methods.includes("api_key") && (
+            <a href={selectedMeta.keyUrl} target="_blank" rel="noopener noreferrer">
+              {t("获取 API Key ↗", "Get API key ↗")}
+            </a>
+          )}
+          <button type="button" className="pi-provider-text-btn" onClick={() => setSelected("")}>{t("收起", "Close")}</button>
+        </div>
+      </div>
+
+      {selectedMeta.planNote && <p className="pi-provider-plan-note">{selectedMeta.planNote}</p>}
+
+      {!connectUsingKey ? (
+        <div className="pi-provider-connect-actions">
+          <button
+            type="button"
+            className="pi-provider-primary-btn"
+            disabled={Boolean(loginBusy)}
+            onClick={() => { void begin(selectedProvider.id, "oauth"); }}
+          >
+            {t("网页登录", "Browser sign-in")}
+          </button>
+          {selectedProvider.methods.includes("api_key") && (
+            <button
+              type="button"
+              className="pi-provider-text-btn"
+              disabled={Boolean(loginBusy)}
+              onClick={() => setPreferKeyInput(true)}
+            >
+              {t("改用 API Key", "Use API key instead")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <ApiKeyForm
+            key={selectedProvider.id}
+            provider={selectedProvider}
+            configured={false}
+            primary
+            busy={Boolean(loginBusy)}
+            getProviderModels={getProviderModels}
+            updateProviderModel={updateProviderModel}
+            onConnect={(key) => begin(selectedProvider.id, "api_key", key)}
+          />
+          {selectedProvider.methods.includes("oauth") && (
+            <button
+              type="button"
+              className="pi-provider-text-btn pi-provider-switch-method"
+              disabled={Boolean(loginBusy)}
+              onClick={() => setPreferKeyInput(false)}
+            >
+              {t("改为网页登录", "Use browser sign-in instead")}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
 
   return <div className="pi-settings-content">
     <h2>{setupMode ? t("先连接一个模型", "Connect a model to begin") : t("模型", "Models")}</h2>
@@ -397,160 +476,155 @@ export function PiProviderSettings({
 
     {loaded && adding === "builtin" && <section className="pi-provider-setup" aria-label={t("添加提供方", "Add provider")}>
       {!setupMode && <div className="pi-provider-flow-head">
-        <strong>{t("添加提供方", "Add provider")}</strong>
-        <button type="button" className="pi-provider-text-btn" onClick={() => { setAdding(null); setSelected(""); setShowAllProviders(false); }}>{t("关闭", "Close")}</button>
+        <span className="pi-provider-setup-title">
+          <strong>{t("添加提供方", "Add provider")}</strong>
+          {addable.length > 0 && <span className="pi-provider-count">{t(`共 ${addable.length} 个`, `${addable.length} available`)}</span>}
+        </span>
+        <button type="button" className="pi-provider-text-btn" onClick={() => { setAdding(null); setSelected(""); setProviderQuery(""); setShowAllProviders(false); }}>{t("关闭", "Close")}</button>
       </div>}
 
       {addable.length === 0 ? (
         <p className="pi-provider-empty">{t("没有可添加的提供方。", "No providers can be added.")}</p>
       ) : <>
-        {grouped.primary.length > 0 && (
-          <ul className="pi-provider-quick-grid" aria-label={t("常用模型提供方", "Recommended providers")}>
-            {grouped.primary.map(({ provider, cue }) => {
-              const active = selectedProvider?.id === provider.id;
-              return (
-                <li key={provider.id}>
-                  <button
-                    type="button"
-                    className="pi-provider-quick-card"
-                    data-selected={active || undefined}
-                    aria-pressed={active}
-                    disabled={Boolean(loginBusy)}
-                    onClick={() => selectProvider(provider.id)}
-                  >
-                    <span className="pi-provider-quick-name">{provider.name}</span>
-                    <span className="pi-provider-quick-cue">{cue}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+        {!setupMode && (
+          <input
+            type="search"
+            className="pi-provider-search"
+            value={providerQuery}
+            onChange={(event) => setProviderQuery(event.target.value)}
+            placeholder={t(`搜索全部 ${addable.length} 个提供方，如 Moonshot、Copilot、智谱、百炼…`, `Search all ${addable.length} providers, e.g. Copilot, Groq, Mistral…`)}
+            aria-label={t("搜索模型提供方", "Search model providers")}
+          />
         )}
 
-        {selectedProvider && (
-          <div className="pi-provider-connect-panel" role="region" aria-label={selectedProvider.name}>
-            <div className="pi-provider-connect-head">
-              <strong>{selectedProvider.name}</strong>
-              <div className="pi-provider-connect-links">
-                {connectUsingKey && selectedMeta.keyUrl && selectedProvider.methods.includes("api_key") && (
-                  <a href={selectedMeta.keyUrl} target="_blank" rel="noopener noreferrer">
-                    {t("获取 API Key ↗", "Get API key ↗")}
-                  </a>
-                )}
-                <button type="button" className="pi-provider-text-btn" onClick={() => setSelected("")}>{t("收起", "Close")}</button>
-              </div>
-            </div>
-
-            {selectedMeta.planNote && <p className="pi-provider-plan-note">{selectedMeta.planNote}</p>}
-
-            {!connectUsingKey ? (
-              <div className="pi-provider-connect-actions">
-                <button
-                  type="button"
-                  className="pi-provider-primary-btn"
-                  disabled={Boolean(loginBusy)}
-                  onClick={() => { void begin(selectedProvider.id, "oauth"); }}
-                >
-                  {t("网页登录", "Browser sign-in")}
-                </button>
-                {selectedProvider.methods.includes("api_key") && (
-                  <button
-                    type="button"
-                    className="pi-provider-text-btn"
-                    disabled={Boolean(loginBusy)}
-                    onClick={() => setPreferKeyInput(true)}
-                  >
-                    {t("改用 API Key", "Use API key instead")}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                <ApiKeyForm
-                  key={selectedProvider.id}
-                  provider={selectedProvider}
-                  configured={false}
-                  primary
-                  busy={Boolean(loginBusy)}
-                  getProviderModels={getProviderModels}
-                  updateProviderModel={updateProviderModel}
-                  onConnect={(key) => begin(selectedProvider.id, "api_key", key)}
-                />
-                {selectedProvider.methods.includes("oauth") && (
-                  <button
-                    type="button"
-                    className="pi-provider-text-btn pi-provider-switch-method"
-                    disabled={Boolean(loginBusy)}
-                    onClick={() => setPreferKeyInput(false)}
-                  >
-                    {t("改为网页登录", "Use browser sign-in instead")}
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="pi-provider-more-bar">
-          {grouped.remaining.length > 0 && grouped.primary.length > 0 && (
-            <button
-              type="button"
-              className="pi-provider-more-toggle"
-              aria-expanded={showAllProviders}
-              onClick={() => setShowAllProviders((open) => !open)}
-            >
-              {showAllProviders
-                ? t(`收起其他提供方`, `Hide other providers`)
-                : t(`其他 ${grouped.remaining.length} 个提供方`, `${grouped.remaining.length} more providers`)}
-            </button>
-          )}
-          <button
-            type="button"
-            className="pi-provider-more-toggle"
-            disabled={loginBusy}
-            onClick={() => { setEditing(null); setAdding("custom"); setSelected(""); }}
-          >
-            {t("＋ 自定义提供方（Ollama / 中转）", "＋ Custom provider (Ollama / relay)")}
-          </button>
-        </div>
-
-        {allListOpen && grouped.remaining.length > 0 && (
-          <div className="pi-provider-all-panel">
-            <input
-              type="search"
-              className="pi-provider-search"
-              value={providerQuery}
-              onChange={(event) => setProviderQuery(event.target.value)}
-              placeholder={t("搜索提供方，如 Moonshot、Copilot、智谱、百炼…", "Search providers, e.g. Copilot, Groq, Mistral…")}
-              aria-label={t("搜索模型提供方", "Search model providers")}
-            />
-            <ul className="pi-provider-all-grid" aria-label={t("其他模型提供方", "Other model providers")}>
-              {filteredRemaining.map((provider) => {
+        {(!hasQuery || setupMode) && grouped.primary.length > 0 && (
+          <div className="pi-provider-group">
+            <p className="pi-provider-group-label">{t("常用推荐", "Recommended")}</p>
+            <ul className="pi-provider-quick-grid" aria-label={t("常用模型提供方", "Recommended providers")}>
+              {grouped.primary.map(({ provider, cue }) => {
                 const active = selectedProvider?.id === provider.id;
-                const methodLabel = provider.methods.includes("oauth") && provider.methods.includes("api_key")
-                  ? t("网页 / Key", "OAuth / Key")
-                  : provider.methods.includes("oauth")
-                    ? t("网页登录", "OAuth")
-                    : "API Key";
                 return (
                   <li key={provider.id}>
                     <button
                       type="button"
-                      className="pi-provider-all-item"
+                      className="pi-provider-quick-card"
                       data-selected={active || undefined}
+                      aria-pressed={active}
                       disabled={Boolean(loginBusy)}
                       onClick={() => selectProvider(provider.id)}
                     >
-                      <span className="pi-provider-all-name">{provider.name}</span>
-                      <span className="pi-provider-all-method">{methodLabel}</span>
+                      <span className="pi-provider-quick-name">{provider.name}</span>
+                      <span className="pi-provider-quick-cue">{cue}</span>
                     </button>
                   </li>
                 );
               })}
-              {filteredRemaining.length === 0 && (
-                <li className="pi-provider-all-empty"><p className="pi-provider-models-empty">{t("没有匹配的提供方", "No matching providers")}</p></li>
-              )}
             </ul>
+          </div>
+        )}
+
+        {(!hasQuery || setupMode) && isSelectedPrimary && connectPanel}
+
+        {setupMode && (
+          <div className="pi-provider-more-bar">
+            {grouped.remaining.length > 0 && grouped.primary.length > 0 && (
+              <button
+                type="button"
+                className="pi-provider-more-toggle"
+                aria-expanded={showAllProviders}
+                onClick={() => setShowAllProviders((open) => !open)}
+              >
+                <span>
+                  {showAllProviders
+                    ? t(`收起其他提供方`, `Hide other providers`)
+                    : t(`其他 ${grouped.remaining.length} 个提供方`, `${grouped.remaining.length} more providers`)}
+                </span>
+                <svg className="pi-provider-more-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="pi-provider-more-toggle"
+              disabled={loginBusy}
+              onClick={() => { setEditing(null); setAdding("custom"); setSelected(""); setProviderQuery(""); }}
+            >
+              {t("＋ 自定义提供方（Ollama / 中转）", "＋ Custom provider (Ollama / relay)")}
+            </button>
+          </div>
+        )}
+
+        {allListOpen && (grouped.remaining.length > 0 || (!setupMode && hasQuery)) && (
+          <div className="pi-provider-group">
+            {!setupMode && (
+              <div className="pi-provider-group-head">
+                <p className="pi-provider-group-label">
+                  {hasQuery
+                    ? t(`匹配结果`, `Matching providers`)
+                    : t(`其他提供方`, `More providers`)}
+                  <span>{filteredRemaining.length}</span>
+                </p>
+                <button
+                  type="button"
+                  className="pi-provider-more-toggle pi-provider-more-toggle-compact"
+                  disabled={loginBusy}
+                  onClick={() => { setEditing(null); setAdding("custom"); setSelected(""); setProviderQuery(""); }}
+                >
+                  {t("＋ 自定义提供方（Ollama / 中转）", "＋ Custom provider (Ollama / relay)")}
+                </button>
+              </div>
+            )}
+            <div className="pi-provider-all-panel">
+              {setupMode && (
+                <input
+                  type="search"
+                  className="pi-provider-search"
+                  value={providerQuery}
+                  onChange={(event) => setProviderQuery(event.target.value)}
+                  placeholder={t("搜索提供方，如 Moonshot、Copilot、智谱、百炼…", "Search providers, e.g. Copilot, Groq, Mistral…")}
+                  aria-label={t("搜索模型提供方", "Search model providers")}
+                />
+              )}
+              <ul className="pi-provider-all-grid" aria-label={t("其他模型提供方", "Other model providers")}>
+                {filteredRemaining.map((provider) => {
+                  const active = selectedProvider?.id === provider.id;
+                  return (
+                    <li key={provider.id}>
+                      <button
+                        type="button"
+                        className="pi-provider-all-item"
+                        data-selected={active || undefined}
+                        aria-pressed={active}
+                        disabled={Boolean(loginBusy)}
+                        onClick={() => selectProvider(provider.id)}
+                      >
+                        <span className="pi-provider-all-name">{provider.name}</span>
+                        <span className="pi-provider-all-method">{methodLabelFor(provider)}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+                {filteredRemaining.length === 0 && (
+                  <li className="pi-provider-all-empty"><p className="pi-provider-models-empty">{t("没有匹配的提供方", "No matching providers")}</p></li>
+                )}
+              </ul>
+            </div>
+          </div>
+        )}
+
+        {selectedProvider && ((!setupMode && hasQuery) || !isSelectedPrimary) && connectPanel}
+
+        {!setupMode && grouped.remaining.length === 0 && !hasQuery && (
+          <div className="pi-provider-more-bar">
+            <button
+              type="button"
+              className="pi-provider-more-toggle"
+              disabled={loginBusy}
+              onClick={() => { setEditing(null); setAdding("custom"); setSelected(""); setProviderQuery(""); }}
+            >
+              {t("＋ 自定义提供方（Ollama / 中转）", "＋ Custom provider (Ollama / relay)")}
+            </button>
           </div>
         )}
       </>}
@@ -573,7 +647,7 @@ export function PiProviderSettings({
     </section>}
 
     {!adding && <div className="pi-provider-add-actions">
-      <button type="button" disabled={!loaded || addable.length === 0 || loginBusy} onClick={() => { setEditing(null); setAdding("builtin"); setSelected(""); setShowAllProviders(false); }}>{t("＋ 添加提供方", "＋ Add provider")}</button>
+      <button type="button" disabled={!loaded || addable.length === 0 || loginBusy} onClick={() => { setEditing(null); setAdding("builtin"); setSelected(""); setProviderQuery(""); setShowAllProviders(!setupMode); }}>{t("＋ 添加提供方", "＋ Add provider")}</button>
       <button type="button" disabled={loginBusy} onClick={() => { setEditing(null); setAdding("custom"); }}>{t("＋ 添加自定义提供方", "＋ Add custom provider")}</button>
     </div>}
   </div>;
