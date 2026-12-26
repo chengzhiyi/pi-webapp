@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   clampOverlayBounds,
@@ -72,10 +75,10 @@ test("isTrustedOverlayUrl only admits same-origin bare loopback backend URLs", (
 test("clampOverlayBounds constrains overlay size and keeps it within display work area", () => {
   const work = { x: 0, y: 25, width: 1440, height: 875 };
   assert.deepEqual(clampOverlayBounds({ x: -100, y: -50, width: 80, height: 900 }, work), {
-    x: 0, y: 25, width: 160, height: 480,
+    x: 0, y: 25, width: 120, height: 360,
   });
-  assert.deepEqual(clampOverlayBounds({ x: 9999, y: 9999, width: 260, height: 300 }, work), {
-    x: 1180, y: 600, width: 260, height: 300,
+  assert.deepEqual(clampOverlayBounds({ x: 9999, y: 9999, width: 184, height: 216 }, work), {
+    x: 1256, y: 684, width: 184, height: 216,
   });
 });
 
@@ -104,7 +107,16 @@ test("DesktopOverlayController manages transparent window lifecycle, click-throu
   assert.equal(ctrl.setIgnoreMouse(true), true);
   assert.equal(win.ignoreMouse, true);
   assert.equal(ctrl.moveBy(-50, -40), true);
-  assert.equal(win.bounds.x, 1440 - 260 - 24 - 50);
+  assert.equal(win.bounds.x, 1440 - 184 - 24 - 50);
+
+  // Resizing without explicit x/y preserves bottom-right corner anchor
+  const prevRight = win.bounds.x + win.bounds.width;
+  const prevBottom = win.bounds.y + win.bounds.height;
+  assert.equal(ctrl.setBounds({ width: 136, height: 160 }), true);
+  assert.equal(win.bounds.width, 136);
+  assert.equal(win.bounds.height, 160);
+  assert.equal(win.bounds.x + win.bounds.width, prevRight);
+  assert.equal(win.bounds.y + win.bounds.height, prevBottom);
 
   ctrl.setPowerState({ onBattery: true, sleeping: true });
   assert.deepEqual(win.sent.at(-1), ["desktop-overlay:power-state", { onBattery: true, sleeping: true }]);
@@ -167,4 +179,65 @@ test("installDesktopOverlayIpc enforces sender identity and rejects untrusted fr
   assert.equal(focusedMain, 1);
 
   ctrl.destroy();
+});
+
+test("DesktopOverlayController persists bounds/visibility across app quit and restores on next launch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-overlay-state-"));
+  const statePath = join(dir, "desktop-overlay-state.json");
+  try {
+    const first = createMockElectron();
+    const ctrl1 = new DesktopOverlayController({
+      BrowserWindow: first.FakeBrowserWindow,
+      screen: first.screen,
+      globalShortcut: first.globalShortcut,
+      preloadPath: "/preload.cjs",
+      getBackendUrl: () => backendUrl,
+      statePath,
+    });
+    await ctrl1.show({ pluginId: "@chengzhiyi/pi-companion" });
+    ctrl1.registerWakeShortcut("Alt+Space");
+    ctrl1.moveBy(-80, -60);
+    const savedX = first.createdWindows[0].bounds.x;
+    const savedY = first.createdWindows[0].bounds.y;
+    // Simulates app quit: must flush bounds and retain visible=true for next launch.
+    ctrl1.destroy();
+
+    const second = createMockElectron();
+    const ctrl2 = new DesktopOverlayController({
+      BrowserWindow: second.FakeBrowserWindow,
+      screen: second.screen,
+      globalShortcut: second.globalShortcut,
+      preloadPath: "/preload.cjs",
+      getBackendUrl: () => backendUrl,
+      statePath,
+    });
+    const restored = await ctrl2.restore();
+    assert.equal(restored.visible, true);
+    assert.equal(second.createdWindows.length, 1);
+    assert.equal(second.createdWindows[0].bounds.x, savedX);
+    assert.equal(second.createdWindows[0].bounds.y, savedY);
+    assert.match(second.createdWindows[0].loadedUrl, /overlayPlugin=%40chengzhiyi%2Fpi-companion/);
+    assert.deepEqual(second.globalShortcut.active(), ["Alt+Space"]);
+
+    // Explicit user hide persists visible=false so next launch stays hidden (shortcut still active).
+    ctrl2.hide();
+    ctrl2.destroy();
+
+    const third = createMockElectron();
+    const ctrl3 = new DesktopOverlayController({
+      BrowserWindow: third.FakeBrowserWindow,
+      screen: third.screen,
+      globalShortcut: third.globalShortcut,
+      preloadPath: "/preload.cjs",
+      getBackendUrl: () => backendUrl,
+      statePath,
+    });
+    const restoredHidden = await ctrl3.restore();
+    assert.equal(restoredHidden.visible, false);
+    assert.equal(third.createdWindows.length, 0);
+    assert.deepEqual(third.globalShortcut.active(), ["Alt+Space"]);
+    ctrl3.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
