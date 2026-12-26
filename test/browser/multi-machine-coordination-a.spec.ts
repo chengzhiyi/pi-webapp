@@ -743,7 +743,7 @@ test("Scenario 1: incremental push, isolated remote execution, live progress bar
       await page.goto(env.hostBridge.url);
 
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
-      await expect(page.locator(`section[aria-label="${PEER_NAME}"]`)).toBeVisible();
+      await expect(page.locator("[data-machine-switcher]")).toBeVisible();
 
       // Dispatch workflow job on Machine A targeting Machine B
       const started = await env.localWorkflowJobs.dispatch(
@@ -927,7 +927,7 @@ test("Scenario 2: >50 MiB heavy output stays remote_only until manual materializ
       await page.goto(env.hostBridge.url);
 
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
-      await expect(page.locator(`section[aria-label="${PEER_NAME}"]`)).toBeVisible();
+      await expect(page.locator("[data-machine-switcher]")).toBeVisible();
 
       const started = await env.localWorkflowJobs.dispatch(
         { cwd: env.localWsDir, workspaceId: LOCAL_WORKSPACE_ID, sessionId: LOCAL_SESSION_ID },
@@ -1069,7 +1069,7 @@ test("Scenario 3: live async job cancellation via CoordinationPanel invokes remo
       await page.goto(env.hostBridge.url);
 
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
-      await expect(page.locator(`section[aria-label="${PEER_NAME}"]`)).toBeVisible();
+      await expect(page.locator("[data-machine-switcher]")).toBeVisible();
 
       const started = await env.localWorkflowJobs.dispatch(
         { cwd: env.localWsDir, workspaceId: LOCAL_WORKSPACE_ID, sessionId: LOCAL_SESSION_ID },

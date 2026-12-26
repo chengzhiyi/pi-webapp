@@ -699,11 +699,17 @@ test("dual-instance E2E verifies @machine mentions, 1A approval, non-intrusive d
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(hostBridge.url);
 
-      // Baseline unified fleet sidebar renders both machines.
+      // Baseline compact machine scope switcher renders local view and discovers both machines.
       await expect(page.getByText("Local host message", { exact: true })).toBeVisible();
-      await expect(page.locator(`section[aria-label="本机 · ${LOCAL_HOSTNAME}"]`)).toBeVisible();
-      const remoteSection = page.locator(`section[aria-label="${PEER_NAME}"]`).filter({ hasText: remoteWs.title });
-      await expect(remoteSection).toBeVisible();
+      const switcher = page.locator("[data-machine-switcher]");
+      await expect(switcher).toBeVisible();
+      await expect(switcher).toContainText("本机");
+      await switcher.click();
+      const switcherMenu = page.getByRole("menu", { name: "切换机器" });
+      await expect(switcherMenu).toBeVisible();
+      await expect(switcherMenu.getByRole("menuitemradio", { name: new RegExp(PEER_NAME) })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(switcherMenu).toHaveCount(0);
 
       // 2. @machine autocomplete: email addresses do NOT open menu; @mac opens and inserts `@mac-mini-test `.
       const composer = page.getByRole("textbox");
