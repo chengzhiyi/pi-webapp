@@ -16,6 +16,20 @@ test("test packaging explicitly selects ad-hoc, but never overrides an explicit 
   assert.equal(load("Developer ID Application: Example (ABCDEFGHIJ)").identity, "Developer ID Application: Example (ABCDEFGHIJ)");
   assert.equal(load("").strictVerify, true);
   assert.equal(load("").hardenedRuntime, true);
+  assert.equal(load("").entitlements, "desktop/entitlements.mac.plist");
+  assert.equal(load("").entitlementsInherit, "desktop/entitlements.mac.plist");
+});
+
+test("macOS hardened runtime entitlements include audio-input for main app and helper AudioService", async () => {
+  const plist = await readFile(new URL("../entitlements.mac.plist", import.meta.url), "utf8");
+  for (const key of [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.device.audio-input",
+  ]) {
+    assert.match(plist, new RegExp(`<key>${key.replaceAll(".", "\\.")}</key>\\s*<true/>`), `missing entitlement ${key}`);
+  }
 });
 
 test("signature gate deep/strict-verifies the app before inspecting its resource seal and identity", async () => {

@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, session } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, session, systemPreferences } from "electron";
 import { access, readFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -322,6 +322,12 @@ else {
     getOverlayContents: () => desktopOverlay?.contents,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
     showMessageBox: options => quitting ? Promise.resolve({ response: 0 }) : showQuitMessage(options),
+    getSystemMicrophoneStatus: process.platform === "darwin"
+      ? () => systemPreferences.getMediaAccessStatus("microphone")
+      : undefined,
+    requestSystemMicrophoneAccess: process.platform === "darwin"
+      ? () => systemPreferences.askForMediaAccess("microphone")
+      : undefined,
   });
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => localPermissions.requestPermission(contents, permission, callback, details));
   session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => localPermissions.checkPermission(contents, permission, requestingOrigin, details));

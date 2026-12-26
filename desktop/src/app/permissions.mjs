@@ -40,12 +40,28 @@ function isAudioOnlyMediaRequest(permission, details) {
  * Trusted local loopback frames may use clipboard/fullscreen; audio-only microphone access requires
  * explicit user confirmation through a native modal dialog.
  */
-export function createLocalPermissionHandlers({ getExpectedContents, getOverlayContents, getBackendUrl, showMessageBox }) {
+export function createLocalPermissionHandlers({
+  getExpectedContents,
+  getOverlayContents,
+  getBackendUrl,
+  showMessageBox,
+  getSystemMicrophoneStatus,
+  requestSystemMicrophoneAccess,
+}) {
   /** @type {Set<string>} */
   const grantedAudioOrigins = new Set();
   /** @type {Map<string, Promise<boolean>>} */
   const pendingAudioPrompts = new Map();
   let lastBackendUrl;
+
+  function hasSystemMicrophoneAccess() {
+    if (!getSystemMicrophoneStatus) return true;
+    try {
+      return getSystemMicrophoneStatus() === "granted";
+    } catch {
+      return false;
+    }
+  }
 
   function resetIfBackendChanged(backendUrl) {
     if (backendUrl !== lastBackendUrl) {
@@ -63,7 +79,7 @@ export function createLocalPermissionHandlers({ getExpectedContents, getOverlayC
     if (!isTrustedLocalLoopback(candidate, backendUrl)) return false;
     if (LOCAL_AUTO_PERMISSIONS.has(permission)) return true;
     if (isAudioOnlyMediaRequest(permission, details)) {
-      return grantedAudioOrigins.has(new URL(candidate).origin);
+      return grantedAudioOrigins.has(new URL(candidate).origin) && hasSystemMicrophoneAccess();
     }
     return false;
   }
@@ -77,7 +93,10 @@ export function createLocalPermissionHandlers({ getExpectedContents, getOverlayC
     if (LOCAL_AUTO_PERMISSIONS.has(permission)) { callback(true); return; }
     if (!isAudioOnlyMediaRequest(permission, details) || !showMessageBox) { callback(false); return; }
     const origin = new URL(candidate).origin;
-    if (grantedAudioOrigins.has(origin)) { callback(true); return; }
+    if (grantedAudioOrigins.has(origin)) {
+      if (hasSystemMicrophoneAccess()) { callback(true); return; }
+      grantedAudioOrigins.delete(origin);
+    }
     let pending = pendingAudioPrompts.get(origin);
     if (!pending) {
       pending = Promise.resolve(showMessageBox({
@@ -89,11 +108,15 @@ export function createLocalPermissionHandlers({ getExpectedContents, getOverlayC
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-      })).then(answer => {
-        const allowed = answer?.response === 1 && getBackendUrl() === backendUrl;
+      })).then(async answer => {
+        if (answer?.response !== 1 || getBackendUrl() !== backendUrl) return false;
+        const osAllowed = requestSystemMicrophoneAccess
+          ? Boolean(await requestSystemMicrophoneAccess())
+          : true;
+        const allowed = osAllowed && getBackendUrl() === backendUrl;
         if (allowed) grantedAudioOrigins.add(origin);
         return allowed;
-      }, () => false).finally(() => {
+      }, () => false).catch(() => false).finally(() => {
         if (pendingAudioPrompts.get(origin) === pending) pendingAudioPrompts.delete(origin);
       });
       pendingAudioPrompts.set(origin, pending);
