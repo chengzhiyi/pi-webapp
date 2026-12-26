@@ -332,6 +332,93 @@ test("hub client renders logged-out, authorizing, authenticated, and revoked vie
     assert.match(modelGatewayOnHtml, /重试/);
     assert.match(modelGatewayOnHtml, /disabled=""[^>]*title="该机器已被吊销"/);
 
+    const offlineStaleRunningHtml = renderToStaticMarkup(
+      createElement(
+        HubSettingsView,
+        viewProps(baseStatus({
+          authState: "authenticated",
+          user: {
+            id: "u1",
+            email: "dev@example.com",
+            displayName: "Dev",
+            planTier: "free",
+            createdAt: "2026-12-20T00:00:00Z",
+          },
+          capabilities: {
+            remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+            modelGateway: { enabled: false, baseUrl: null },
+          },
+          daemon: { state: "running", pid: null, exposure: "ready", bridgeReachable: true, error: null },
+          machines: [
+            {
+              id: "m-offline",
+              name: "mac-mini",
+              os: "macos",
+              arch: "aarch64",
+              hostname: "mac-mini.local",
+              online: false,
+              piWebappRunning: true,
+              piWebappVersion: "0.1.68",
+              lastSeenAt: "2026-12-25T17:52:44Z",
+              revokedAt: null,
+              tags: [],
+              isCurrent: false,
+            },
+          ],
+        })),
+      ),
+    );
+    const machineListChunk = offlineStaleRunningHtml.slice(offlineStaleRunningHtml.indexOf("mac-mini"));
+    assert.match(machineListChunk, />离线</);
+    assert.doesNotMatch(machineListChunk, />运行中</);
+    assert.match(offlineStaleRunningHtml, /在 Pi Hub 管理/);
+    assert.match(machineListChunk, /role="switch"[^>]*aria-checked="true"/);
+
+    const disabledMachineHtml = renderToStaticMarkup(
+      createElement(
+        HubSettingsView,
+        {
+          ...viewProps(baseStatus({
+            authState: "authenticated",
+            user: {
+              id: "u1",
+              email: "dev@example.com",
+              displayName: "Dev",
+              planTier: "free",
+              createdAt: "2026-12-20T00:00:00Z",
+            },
+            capabilities: {
+              remoteLink: { enabled: true, downloadManifestUrl: "https://hub.pi.emath.top/manifest.json" },
+              modelGateway: { enabled: false, baseUrl: null },
+            },
+            daemon: { state: "running", pid: null, exposure: "ready", bridgeReachable: true, error: null },
+            machines: [
+              {
+                id: "m-disabled",
+                name: "studio-mini",
+                os: "macos",
+                arch: "aarch64",
+                hostname: "studio-mini.local",
+                online: true,
+                piWebappRunning: true,
+                piWebappVersion: "0.1.71",
+                lastSeenAt: "2026-12-26T07:55:00Z",
+                revokedAt: null,
+                tags: [],
+                isCurrent: false,
+                enabled: false,
+              },
+            ],
+          })),
+          onToggleMachine: noop,
+        },
+      ),
+    );
+    const disabledRowChunk = disabledMachineHtml.slice(disabledMachineHtml.indexOf("studio-mini"));
+    assert.match(disabledRowChunk, />已停用</);
+    assert.match(disabledRowChunk, /role="switch"[^>]*aria-checked="false"/);
+    assert.match(disabledRowChunk, /disabled=""[^>]*title="已停用该远程机器"/);
+
     const sidebarWideHtml = renderToStaticMarkup(
       createElement(HubSidebarStatus, {
         wide: true,

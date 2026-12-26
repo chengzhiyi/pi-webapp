@@ -1064,3 +1064,107 @@ test("PeerAdapterClient rejects invalid workflowJob.state in fleet snapshots and
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("PeerAdapterClient enforces accessPolicy for global remote switch and per-machine disablement", async () => {
+  const { createHubPeerAccessPolicy, HubStateStore } = await import("../../src/plugins/builtin/hub/server/state-store.ts");
+  const cwd = await mkdtemp(join(tmpdir(), "pi-peer-policy-"));
+  const hubDir = join(cwd, "hub");
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer pol-secret") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/peer-adapter/fleet")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        syncedAt: "2026-12-26T08:00:00Z",
+        machines: [
+          { nodeId: "node-keep", machineId: "11111111-1111-4111-8111-111111111111", name: "keep-mini", online: true, tags: [], webappState: "running", embeddedSupported: true, snapshot: null },
+          { nodeId: "node-drop", machineId: "22222222-2222-4222-8222-222222222222", name: "drop-mini", online: false, tags: [], webappState: "unreachable", embeddedSupported: false, snapshot: null },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/peer-adapter/peers") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        peers: [
+          { nodeId: "node-keep", name: "keep-mini", online: true },
+          { nodeId: "node-drop", name: "drop-mini", online: false },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/peer-adapter/stage-open") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ origin: "http://127.0.0.1:50001", url: "http://127.0.0.1:50001/", linkType: "direct", targetMachineName: "keep-mini" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const discoveryPath = join(cwd, "peer-adapter.json");
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}`, token: "pol-secret" }));
+
+    const policy = createHubPeerAccessPolicy(hubDir);
+    const adapter = new PeerAdapterClient({ env: {}, discoveryPath, accessPolicy: policy });
+
+    // 1. No hub-state.json -> permissive (standalone CLI peer-adapter unaffected).
+    assert.equal(await adapter.isConfigured(), true);
+    assert.equal((await adapter.fetchFleet()).machines.length, 2);
+
+    // 2. Per-machine disable hides only that machine and blocks RPCs targeting it.
+    const store = new HubStateStore(hubDir);
+    await store.writeHubState({
+      hubUrl: "https://hub.pi.emath.top",
+      configOwnership: "managed",
+      user: null,
+      capabilities: null,
+      irohNodeId: null,
+      autoStartRemoteLink: true,
+      disabledMachineIds: ["22222222-2222-4222-8222-222222222222"],
+      disabledPeerNodeIds: ["node-drop"],
+      lastSyncedAt: null,
+    });
+    assert.equal(await adapter.isConfigured(), true);
+    const filteredFleet = await adapter.fetchFleet();
+    assert.deepEqual(filteredFleet.machines.map(m => m.nodeId), ["node-keep"]);
+    const filteredPeers = await adapter.listPeers();
+    assert.deepEqual(filteredPeers.map(p => p.nodeId), ["node-keep"]);
+
+    await assert.rejects(
+      () => adapter.openStage({ peerId: "node-drop", parentOrigin: "http://127.0.0.1:41790" }),
+      (err: unknown) => err instanceof PeerAdapterClientError && err.code === "peer_disabled" && err.status === 403,
+    );
+    const allowedStage = await adapter.openStage({ peerId: "node-keep", parentOrigin: "http://127.0.0.1:41790" });
+    assert.equal(allowedStage.targetMachineName, "keep-mini");
+
+    // 3. Global Remote Link switch OFF disables adapter even though peer-adapter.json still exists.
+    await store.writeHubState({
+      hubUrl: "https://hub.pi.emath.top",
+      configOwnership: "managed",
+      user: null,
+      capabilities: null,
+      irohNodeId: null,
+      autoStartRemoteLink: false,
+      disabledMachineIds: [],
+      disabledPeerNodeIds: [],
+      lastSyncedAt: null,
+    });
+    assert.equal(await adapter.isConfigured(), false);
+    assert.deepEqual((await adapter.fetchFleet()).machines, []);
+    assert.deepEqual(await adapter.listPeers(), []);
+    await assert.rejects(
+      () => adapter.openStage({ peerId: "node-keep", parentOrigin: "http://127.0.0.1:41790" }),
+      (err: unknown) => err instanceof PeerAdapterClientError && err.code === "peer_disabled" && err.status === 403,
+    );
+  } finally {
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

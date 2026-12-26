@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -417,6 +417,69 @@ test("external_daemon_attach_vs_port_conflict", async (t) => {
   assert.equal(conflictSnap.mode, "none");
   assert.equal(conflictSnap.error, `本地桥接端口 ${mockBridge.port} 已被其他实例占用`);
   await assert.rejects(() => stat(pidLogPath), { code: "ENOENT" });
+});
+
+test("daemon_supervisor_authenticates_bridge_probe_and_open_with_peer_adapter_token_under_sec_fetch_guard", async (t) => {
+  const agentDir = await makeTempDir("pi-hub-bridge-auth-");
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+
+  const adapterToken = "loopback_adapter_secret_token_999";
+  let sawSecFetchHeader = false;
+  const guardedBridge = await startHttpServer((req, res) => {
+    const hasSecFetch = Boolean(req.headers["sec-fetch-mode"] || req.headers["sec-fetch-site"] || req.headers["sec-fetch-dest"]);
+    if (hasSecFetch) sawSecFetchHeader = true;
+    const validBearer = req.headers.authorization === `Bearer ${adapterToken}`;
+    if (!req.headers.origin && hasSecFetch && !validBearer) {
+      sendJson(res, 403, { error: "missing allowed origin header" });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: MACHINE_ID,
+        machine_name: "local-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: "https://hub.pi.emath.top",
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/open") {
+      sendJson(res, 200, {
+        url: "http://127.0.0.1:59998/#remote",
+        link_type: "direct",
+        target_machine_name: "studio-mac",
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => guardedBridge.close());
+
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "peer-adapter.json"),
+    JSON.stringify({ url: `http://127.0.0.1:${guardedBridge.port}`, token: adapterToken }),
+    "utf8",
+  );
+
+  const supervisor = new HubDaemonSupervisor({
+    agentDir,
+    bridgePort: guardedBridge.port,
+    env: { PI_HUB_BRIDGE_PORT: String(guardedBridge.port) },
+  });
+  t.after(() => supervisor.stop());
+
+  const attached = await supervisor.attachOrDetectConflict(MACHINE_ID);
+  assert.equal(sawSecFetchHeader, true, "Node fetch should emit sec-fetch-mode in test environment");
+  assert.ok(attached);
+  assert.equal(attached.state, "running");
+  assert.equal(attached.mode, "external");
+  assert.equal(attached.bridgeReachable, true);
+  assert.equal(attached.error, null);
+
+  const opened = await supervisor.openRemoteMachine(OTHER_MACHINE_ID);
+  assert.equal(opened.url, "http://127.0.0.1:59998/#remote");
 });
 
 test("remote_revocation_401_stops_managed_daemon_and_enters_revoked_state", async (t) => {
@@ -1672,4 +1735,169 @@ test("cached_binary_upgrade_tamper_surfaces_error_and_keeps_managed_daemon", asy
 
   await plugin.close?.();
   await waitForPidExit(initialPid);
+});
+
+test("machine_toggle_persists_disabled_machines_blocks_open_and_notifies_remote_policy", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-machine-toggle-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+  });
+
+  const remoteNodeId = "aa".repeat(32);
+  let policyChanges = 0;
+  const hub = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/api/v1/me") {
+      sendJson(res, 200, {
+        user: {
+          id: USER_ID,
+          email: "owner@example.com",
+          display_name: "Owner",
+          plan_tier: "free",
+          created_at: "2026-12-20T00:00:00Z",
+        },
+        hub_ticket_public_key: "ab".repeat(32),
+        relay_urls: ["https://relay.pi.emath.top"],
+        capabilities: {
+          remote_link: { enabled: true, download_manifest_url: `${hub.url}/manifest.json` },
+          model_gateway: { enabled: false },
+        },
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/v1/machines") {
+      sendJson(res, 200, [
+        {
+          id: MACHINE_ID,
+          user_id: USER_ID,
+          name: "this-mac",
+          tags: [],
+          iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+          os: "macos",
+          arch: "aarch64",
+          hostname: "this-mac.local",
+          direct_addrs: [],
+          relay_url: "https://relay.pi.emath.top",
+          pi_webapp_running: true,
+          pi_webapp_version: "0.1.71",
+          online: true,
+          last_seen_at: "2026-12-26T07:55:00Z",
+          revoked_at: null,
+          created_at: "2026-12-21T00:00:00Z",
+        },
+        {
+          id: OTHER_MACHINE_ID,
+          user_id: USER_ID,
+          name: "mac-mini",
+          tags: [],
+          iroh_node_id: remoteNodeId,
+          os: "macos",
+          arch: "aarch64",
+          hostname: "mac-mini.local",
+          direct_addrs: [],
+          relay_url: "https://relay.pi.emath.top",
+          pi_webapp_running: true,
+          pi_webapp_version: "0.1.68",
+          online: true,
+          last_seen_at: "2026-12-26T07:55:00Z",
+          revoked_at: null,
+          created_at: "2026-12-25T16:44:00Z",
+        },
+      ]);
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => hub.close());
+
+  const mockBridge = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: MACHINE_ID,
+        machine_name: "this-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: hub.url,
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/open") {
+      sendJson(res, 200, {
+        url: "http://127.0.0.1:59997/#remote",
+        link_type: "direct",
+        target_machine_name: "mac-mini",
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => mockBridge.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url, MACHINE_ID));
+  await store.writeHubState(sampleState(hub.url));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort: mockBridge.port,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(mockBridge.port) },
+    onRemotePolicyChanged: () => { policyChanges += 1; },
+  });
+  t.after(() => plugin.close?.());
+
+  const initial = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(initial.status, 200);
+  const initialMachines = (initial.body as HubStatusView).machines;
+  assert.equal(initialMachines.find(m => m.id === OTHER_MACHINE_ID)?.enabled, true);
+  assert.equal(initialMachines.find(m => m.id === OTHER_MACHINE_ID)?.irohNodeId, remoteNodeId);
+
+  // Current machine cannot be disabled.
+  const selfToggle = await dispatchPlugin(plugin, "/api/hub/machine-toggle", {
+    machineId: MACHINE_ID,
+    enabled: false,
+  });
+  assert.equal(selfToggle.status, 400);
+
+  // Disable remote machine -> persisted, reflected in status, blocks machine-open, fires callback.
+  const disableRes = await dispatchPlugin(plugin, "/api/hub/machine-toggle", {
+    machineId: OTHER_MACHINE_ID,
+    enabled: false,
+  });
+  assert.equal(disableRes.status, 200);
+  assert.equal(policyChanges, 1);
+  const afterDisable = disableRes.body as HubStatusView;
+  assert.equal(afterDisable.machines.find(m => m.id === OTHER_MACHINE_ID)?.enabled, false);
+
+  const saved = await store.readHubState();
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.ok ? saved.value?.disabledMachineIds : [], [OTHER_MACHINE_ID]);
+  assert.deepEqual(saved.ok ? saved.value?.disabledPeerNodeIds : [], [remoteNodeId]);
+
+  const blockedOpen = await dispatchPlugin(plugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
+  assert.equal(blockedOpen.status, 409);
+
+  // Re-enable remote machine -> allowed again.
+  const enableRes = await dispatchPlugin(plugin, "/api/hub/machine-toggle", {
+    machineId: OTHER_MACHINE_ID,
+    enabled: true,
+  });
+  assert.equal(enableRes.status, 200);
+  assert.equal(policyChanges, 2);
+  assert.equal((enableRes.body as HubStatusView).machines.find(m => m.id === OTHER_MACHINE_ID)?.enabled, true);
+
+  const allowedOpen = await dispatchPlugin(plugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
+  assert.equal(allowedOpen.status, 200);
+
+  // Toggling global remote_link off notifies policy change and blocks machine-open.
+  const globalOff = await dispatchPlugin(plugin, "/api/hub/capability-toggle", {
+    capability: "remote_link",
+    enabled: false,
+  });
+  assert.equal(globalOff.status, 200);
+  assert.equal(policyChanges, 3);
+  const blockedGlobalOpen = await dispatchPlugin(plugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
+  assert.equal(blockedGlobalOpen.status, 409);
 });

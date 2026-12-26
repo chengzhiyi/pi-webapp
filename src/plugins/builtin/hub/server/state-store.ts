@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type FileHandle, chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { PeerAccessPolicy } from "#server/peers/peer-adapter-client.ts";
 import type { HubCapabilityView, HubConfigOwnership, HubUserView } from "../contract/types.ts";
 
 /** Exact wire format shared with the Rust `pi-link` CLI (`~/.pi-hub/pi-link.json`). */
@@ -27,6 +28,8 @@ export interface HubState {
   irohNodeId: string | null;
   autoStartRemoteLink: boolean;
   diagnosticsEnabled?: boolean;
+  disabledMachineIds?: string[];
+  disabledPeerNodeIds?: string[];
   lastSyncedAt: string | null;
 }
 
@@ -80,6 +83,22 @@ function parseCapabilityView(raw: unknown): HubCapabilityView | null | undefined
   };
 }
 
+function parseStringList(raw: unknown): string[] | undefined {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every(isString)) return undefined;
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
 function parseHubState(raw: unknown): HubState | null {
   if (!isRecord(raw)) return null;
   if (!isString(raw.hubUrl)) return null;
@@ -90,6 +109,9 @@ function parseHubState(raw: unknown): HubState | null {
   if (raw.irohNodeId !== undefined && !isNullableString(raw.irohNodeId)) return null;
   if (raw.autoStartRemoteLink !== undefined && typeof raw.autoStartRemoteLink !== "boolean") return null;
   if (raw.diagnosticsEnabled !== undefined && typeof raw.diagnosticsEnabled !== "boolean") return null;
+  const disabledMachineIds = parseStringList(raw.disabledMachineIds);
+  const disabledPeerNodeIds = parseStringList(raw.disabledPeerNodeIds);
+  if (disabledMachineIds === undefined || disabledPeerNodeIds === undefined) return null;
   if (raw.lastSyncedAt !== undefined && !isNullableString(raw.lastSyncedAt)) return null;
   return {
     hubUrl: raw.hubUrl,
@@ -99,6 +121,8 @@ function parseHubState(raw: unknown): HubState | null {
     irohNodeId: raw.irohNodeId ?? null,
     autoStartRemoteLink: raw.autoStartRemoteLink ?? true,
     diagnosticsEnabled: raw.diagnosticsEnabled ?? true,
+    ...(disabledMachineIds.length > 0 ? { disabledMachineIds } : {}),
+    ...(disabledPeerNodeIds.length > 0 ? { disabledPeerNodeIds } : {}),
     lastSyncedAt: raw.lastSyncedAt ?? null,
   };
 }
@@ -227,4 +251,36 @@ export class HubStateStore {
     }
     return { ok: true, value: parsed };
   }
+}
+
+/**
+ * Builds a vendor-neutral `PeerAccessPolicy` backed by `hub-state.json`.
+ * Remains permissive when `hub-state.json` is absent so standalone/CLI peer adapters continue working.
+ */
+export function createHubPeerAccessPolicy(hubDir?: string): PeerAccessPolicy {
+  const store = new HubStateStore(hubDir);
+  return {
+    async isRemoteEnabled(): Promise<boolean> {
+      const res = await store.readHubState();
+      if (!res.ok || !res.value) return true;
+      return res.value.autoStartRemoteLink !== false;
+    },
+    async isPeerDisabled(peer: { machineId?: string | null; nodeId?: string | null }): Promise<boolean> {
+      const res = await store.readHubState();
+      if (!res.ok || !res.value) return false;
+      const disabledMachines = res.value.disabledMachineIds ?? [];
+      const disabledNodes = res.value.disabledPeerNodeIds ?? [];
+      if (disabledMachines.length === 0 && disabledNodes.length === 0) return false;
+      const machineId = typeof peer.machineId === "string" ? peer.machineId.trim().toLowerCase() : "";
+      const nodeId = typeof peer.nodeId === "string" ? peer.nodeId.trim().toLowerCase() : "";
+      if (machineId && disabledMachines.some((id) => id.toLowerCase() === machineId)) return true;
+      if (nodeId && (
+        disabledNodes.some((id) => id.toLowerCase() === nodeId)
+        || disabledMachines.some((id) => id.toLowerCase() === nodeId)
+      )) {
+        return true;
+      }
+      return false;
+    },
+  };
 }

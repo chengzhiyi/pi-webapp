@@ -31,6 +31,7 @@ export interface HubMachineView {
   os: string;
   arch: string;
   hostname: string | null;
+  irohNodeId?: string | null;
   online: boolean;
   piWebappRunning: boolean;
   piWebappVersion: string | null;
@@ -38,6 +39,7 @@ export interface HubMachineView {
   revokedAt: string | null;
   tags: string[];
   isCurrent: boolean;
+  enabled?: boolean;
 }
 
 export interface HubLoginStartView {

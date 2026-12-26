@@ -267,6 +267,13 @@ export function sanitizeDelegatedSessionStatus(raw: unknown): PeerDelegatedSessi
   };
 }
 
+export interface PeerAccessPolicy {
+  /** Return false to suppress all remote peer access locally (e.g. master Remote Link switch is off). */
+  isRemoteEnabled(): boolean | Promise<boolean>;
+  /** Return true when a specific remote machine/peer is disabled locally. */
+  isPeerDisabled(peer: { machineId?: string | null; nodeId?: string | null }): boolean | Promise<boolean>;
+}
+
 export interface PeerAdapterClientOptions {
   env?: NodeJS.ProcessEnv;
   /** Optional override path for loopback peer-adapter discovery JSON (`{ url, token }`). */
@@ -275,6 +282,8 @@ export interface PeerAdapterClientOptions {
   timeoutMs?: number;
   /** Timeout for binary blob transfer requests (`fetchBlob` / `pushBlob`); defaults to `options.timeoutMs ?? 180_000`. */
   blobTimeoutMs?: number;
+  /** Optional local access policy controlling master switch and per-machine enablement. */
+  accessPolicy?: PeerAccessPolicy;
 }
 
 interface ResolvedEndpoint {
@@ -311,6 +320,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly timeoutMs: number;
   private readonly blobTimeoutMs: number;
+  private readonly accessPolicy?: PeerAccessPolicy;
 
   constructor(options: PeerAdapterClientOptions = {}) {
     this.env = options.env ?? process.env;
@@ -318,6 +328,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.blobTimeoutMs = options.blobTimeoutMs ?? (options.timeoutMs ?? Math.max(this.timeoutMs, DEFAULT_BLOB_TIMEOUT_MS));
+    this.accessPolicy = options.accessPolicy;
   }
 
   private async resolveEndpoint(): Promise<ResolvedEndpoint | null> {
@@ -344,7 +355,20 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async isConfigured(): Promise<boolean> {
+    if (this.accessPolicy && !(await this.accessPolicy.isRemoteEnabled())) {
+      return false;
+    }
     return (await this.resolveEndpoint()) !== null;
+  }
+
+  private async assertPeerAllowed(peerId: string): Promise<void> {
+    if (!this.accessPolicy) return;
+    if (!(await this.accessPolicy.isRemoteEnabled())) {
+      throw new PeerAdapterClientError("peer_disabled", "Remote Link is disabled", { status: 403 });
+    }
+    if (await this.accessPolicy.isPeerDisabled({ machineId: peerId, nodeId: peerId })) {
+      throw new PeerAdapterClientError("peer_disabled", "Remote machine is disabled", { status: 403 });
+    }
   }
 
   private async request(path: string, init: RequestInit = {}, timeoutMs = this.timeoutMs): Promise<Response> {
@@ -397,13 +421,22 @@ export class PeerAdapterClient implements PeerAdapterContract {
     if (!(await this.isConfigured())) return [];
     const res = await this.request("/peer-adapter/peers", { method: "GET" });
     const body = (await res.json()) as { peers?: PeerAdapterPeer[] } | PeerAdapterPeer[];
-    return Array.isArray(body) ? body : (Array.isArray(body?.peers) ? body.peers : []);
+    const peers = Array.isArray(body) ? body : (Array.isArray(body?.peers) ? body.peers : []);
+    if (!this.accessPolicy) return peers;
+    const allowed: PeerAdapterPeer[] = [];
+    for (const peer of peers) {
+      const machineId = isRecord(peer) && typeof peer.machineId === "string" ? peer.machineId : null;
+      if (await this.accessPolicy.isPeerDisabled({ machineId, nodeId: peer.nodeId })) continue;
+      allowed.push(peer);
+    }
+    return allowed;
   }
 
   async fetchBlob(input: PeerAdapterBlobFetchInput): Promise<{ bytes: Uint8Array }> {
     if (!SHA256_RE.test(input.sha256)) {
       throw new HostedPluginError("invalid_input", "Invalid blob sha256", { status: 400 });
     }
+    await this.assertPeerAllowed(input.peerId);
     const res = await this.request("/peer-adapter/blobs/fetch", {
       method: "POST",
       body: JSON.stringify(input),
@@ -435,6 +468,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
         throw new HostedPluginError("invalid_input", "Invalid blob sha256", { status: 400 });
       }
     }
+    await this.assertPeerAllowed(peerId);
     const res = await this.request("/peer-adapter/blobs/check", {
       method: "POST",
       body: JSON.stringify({ peerId, sha256s }),
@@ -468,6 +502,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
     if (actual !== input.sha256) {
       throw new HostedPluginError("integrity_error", `Blob sha256 mismatch (expected ${input.sha256}, got ${actual})`, { status: 422 });
     }
+    await this.assertPeerAllowed(input.peerId);
     const payload = Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength);
     const res = await this.request("/peer-adapter/blobs/push", {
       method: "POST",
@@ -497,6 +532,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async dispatchJob(input: PeerAdapterJobDispatchInput): Promise<WorkflowJobView> {
+    await this.assertPeerAllowed(input.peerId);
     const payload = {
       peerId: input.peerId,
       workspaceId: input.workspaceId,
@@ -514,6 +550,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async jobStatus(peerId: string, jobId: string): Promise<WorkflowJobView> {
+    await this.assertPeerAllowed(peerId);
     const res = await this.request(`/peer-adapter/jobs/${encodeURIComponent(jobId)}?peerId=${encodeURIComponent(peerId)}`, {
       method: "GET",
     });
@@ -521,6 +558,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async cancelJob(peerId: string, jobId: string): Promise<WorkflowJobView> {
+    await this.assertPeerAllowed(peerId);
     const res = await this.request(`/peer-adapter/jobs/${encodeURIComponent(jobId)}/cancel`, {
       method: "POST",
       body: JSON.stringify({ peerId }),
@@ -529,6 +567,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async resolveRemoteOpen(input: PeerAdapterRemoteOpenInput): Promise<PeerAdapterRemoteOpenResult> {
+    await this.assertPeerAllowed(input.peerId);
     const res = await this.request("/peer-adapter/remote-open", {
       method: "POST",
       body: JSON.stringify(input),
@@ -545,11 +584,20 @@ export class PeerAdapterClient implements PeerAdapterContract {
       : `?includeOffline=${options.includeOffline ? "true" : "false"}`;
     const res = await this.request(`/peer-adapter/fleet${query}`, { method: "GET" });
     const body = (await res.json()) as { machines?: unknown; syncedAt?: unknown };
-    const machines = Array.isArray(body?.machines)
+    const rawMachines = Array.isArray(body?.machines)
       ? body.machines
           .map(sanitizePeerFleetMachine)
           .filter((machine): machine is PeerFleetMachineView => machine !== null)
       : [];
+    const machines = this.accessPolicy
+      ? (await Promise.all(
+          rawMachines.map(async (machine) => (
+            (await this.accessPolicy!.isPeerDisabled({ machineId: machine.machineId ?? null, nodeId: machine.nodeId }))
+              ? null
+              : machine
+          )),
+        )).filter((machine): machine is PeerFleetMachineView => machine !== null)
+      : rawMachines;
     return {
       machines,
       syncedAt: typeof body?.syncedAt === "string" ? body.syncedAt : null,
@@ -557,6 +605,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async openStage(input: PeerStageOpenInput): Promise<PeerStageOpenResult> {
+    await this.assertPeerAllowed(input.peerId);
     const res = await this.request("/peer-adapter/stage-open", {
       method: "POST",
       body: JSON.stringify(input),
@@ -578,6 +627,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async delegateSession(input: PeerDelegatedSessionInput): Promise<PeerDelegatedSessionView> {
+    await this.assertPeerAllowed(input.peerId);
     const payload = {
       peerId: input.peerId,
       prompt: input.prompt,
@@ -604,6 +654,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async getDelegatedSessionStatus(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView> {
+    await this.assertPeerAllowed(peerId);
     const res = await this.request(
       `/peer-adapter/sessions/${encodeURIComponent(sessionId)}?peerId=${encodeURIComponent(peerId)}`,
       { method: "GET" },
@@ -620,6 +671,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async abortDelegatedSession(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }> {
+    await this.assertPeerAllowed(peerId);
     const res = await this.request(
       `/peer-adapter/sessions/${encodeURIComponent(sessionId)}/abort`,
       {
@@ -644,6 +696,7 @@ export class PeerAdapterClient implements PeerAdapterContract {
   }
 
   async approveDelegatedSession(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult> {
+    await this.assertPeerAllowed(input.peerId);
     const payload = {
       peerId: input.peerId,
       approvalKind: input.approvalKind,
