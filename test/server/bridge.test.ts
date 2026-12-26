@@ -10,7 +10,11 @@ import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
-import { WorkspaceRegistry } from "../../src/server/workspaces/workspaces.ts";
+import {
+  WORKSPACE_REGISTRY_LOCKED_MESSAGE,
+  WorkspaceRegistry,
+  WorkspaceRegistryLockedError,
+} from "../../src/server/workspaces/workspaces.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import type { DiagnosticEventPayload } from "../../src/contracts/telemetry.ts";
 
@@ -1918,6 +1922,41 @@ test("local /api/peers/sessions/*, /api/peers/delegations/read, and /api/peers/f
       body: JSON.stringify({ peerId: "peer-1", sessionId: "del-2" }),
     })).json(), { ok: true });
     assert.deepEqual(reads, [{ peerId: "peer-1", sessionId: "del-2" }]);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("workspace lock contention returns HTTP 409 without reporting an unexpected telemetry error", async () => {
+  const reported: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { reported.push(...batch); return true; },
+  });
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    async addWorkspace() { throw new WorkspaceRegistryLockedError(); },
+  }, webRoot, telemetry);
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+    const response = await fetch(`${url.origin}/api/workspace/add`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "session-a", path: "/tmp/pi-project", create: false }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error?: string; errorCode?: string };
+    assert.equal(body.error, WORKSPACE_REGISTRY_LOCKED_MESSAGE);
+    assert.equal(body.errorCode, "validation_error");
+    await telemetry.flush();
+    assert.equal(reported.length, 0);
   } finally {
     await bridge.close();
   }

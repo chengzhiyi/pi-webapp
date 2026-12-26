@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { WorkspaceView } from "#contracts/bridge-contract.ts";
@@ -8,10 +9,88 @@ export type { WorkspaceView } from "#contracts/bridge-contract.ts";
 
 const LOCK_RETRY_MS = 25;
 const LOCK_TIMEOUT_MS = 2_000;
-const LOCKED_MESSAGE = "工作区记录正被其他 Pi 服务保存，请稍后重试；若确认没有其他 Pi 服务在使用此数据目录，请删除 pi-web/workspaces.json.lock 后重试";
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
+
+export const WORKSPACE_REGISTRY_LOCKED_MESSAGE = "工作区记录正被其他 Pi 服务保存，请稍后重试";
 
 export class WorkspaceUnavailableError extends Error {
   constructor() { super("工作区目录不可用，请恢复目录或从列表移除后重新添加"); }
+}
+
+export class WorkspaceRegistryLockedError extends Error {
+  readonly status = 409;
+  constructor(message = WORKSPACE_REGISTRY_LOCKED_MESSAGE) {
+    super(message);
+    this.name = "WorkspaceRegistryLockedError";
+  }
+}
+
+export interface WorkspaceRegistryOptions {
+  lockTimeoutMs?: number;
+}
+
+interface LocalWaiter {
+  settled: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  wake: () => void;
+  reject: (error: WorkspaceRegistryLockedError) => void;
+}
+
+const localQueues = new Map<string, LocalWaiter[]>();
+
+async function acquireLocalTurn(key: string, deadline: number): Promise<void> {
+  const queue = localQueues.get(key);
+  if (!queue) {
+    localQueues.set(key, []);
+    return;
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new WorkspaceRegistryLockedError();
+  return new Promise<void>((resolveTurn, rejectTurn) => {
+    const waiter: LocalWaiter = {
+      settled: false,
+      wake: () => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+          waiter.timer = undefined;
+        }
+        resolveTurn();
+      },
+      reject: (error) => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+          waiter.timer = undefined;
+        }
+        rejectTurn(error);
+      },
+    };
+    waiter.timer = setTimeout(() => {
+      waiter.timer = undefined;
+      if (waiter.settled) return;
+      const idx = queue.indexOf(waiter);
+      if (idx >= 0) queue.splice(idx, 1);
+      waiter.reject(new WorkspaceRegistryLockedError());
+    }, remaining);
+    queue.push(waiter);
+  });
+}
+
+function releaseLocalTurn(key: string): void {
+  const queue = localQueues.get(key);
+  if (!queue) return;
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    if (!next.settled) {
+      next.wake();
+      return;
+    }
+  }
+  localQueues.delete(key);
 }
 
 /** Missing directories are expected; permission and I/O failures still propagate. */
@@ -38,8 +117,12 @@ export class WorkspaceRegistry {
   private mutationChain: Promise<void> = Promise.resolve();
   private readonly pending = new Set<Promise<void>>();
   private readonly file: string;
+  private readonly lockTimeoutMs: number;
 
-  constructor(file: string) { this.file = file; }
+  constructor(file: string, options?: WorkspaceRegistryOptions) {
+    this.file = file;
+    this.lockTimeoutMs = options?.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+  }
 
   async load(): Promise<void> {
     const state = await this.read();
@@ -114,6 +197,7 @@ export class WorkspaceRegistry {
           return (await stat(resolved)).isDirectory() ? resolved : null;
         } catch { return null; }
       }))).filter((path): path is string => path !== null);
+      if (canonical.length === 0) return;
       await this.mutate(async () => {
         const known = new Set([...this.items.map((item) => item.path), ...this.hiddenPaths]);
         const added: WorkspaceView[] = [];
@@ -176,31 +260,58 @@ export class WorkspaceRegistry {
     return result;
   }
 
-  /** Exclusive cross-process lock for the short read-modify-write below. A leftover
-   * lock is never stolen: stop the other service (or confirm none is running), then
-   * delete `pi-web/workspaces.json.lock` before retrying. */
+  /** Kernel-managed cross-process exclusive lock for the short read-modify-write
+   * below. SQLite BEGIN EXCLUSIVE acquires an OS byte-range lock that is released
+   * automatically if a writer crashes or exits, so startup can never wedge on an
+   * orphaned lock file. */
   private async lock(): Promise<() => Promise<void>> {
-    await mkdir(dirname(this.file), { recursive: true });
-    const lockFile = `${this.file}.lock`;
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    for (;;) {
+    const lockFile = `${this.file}.lock.sqlite`;
+    const key = resolve(lockFile);
+    const deadline = Date.now() + this.lockTimeoutMs;
+    await acquireLocalTurn(key, deadline);
+    let db: DatabaseSync | undefined;
+    try {
+      await mkdir(dirname(this.file), { recursive: true });
+      let seed: Awaited<ReturnType<typeof open>> | undefined;
       try {
-        const handle = await open(lockFile, "wx", 0o600);
-        try {
-          await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n");
-        } catch (error) {
-          await handle.close().catch(() => {});
-          await rm(lockFile, { force: true });
-          throw error;
-        }
-        await handle.close();
-        return () => rm(lockFile, { force: true });
+        seed = await open(lockFile, "wx", 0o600);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (Date.now() >= deadline) throw new Error(LOCKED_MESSAGE);
-        await delay(LOCK_RETRY_MS);
+      } finally {
+        await seed?.close();
       }
+      const info = await lstat(lockFile);
+      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024 * 1024) {
+        throw new Error("工作区锁文件无效");
+      }
+      db = new DatabaseSync(lockFile, { allowExtension: false });
+      for (;;) {
+        try {
+          db.exec("BEGIN EXCLUSIVE");
+          break;
+        } catch (error) {
+          const errcode = (error as { errcode?: number }).errcode;
+          if (errcode !== SQLITE_BUSY && errcode !== SQLITE_LOCKED) throw error;
+        }
+        if (Date.now() >= deadline) throw new WorkspaceRegistryLockedError();
+        await delay(Math.min(LOCK_RETRY_MS, Math.max(1, deadline - Date.now())));
+      }
+    } catch (error) {
+      try { db?.close(); } catch {}
+      releaseLocalTurn(key);
+      throw error;
     }
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        try { db!.exec("ROLLBACK"); } catch {}
+        db!.close();
+      } finally {
+        releaseLocalTurn(key);
+      }
+    };
   }
 
   private async save(items: WorkspaceView[], hiddenPaths: string[]): Promise<void> {
@@ -222,7 +333,7 @@ export class WorkspaceRegistry {
       } catch {
         // Directory fsync is not supported on every platform.
       } finally {
-        await directory?.close();
+        await directory?.close().catch(() => {});
       }
     } catch (error) {
       await rm(temporary, { force: true });
