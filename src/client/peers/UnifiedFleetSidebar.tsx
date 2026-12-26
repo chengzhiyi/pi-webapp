@@ -44,9 +44,17 @@ export function resolveRemoteNewSessionWorkspaceId(
   return firstAvailable?.id ?? workspaces[0]?.id ?? null;
 }
 
+function machineSortRank(machine: PeerFleetMachineView): number {
+  if (!machine.online) return 3;
+  if (machine.webappState === "running") return 0;
+  if (machine.webappState === "legacy") return 1;
+  return 2;
+}
+
 export function sortFleetMachines(machines: readonly PeerFleetMachineView[]): PeerFleetMachineView[] {
   return [...machines].sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
+    const rankDiff = machineSortRank(a) - machineSortRank(b);
+    if (rankDiff !== 0) return rankDiff;
     const rttA = typeof a.rttMs === "number" && Number.isFinite(a.rttMs) ? a.rttMs : Number.POSITIVE_INFINITY;
     const rttB = typeof b.rttMs === "number" && Number.isFinite(b.rttMs) ? b.rttMs : Number.POSITIVE_INFINITY;
     if (rttA !== rttB) return rttA - rttB;
