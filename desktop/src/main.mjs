@@ -357,6 +357,7 @@ else {
     if (!state) { if (!quitting) { startup = false; quitting = true; app.exit(0); } return; }
     backendUrl = localAddress(state.url).href;
     startup = false;
+    desktopOverlay?.registerWakeShortcut();
     powerMonitor.on("on-battery", () => desktopOverlay?.setPowerState({ onBattery: true }));
     powerMonitor.on("on-ac", () => desktopOverlay?.setPowerState({ onBattery: false }));
     powerMonitor.on("suspend", () => desktopOverlay?.setPowerState({ sleeping: true }));
