@@ -4,6 +4,22 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## pi 0.1.71 · 2026-12-26 {#v0-1-71}
+
+Stable npm release (with updated desktop installers when shell inputs change). Install it with **Update and restart** in the web launcher or desktop app, or download the latest desktop build on [Desktop app](./desktop).
+
+### Highlights
+
+- **Multi-machine collaboration (Phases 1–3).** Added the unified multi-machine sidebar with embedded remote stage (`#239`), cross-machine `@machine` task delegation with approvals and `CoordinationPanel` (`#245`), and deterministic compute offload for long-running workflow jobs with incremental content-addressed blob transfer, verified remote asset materialization, and live job progress/cancel controls (`#248`).
+- **Calm first-run onboarding & hero starters.** Streamlined first-run model setup and added minimalist empty-conversation hero starter tiles that install/enable offline-ready official plugins inline and pre-activate deferred tools (`#249`).
+- **Optional local Blender toolchain & official plugin catalog sync.** Extended hosted `ToolchainDefinition` / `HostedJobRunner` with plugin-agnostic system-binary toolchains and SHA-256 verified bridge scripts (`#250`), and updated official catalog baselines to `@chengzhiyi/pi-3d@0.1.14` (pluggable `RenderBackend` with optional local Blender Cycles/EEVEE bridge) and `@chengzhiyi/pi-video@0.1.6` (async `workflow.jobs` progress & render node selector).
+- **Generic selection, version & edit-boundary references.** Added cryptographically verified selection, version, and edit-boundary references so interactive plugins can pass exact human selections into agent turns without losing scope (`#238`).
+
+### Improvements and fixes
+
+- **Durable, cross-service workspace registry locking & clean shutdown.** Serialized `workspaces.json` writes with a kernel-managed SQLite `BEGIN EXCLUSIVE` lock (`409` conflict handling, zero stale lock files on crash), fsynced atomic writes, and drained in-flight mutations on shutdown (`#244`, `#246`).
+- **Diagnostics, reload & cross-platform hardening.** Guarded `workspaceList` against concurrent TUI reload races, carried host path separators on directory listings, stopped reporting warning-level tool failures as Hub errors, and hardened launcher/test timeouts (`#240`, `#243`, `#247`).
+
 ## pi 0.1.70 · 2026-12-23 {#v0-1-70}
 
 Stable npm release. Install it with **Update and restart** in the web launcher or desktop app. This updates the service, not the desktop installer.

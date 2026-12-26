@@ -19,6 +19,11 @@ export interface HostedContribution {
   panelAlias: { prefix: string; kind: string; title: string };
   fileHandlers?: HostedFileHandler[];
 }
+export interface HostedPluginStarter {
+  title: { zh: string; en: string };
+  description: { zh: string; en: string };
+  prompt: { zh: string; en: string };
+}
 export interface HostedPluginCard {
   pluginId: string; name: string; official: boolean; installed: boolean; enabled: boolean;
   /** True when registered by the user as an external/third-party hosted plugin (removable without modifying host code). */
@@ -43,6 +48,8 @@ export interface HostedPluginCard {
   hasRetainedData?: boolean;
   /** Catalog blurb, shown before the plugin is enabled. */
   description?: { zh: string; en: string };
+  /** Optional generic starter task surfaced on empty conversations (catalog metadata only). */
+  starter?: HostedPluginStarter;
   /** Secrets this enabled plugin declares and whether each is stored. Values never leave the host. */
   secrets?: Array<{ name: string; configured: boolean;
     /** "browser": host can sign in through OAuth device flow in the user's browser. "token-page": only a pre-filled token page is available. */
@@ -65,6 +72,8 @@ export interface HostedPluginCard {
   workspaceAssetPrefix?: string;
   /** Reviewed browser features the host delegates to this plugin's frames (iframe `allow`), e.g. a nested editor's microphone. */
   frameAllow?: string[];
+  /** True when this enabled plugin declares and is granted the `selection.references` capability. */
+  selectionReferences?: boolean;
 }
 /** A plugin asked to lift a background session's read-only restriction; only the user can answer. */
 export interface HostedExecuteApproval { id: string; pluginId: string; sessionId: string; title: string }
@@ -97,7 +106,7 @@ export interface HostedMount {
   /** Capability-qualified read-only streaming base URL for workspace assets in this session (`<prefix>/<sessionId>`). */
   workspaceAssetBase?: string;
   /** Optional UI services, negotiated per mount. Older frames may ignore them. */
-  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true };
+  hostUi?: { toolCard?: true; autoResize?: true; notifications?: true; downloadFile?: true; selectionRef?: true };
 }
 export interface HostedViewIdentity { sessionId: string; pluginId: string; generation: number; mountId: string }
 export type HostedViewInput = HostedViewIdentity & (

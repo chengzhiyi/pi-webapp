@@ -1,3 +1,11 @@
+---
+id: desktop-testing-guide
+title: "macOS Small-Group Desktop Test Installation"
+layer: runbook
+triggers: [desktop, macos, testing, unsigned, installation]
+updated: "2026-12-26"
+status: active
+---
 # macOS 小范围测试安装 / Small-group test installation
 
 适用于 **desktop build 7 起、采用新签名流程构建**的 macOS Apple Silicon / Intel 测试包。

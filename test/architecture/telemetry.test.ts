@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BreadcrumbBuffer,
+  computeDiagnosticFingerprint,
   ErrorBudget,
+  isExpectedError,
   safeFields,
   sanitizeDiagnosticEvent,
   sanitizeError,
@@ -263,4 +265,147 @@ test("login failures retain correlation without capturing provider prompts or cr
   assert.equal(errors.length, 1);
   assert.equal((errors[0]?.context as { requestId?: string } | undefined)?.requestId, "request-login");
   login.close();
+});
+
+test("unbuilt development and test runtimes do not fall back to ~/.pi-hub unless explicitly opted in", async () => {
+  const fakeHome = await mkdtemp(join(tmpdir(), "pi-hub-default-home-"));
+  const defaultHubDir = join(fakeHome, ".pi-hub");
+  const previousHome = process.env.HOME;
+  try {
+    await mkdir(defaultHubDir, { recursive: true });
+    await writeFile(
+      join(defaultHubDir, "pi-link.json"),
+      JSON.stringify({
+        hub_url: "https://hub.example.com",
+        device_token: "device-secret-token",
+        machine_id: "00000000-0000-0000-0000-000000000001",
+      }),
+    );
+    process.env.HOME = fakeHome;
+
+    // Without explicit PI_HUB_DIR or PI_WEB_TELEMETRY_ENABLED=true, dev/test runtimes must stay disabled.
+    const implicit = readTelemetryConfig({});
+    assert.equal(implicit.node.enabled, false);
+    assert.equal(implicit.browser.enabled, false);
+
+    // Explicit PI_HUB_DIR or PI_WEB_TELEMETRY_ENABLED=true still opts in cleanly.
+    assert.equal(readTelemetryConfig({ PI_HUB_DIR: defaultHubDir }).node.enabled, true);
+    assert.equal(readTelemetryConfig({ PI_WEB_TELEMETRY_ENABLED: "true" }).node.enabled, true);
+    assert.equal(readTelemetryConfig({ PI_WEB_TELEMETRY_ENABLED: "1" }).node.enabled, true);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    await rm(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("computeDiagnosticFingerprint stays stable across minified builds while separating distinct errors", () => {
+  const nodeBuildA = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "http",
+    errorName: "Error",
+    topFrame: "at _n.add (app:///dist/extension.js:412:3911)",
+    errorMessage: "Workspace add failed",
+    diagnostic: { route: "/api/workspace/add", status: 400 },
+  });
+  const nodeBuildB = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "http",
+    errorName: "Error",
+    topFrame: "at Cn.add (app:///dist/extension.js:457:38100)",
+    errorMessage: "Workspace add failed",
+    diagnostic: { route: "/api/workspace/add", status: 400 },
+  });
+  const nodeDifferentRoute = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "http",
+    errorName: "Error",
+    topFrame: "at Cn.add (app:///dist/extension.js:457:38100)",
+    errorMessage: "Workspace add failed",
+    diagnostic: { route: "/api/config", status: 400 },
+  });
+  const nodeDifferentMessage = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "http",
+    errorName: "Error",
+    topFrame: "at Cn.add (app:///dist/extension.js:457:38100)",
+    errorMessage: "Different error",
+    diagnostic: { route: "/api/workspace/add", status: 400 },
+  });
+  assert.equal(nodeBuildA, nodeBuildB);
+  assert.notEqual(nodeBuildA, nodeDifferentRoute);
+  assert.notEqual(nodeBuildA, nodeDifferentMessage);
+
+  const browserBuildA = computeDiagnosticFingerprint({
+    side: "browser",
+    stage: "network",
+    errorName: "TypeError",
+    topFrame: "at tL (app:///assets/bootstrap-BHxQzsv1.js:70:22262)",
+    errorMessage: "Failed to fetch",
+    diagnostic: { route: "/api/update" },
+  });
+  const browserBuildB = computeDiagnosticFingerprint({
+    side: "browser",
+    stage: "network",
+    errorName: "TypeError",
+    topFrame: "at kM (app:///assets/bootstrap-Zz99AA11.js:73:24100)",
+    errorMessage: "Failed to fetch",
+    diagnostic: { route: "/api/update" },
+  });
+  assert.equal(browserBuildA, browserBuildB);
+});
+
+test("safeFields preserves edit diagnostic error codes so distinct edit failures keep distinct fingerprints", () => {
+  for (const code of ["edit_text_not_found", "edit_text_ambiguous", "edit_no_change", "edit_overlap"]) {
+    assert.equal(safeFields({ errorCode: code }).errorCode, code);
+  }
+  const notFound = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "tool",
+    errorName: "ToolResultFailure",
+    errorCode: "edit_text_not_found",
+    errorMessage: "edit: validation (edit_text_not_found)",
+    diagnostic: safeFields({ stage: "tool", toolName: "edit", failureKind: "validation", errorCode: "edit_text_not_found", originalStackAvailable: false }),
+  });
+  const ambiguous = computeDiagnosticFingerprint({
+    side: "node",
+    stage: "tool",
+    errorName: "ToolResultFailure",
+    errorCode: "edit_text_ambiguous",
+    errorMessage: "edit: validation (edit_text_ambiguous)",
+    diagnostic: safeFields({ stage: "tool", toolName: "edit", failureKind: "validation", errorCode: "edit_text_ambiguous", originalStackAvailable: false }),
+  });
+  assert.equal(notFound, "tool:edit:builtin:validation:edit_text_not_found");
+  assert.equal(ambiguous, "tool:edit:builtin:validation:edit_text_ambiguous");
+});
+
+test("expected provider/session user validation errors are not captured as diagnostic events", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: TEST_TARGET,
+    monitor: false,
+    transport: async (batch) => {
+      events.push(...batch);
+      return true;
+    },
+  });
+  const expectedValidationMessages = [
+    "该提供方没有已保存的认证",
+    "请先切换当前使用的模型",
+    "当前项目尚未受信任，无法修改项目设置",
+    "子任务记录为只读",
+    "当前有待发送队列，请先处理队列后再切换分支",
+    "目标节点不存在",
+  ];
+  try {
+    for (const msg of expectedValidationMessages) {
+      assert.equal(isExpectedError(new Error(msg)), true, msg);
+      assert.equal(telemetry.capture(new Error(msg), { stage: "http" }), undefined, msg);
+    }
+    await telemetry.flush();
+    assert.equal(events.length, 0);
+  } finally {
+    await telemetry.close();
+  }
 });

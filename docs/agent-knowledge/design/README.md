@@ -1,3 +1,11 @@
+---
+id: design-guidelines
+title: "UI Design Guidelines"
+layer: design
+triggers: [ui, design, borderless, chrome, tokens, theme, layout]
+updated: "2026-12-26"
+status: active
+---
 # UI 设计规范（Design Guidelines）
 
 本目录沉淀 `pi-webapp` 的核心视觉与交互设计共识。所有桌面端与 Web 端的界面迭代、重构及新功能页面均应遵循以下原则。

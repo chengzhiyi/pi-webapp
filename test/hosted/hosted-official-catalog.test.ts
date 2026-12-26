@@ -15,9 +15,9 @@ test("official-plugins.json lists the reviewed plugins, in order", () => {
   assert.deepEqual(OFFICIAL_PLUGINS.map(p => [p.id, p.name, p.icon, p.recommendedVersion]), [
     [EXCALIDRAW, "Excalidraw", "drawing", "0.1.15"],
     [PENCIL, "OpenPencil", "design", "0.0.10"],
-    [VIDEO, "Video", "video", "0.1.4"],
+    [VIDEO, "Video", "video", "0.1.6"],
     [SHEETS, "Sheets", "spreadsheet", "0.1.4"],
-    [STAGE3D, "3D Stage", "stage3d", "0.1.11"],
+    [STAGE3D, "3D Stage", "stage3d", "0.1.14"],
     [DOCS, "Docs", "document", "0.1.0"],
   ]);
   assert.deepEqual([...DEFAULT_POLICIES.keys()], [EXCALIDRAW, PENCIL, VIDEO, SHEETS, STAGE3D, DOCS]);
@@ -81,9 +81,10 @@ test("official policies keep their reviewed capabilities and design launcher met
       scene3d_inspect_world: "inspect_world",
       scene3d_look: "look",
       scene3d_bundle: "bundle",
+      scene3d_render: "render_offline",
     },
     readonlyActions: ["guide", "read", "video_handoff", "inspect_world", "look"],
-    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload"],
+    actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload", "render_status", "render_frame", "render_sequence", "render_job_status", "render_cancel"],
     checkpointActions: ["sync", "get", "list"],
     contribution: {
       entry: { label: "3D Stage", description: { zh: "3D 交互舞台、动效编排与视频导出", en: "Interactive 3D stage, motion & video export" }, kind: "workspace", category: "design" },
@@ -94,6 +95,14 @@ test("official policies keep their reviewed capabilities and design launcher met
       fileHandlers: [{ extensions: [".pi3d", ".glb"], mode: "default", panelKind: "editor" }],
     },
     browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
+    jobs: {
+      toolchain: "blender",
+      commands: ["probe", "render_frame", "render_sequence"],
+      services: [],
+      scripts: {
+        render: "dist/blender-bridge.py",
+      },
+    },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
@@ -133,7 +142,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       video_cancel: "cancel_job",
     },
     readonlyActions: ["look", "job", "manual", "qa"],
-    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel"],
+    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel", "peers", "render_offload"],
     checkpointActions: [],
     contribution: {
       entry: { label: "Video", description: { zh: "视频", en: "Video" }, kind: "workspace", category: "design" },
@@ -144,6 +153,13 @@ test("official policies keep their reviewed capabilities and design launcher met
     },
     browser: { media: true, frames: ["studio"], allow: ["microphone", "clipboard-write", "fullscreen"] },
     jobs: { toolchain: "openfilm", commands: ["open", "look", "render", "manual"], services: ["studio"] },
+    workflowJobs: {
+      actions: ["render", "render_scene3d"],
+      statusAction: "job",
+      cancelAction: "cancel_job",
+      maxRunMs: 1_800_000,
+      heartbeatTimeoutMs: 60_000,
+    },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "videos" },
@@ -230,15 +246,32 @@ test("the validator rejects malformed entries with the field that is wrong", () 
   reject(e => { e.policy.browser.wasm = "yes"; }, /browser\.wasm must be a boolean/);
   reject(e => { e.policy.browser.media = "yes"; }, /browser\.media must be a boolean/);
   reject(e => { e.policy.secrets = { token: { provider: "github", scope: "repo", createUrl: "https://evil.example/new" } }; }, /createUrl must be an https URL on github\.com/);
+  reject(e => { e.starter = { title: { zh: "标题", en: "Title" }, description: { zh: "说明", en: "Desc" }, prompt: { zh: "提示", en: "Prompt" }, extra: true }; }, /starter\.extra is not a known field/);
+  reject(e => { e.starter = { title: { zh: "", en: "Title" }, description: { zh: "说明", en: "Desc" }, prompt: { zh: "提示", en: "Prompt" } }; }, /starter\.title\.zh must be a non-empty string/);
+  reject(e => { e.starter = { title: { zh: "标题", en: "Title" }, description: { zh: "说明", en: "Desc" } }; }, /starter\.prompt is required/);
   assert.doesNotThrow(() => parseCatalogEntry(entry(), where));
+  const withStarter = entry();
+  withStarter.starter = { title: { zh: "测试", en: "Test" }, description: { zh: "简介", en: "Summary" }, prompt: { zh: "帮我做个测试", en: "Run a test" } };
+  assert.deepEqual(parseCatalogEntry(withStarter, where).starter, withStarter.starter);
+});
+
+test("official-plugins.json exposes starter metadata only on fast offline plugins", () => {
+  const starterIds = OFFICIAL_PLUGINS.filter(plugin => plugin.starter).map(plugin => plugin.id);
+  assert.deepEqual(starterIds, [
+    "@chengzhiyi/pi-excalidraw",
+    "@chengzhiyi/pi-sheets",
+    "@chengzhiyi/pi-3d",
+    "@chengzhiyi/pi-docs",
+  ]);
 });
 
 test("Video jobs and browser delegation require the reviewed catalog", () => {
   const source = structuredClone(OFFICIAL_ENTRIES.find(e => e.id === VIDEO)!) as unknown as Loose;
   assert.deepEqual(parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json")[0]?.policy.jobs?.services, ["studio"]);
   assert.throws(() => parseCatalogEntry(source, "dev package"), invalid(/policy\.jobs is not a known field/));
-  const { jobs, ...policy } = source.policy;
+  const { jobs, workflowJobs, ...policy } = source.policy;
   void jobs;
+  assert.throws(() => parseCatalogEntry({ ...source, policy: { ...policy, workflowJobs } }, "dev package"), invalid(/policy\.workflowJobs is not a known field/));
   assert.throws(() => parseCatalogEntry({ ...source, policy }, "dev package"), invalid(/browser\.frames is not a known field/));
   source.policy.browser.allow = ["geolocation"];
   assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), invalid(/browser\.allow.*supported browser features/));

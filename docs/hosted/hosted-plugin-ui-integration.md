@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-ui-integration
+title: "Hosted UI and Window Barrier Integration"
+layer: domain
+triggers: [hosted, ui, view-barrier, shadow-dom]
+updated: "2026-12-26"
+status: active
+---
 # Hosted UI / all-window barrier handoff (ORI-26)
 
 Current host-owned tool chrome, page-level parameter dialogs and the evaluated

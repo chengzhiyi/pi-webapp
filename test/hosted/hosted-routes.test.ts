@@ -11,10 +11,11 @@ import { hostedApi, hostedHttpFailure } from "../../src/server/plugins/hosted/vi
 
 test("hosted production HTTP routes require bearer/origin, preserve domain errors and keep parent CSP unchanged", async t => {
   const root = await mkdtemp(join(tmpdir(),"pi-hosted-routes-")), {host} = terminalHost(root);
-  let action: unknown, managed: unknown;
+  let action: unknown, managed: unknown, activated: unknown;
   host.hosted = {
     inventory:async()=>({plugins:[{id:"@example/plugin",installed:false}],errors:[]}),
     manage:async input=>{managed=input;return {installed:true}},
+    activateTools:async input=>{activated=input; return {ok:true as const,activated:true}},
     action:async input=>{action=input; if(input.action==="get") throw new HostedPluginError("plugin_failed","missing",{status:404,reason:"diagram_unavailable"}); return {ok:true}},
     views:async input=>({viewId:input.viewId}),
     asset:async path=>path.includes("capability") ? {mime:"text/html",bytes:Buffer.from("<html>frame</html>")} : null,
@@ -37,6 +38,9 @@ test("hosted production HTTP routes require bearer/origin, preserve domain error
   const missing = await post("/api/hosted-plugins/action",{...input,action:"get"}); assert.equal(missing.status,404);
   assert.equal((await missing.json()).reason,"diagram_unavailable");
   assert.equal((await post("/api/hosted-plugins/action",{...input,generation:0})).status,400);
+  assert.equal((await post("/api/hosted-plugins/activate-tools",{sessionId:"",pluginId:"@example/plugin"})).status,400);
+  assert.equal((await post("/api/hosted-plugins/activate-tools",{sessionId:"session",pluginId:"@example/plugin",cwd:"/forged"})).status,200);
+  assert.deepEqual(activated,{sessionId:"session",pluginId:"@example/plugin"});
   const parent = await fetch(url.origin); assert.match(parent.headers.get("Content-Security-Policy")!,/frame-ancestors 'none'/);
   const frame = await fetch(url.origin+"/hosted-plugins/capability/frame.html"); assert.equal(frame.status,200);
   assert.match(frame.headers.get("Content-Security-Policy")!,/frame-ancestors 'self'/);

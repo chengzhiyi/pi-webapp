@@ -60,7 +60,9 @@ test("Dual-host E2E verifies all 4 performance levels (Level 1 posters, Level 2 
     }
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
-    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const rawBody = Buffer.concat(chunks);
+    const isBinaryPush = req.method === "POST" && req.url === "/peer-adapter/blobs/push";
+    const bodyText = isBinaryPush ? "" : rawBody.toString("utf8");
     const body = bodyText ? JSON.parse(bodyText) : {};
 
     if (req.method === "GET" && req.url === "/peer-adapter/peers") {
@@ -80,6 +82,21 @@ test("Dual-host E2E verifies all 4 performance levels (Level 1 posters, Level 2 
           },
         ],
       }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/check") {
+      const checked = await macMiniAssets.checkBlobs(macMiniCwd, body.sha256s ?? []);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(checked));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/peer-adapter/blobs/push") {
+      const sha256 = String(req.headers["x-blob-sha256"] ?? "");
+      await macMiniAssets.putCasBlob(macMiniCwd, sha256, rawBody);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, sha256, bytes: rawBody.length }));
       return;
     }
 
@@ -149,6 +166,7 @@ test("Dual-host E2E verifies all 4 performance levels (Level 1 posters, Level 2 
     const laptopJobs = new WorkflowJobService({
       assets: laptopAssets,
       peerAdapter: laptopAdapter,
+      heavyAssetThresholdBytes: 1024,
       isAllowedAction: () => true,
       invokePluginAction: async () => ({}),
     });

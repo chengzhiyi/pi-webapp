@@ -1,4 +1,4 @@
-import type { HostedContribution, HostedFileHandler } from "#contracts/hosted-plugins.ts";
+import type { HostedContribution, HostedFileHandler, HostedPluginStarter } from "#contracts/hosted-plugins.ts";
 import { isWorkbenchEntryCategory } from "#contracts/workbench.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 import type { OfficialPlugin } from "./official-catalog.ts";
@@ -133,7 +133,7 @@ function secrets(r: Reader, value: unknown, path: string): Record<string, Secret
 /** Validates one reviewed policy. The package itself can never widen what is accepted here. */
 function parsePolicy(value: unknown, where: string, path: string, reviewed: boolean): HostedPluginPolicy {
   const r: Reader = new Reader(where);
-  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", "downloads", "recovery", ...(reviewed ? ["jobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
+  const p = r.object(value, path, ["tools", "readonlyActions", "actions", "checkpointActions", "contribution", "browser", "workspace", "runtime", "secrets", "downloads", "recovery", ...(reviewed ? ["jobs", "workflowJobs"] : [])], ["tools", "readonlyActions", "actions", "checkpointActions", "contribution"]);
   const tools = r.object(p.tools, `${path}.tools`, Object.keys(p.tools && typeof p.tools === "object" ? p.tools : {}), []);
   if (Object.keys(tools).length > 128) r.fail(`${path}.tools`, "declares more than 128 tools");
   for (const [name, action] of Object.entries(tools)) { r.string(name, `${path}.tools key`, 64, TOOL); r.string(action, `${path}.tools.${name}`, 64, ACTION); }
@@ -163,15 +163,49 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
     }
   }
   if (p.jobs !== undefined) {
-    const jobs = r.object(p.jobs, `${path}.jobs`, ["toolchain", "commands", "services"]);
+    const jobs = r.object(p.jobs, `${path}.jobs`, ["toolchain", "commands", "services", "scripts"], ["toolchain", "commands", "services"]);
+    let scripts: Record<string, string> | undefined;
+    if (jobs.scripts !== undefined) {
+      const rawScripts = r.object(jobs.scripts, `${path}.jobs.scripts`, Object.keys(jobs.scripts && typeof jobs.scripts === "object" ? jobs.scripts : {}), []);
+      const keys = Object.keys(rawScripts);
+      if (keys.length > 8) r.fail(`${path}.jobs.scripts`, "declares more than 8 scripts");
+      scripts = {};
+      for (const [k, v] of Object.entries(rawScripts)) {
+        r.string(k, `${path}.jobs.scripts key`, 64, ACTION);
+        const rel = r.string(v, `${path}.jobs.scripts.${k}`, 160, /^dist\/[\w./-]+\.py$/);
+        if (rel.includes("..")) r.fail(`${path}.jobs.scripts.${k}`, "must not traverse directories");
+        scripts[k] = rel;
+      }
+    }
     policy.jobs = {
       toolchain: r.string(jobs.toolchain, `${path}.jobs.toolchain`, 64, ACTION),
       commands: r.strings(jobs.commands, `${path}.jobs.commands`, ACTION, 16),
       services: r.strings(jobs.services, `${path}.jobs.services`, ACTION, 16),
+      ...(scripts ? { scripts } : {}),
     };
     r.subset(policy.browser?.frames ?? [], policy.jobs.services, `${path}.browser.frames`, "reviewed job services");
   } else if (policy.browser?.frames?.length) {
     r.fail(`${path}.browser.frames`, "requires reviewed job services");
+  }
+  if (p.workflowJobs !== undefined) {
+    const wf = r.object(p.workflowJobs, `${path}.workflowJobs`, ["actions", "statusAction", "cancelAction", "maxRunMs", "heartbeatTimeoutMs"], ["actions"]);
+    const reviewedActions = [...new Set([...toolActions, ...actions])];
+    const wfActions = r.strings(wf.actions, `${path}.workflowJobs.actions`, ACTION, 32);
+    if (!wfActions.length) r.fail(`${path}.workflowJobs.actions`, "must list at least one action");
+    r.subset(wfActions, reviewedActions, `${path}.workflowJobs.actions`, "reviewed actions");
+    const statusAction = wf.statusAction !== undefined ? r.string(wf.statusAction, `${path}.workflowJobs.statusAction`, 64, ACTION) : undefined;
+    if (statusAction !== undefined) r.subset([statusAction], reviewedActions, `${path}.workflowJobs.statusAction`, "reviewed actions");
+    const cancelAction = wf.cancelAction !== undefined ? r.string(wf.cancelAction, `${path}.workflowJobs.cancelAction`, 64, ACTION) : undefined;
+    if (cancelAction !== undefined) r.subset([cancelAction], reviewedActions, `${path}.workflowJobs.cancelAction`, "reviewed actions");
+    const maxRunMs = wf.maxRunMs !== undefined ? r.integer(wf.maxRunMs, `${path}.workflowJobs.maxRunMs`, 1_000, 7_200_000) : undefined;
+    const heartbeatTimeoutMs = wf.heartbeatTimeoutMs !== undefined ? r.integer(wf.heartbeatTimeoutMs, `${path}.workflowJobs.heartbeatTimeoutMs`, 5_000, 600_000) : undefined;
+    policy.workflowJobs = {
+      actions: wfActions,
+      ...(statusAction !== undefined ? { statusAction } : {}),
+      ...(cancelAction !== undefined ? { cancelAction } : {}),
+      ...(maxRunMs !== undefined ? { maxRunMs } : {}),
+      ...(heartbeatTimeoutMs !== undefined ? { heartbeatTimeoutMs } : {}),
+    };
   }
   if (p.workspace !== undefined) policy.workspace = { files: workspaceFiles(r, r.object(p.workspace, `${path}.workspace`, ["files"]).files, `${path}.workspace.files`) };
   if (p.runtime !== undefined) {
@@ -196,7 +230,16 @@ function parsePolicy(value: unknown, where: string, path: string, reviewed: bool
   return policy;
 }
 
-const ENTRY_KEYS = ["id", "name", "icon", "description", "registry", "recommendedVersion", "requiredCapabilities", "reviewed", "policy"] as const;
+function starter(r: Reader, value: unknown, path: string): HostedPluginStarter {
+  const s = r.object(value, path, ["title", "description", "prompt"]);
+  return {
+    title: r.text(s.title, `${path}.title`, 80),
+    description: r.text(s.description, `${path}.description`, 160),
+    prompt: r.text(s.prompt, `${path}.prompt`, 600),
+  };
+}
+
+const ENTRY_KEYS = ["id", "name", "icon", "description", "starter", "registry", "recommendedVersion", "requiredCapabilities", "reviewed", "policy"] as const;
 /** Validates one catalog entry: the shape shared by the bundled official file and a dev package's own `piWebappCatalog` block. */
 export function parseCatalogEntry(value: unknown, where: string, path = "plugin", reviewed = false): CatalogEntry {
   const r: Reader = new Reader(where);
@@ -208,9 +251,12 @@ export function parseCatalogEntry(value: unknown, where: string, path = "plugin"
   const recommendedVersion = r.string(e.recommendedVersion, `${path}.recommendedVersion`, 64);
   if (!stableVersion(recommendedVersion)) r.fail(`${path}.recommendedVersion`, "must be a stable x.y.z version");
   if (e.reviewed !== undefined) r.string(e.reviewed, `${path}.reviewed`, 1000);
+  const starterEntry = e.starter !== undefined ? starter(r, e.starter, `${path}.starter`) : undefined;
   return {
     id, name: r.string(e.name, `${path}.name`, 64), ...(e.icon !== undefined ? { icon: e.icon as CatalogEntry["icon"] } : {}),
-    description: r.text(e.description, `${path}.description`), registry, recommendedVersion,
+    description: r.text(e.description, `${path}.description`),
+    ...(starterEntry !== undefined ? { starter: starterEntry } : {}),
+    registry, recommendedVersion,
     requiredCapabilities: r.strings(e.requiredCapabilities, `${path}.requiredCapabilities`, CAPABILITY),
     policy: parsePolicy(e.policy, where, `${path}.policy`, reviewed),
   };

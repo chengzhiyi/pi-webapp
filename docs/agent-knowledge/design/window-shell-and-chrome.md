@@ -1,3 +1,11 @@
+---
+id: design-window-shell-and-chrome
+title: "Window Shell, Topbar, and Sidebar Rail Spec"
+layer: design
+triggers: [window, topbar, sidebar, rail, fullscreen, traffic-lights, chrome]
+updated: "2026-12-26"
+status: active
+---
 # 窗口壳体、顶栏与侧边栏设计规范
 
 本文档定义 `pi-webapp` 在桌面端（macOS / Windows）与 Web 端的整体框架布局规范，核心目标是**消除顶部空间浪费**与**实现无边框一体融合感**。

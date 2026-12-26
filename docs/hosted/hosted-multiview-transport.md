@@ -1,3 +1,11 @@
+---
+id: hosted-multiview-transport
+title: "Hosted Multi-View Transport"
+layer: domain
+triggers: [hosted, multiview, transport, ndjson, iframe]
+updated: "2026-12-26"
+status: active
+---
 # Hosted multi-view transport — ORI-35 bounded handoff
 
 ## Scope and outcome

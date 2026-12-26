@@ -65,6 +65,7 @@
 .railIn .iconButton,
 .railIn .newSession,
 .railIn .panelList,
+.railIn .railMachines,
 .railIn .regionArea {
   animation: rail-in 150ms var(--ds-ease-in-out) backwards;
 }
@@ -373,6 +374,19 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.railMachines {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.railMachines:empty {
+  display: none;
+}
+
 /* Region seat: always mounted so the foot never moves. Its trailing margin
    cancels the wide shell inset so the nested scrollbar can sit at the sidebar
    edge; the browser restores that inset inside its own rows. */
@@ -438,6 +452,7 @@
   .railIn .iconButton,
   .railIn .newSession,
   .railIn .panelList,
+  .railIn .railMachines,
   .railIn .footArea,
   .railIn .regionArea {
     transition: none;

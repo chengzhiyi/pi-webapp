@@ -1,3 +1,11 @@
+---
+id: adr-001-session-terminals
+title: "ADR-001: Session-Owned Interactive Terminals"
+layer: architecture
+triggers: [adr, terminal, pty, session]
+updated: "2026-12-26"
+status: active
+---
 # ADR-001: Session-owned interactive terminals
 
 Status: Accepted

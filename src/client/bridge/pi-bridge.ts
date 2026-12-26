@@ -1,5 +1,5 @@
 import { localize as t, useLocale } from "#ui/locale/preference.ts";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -8,6 +8,17 @@ import type {
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
+import type {
+  FleetSnapshotView,
+  PeerDelegatedSessionState,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenResult,
+} from "../../contracts/fleet.ts";
+import type {
+  PeerAdapterRemoteOpenResult,
+  WorkflowJobView,
+} from "../../contracts/workspace-assets.ts";
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
@@ -17,11 +28,24 @@ export type {
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
 } from "../../contracts/bridge-contract.ts";
+export type {
+  FleetSnapshotView,
+  PeerDelegatedSessionState,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenResult,
+} from "../../contracts/fleet.ts";
+export type {
+  PeerAdapterRemoteOpenResult,
+  WorkflowJobView,
+} from "../../contracts/workspace-assets.ts";
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
+import { HttpError } from "./http-error.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
-import { breadcrumb, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
+import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
+import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceInput } from "../../contracts/selection-reference.ts";
 
 /** Optimistic presentation state is deliberately not part of the wire DTO. */
 export interface ViewMessage extends WireViewMessage { localFiles?: File[] }
@@ -45,12 +69,139 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return bridgeJson(await bridgeFetch(path, { headers: { Authorization: `Bearer ${token}` }, signal })) as Promise<T>;
 }
 
+/** HTTP error from peer bridge routes carrying structured `errorCode` (e.g. `"already_resolved"`). */
+export class PeerHttpError extends HttpError {
+  readonly errorCode?: string | undefined;
+
+  constructor(message: string, status: number, errorCode?: string, reason?: string) {
+    super(message, status, reason);
+    this.name = "PeerHttpError";
+    this.errorCode = errorCode;
+  }
+}
+
+export async function postPeerJson<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  const result = await bridgeFetch(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const { response, correlation, route } = result;
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch (cause) {
+    if (isPageUnloading()) {
+      if (typeof cause === "object" && cause !== null) ignoreError(cause);
+    } else {
+      reportError(cause, { ...correlation, route, status: response.status, stage: "response_parse" });
+    }
+    throw cause;
+  }
+  if (!response.ok) {
+    const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    const message = typeof record?.error === "string" ? record.error : `Request failed: ${response.status}`;
+    const reason = typeof record?.reason === "string" ? record.reason : undefined;
+    const errorCode = typeof record?.errorCode === "string" ? record.errorCode : undefined;
+    const error = new PeerHttpError(message, response.status, errorCode, reason);
+    const serverCaptured = typeof record?.errorId === "string" && /^[a-f0-9]{32}$/.test(record.errorId);
+    const expected = errorCode === "validation_error" || (response.status < 500 && errorCode !== "unexpected_error");
+    if (serverCaptured || record?.errorReported === true || expected) ignoreError(error);
+    else {
+      reportError(error, { ...correlation, route, status: response.status, stage: "http" });
+      ignoreError(error);
+    }
+    throw error;
+  }
+  return parsed as T;
+}
+
+export interface FleetOrderingGuard {
+  startRequest(): number;
+  shouldApplyRequest(seq: number): boolean;
+  recordEvent(): number;
+}
+
+/** Monotonic request/event guard so an earlier GET finishing first never drops a newer forced refresh. */
+export function createFleetOrderingGuard(): FleetOrderingGuard {
+  let latestSeq = 0;
+  let appliedSeq = 0;
+  return {
+    startRequest() {
+      latestSeq += 1;
+      return latestSeq;
+    },
+    shouldApplyRequest(seq: number) {
+      if (seq > appliedSeq) {
+        appliedSeq = seq;
+        return true;
+      }
+      return false;
+    },
+    recordEvent() {
+      latestSeq += 1;
+      appliedSeq = latestSeq;
+      return latestSeq;
+    },
+  };
+}
+
+export async function fetchFleetSnapshot(
+  options?: { force?: boolean },
+  signal?: AbortSignal,
+): Promise<FleetSnapshotView> {
+  const url = options?.force ? "/api/peers/fleet?refresh=1" : "/api/peers/fleet";
+  return get<FleetSnapshotView>(url, signal);
+}
+
+export async function cancelPeerJob(jobId: string, signal?: AbortSignal): Promise<WorkflowJobView> {
+  return postPeerJson<WorkflowJobView>(`/api/peers/jobs/${encodeURIComponent(jobId)}/cancel`, {}, signal);
+}
+
+export async function materializePeerJob(
+  jobId: string,
+  path?: string,
+  signal?: AbortSignal,
+): Promise<WorkflowJobView> {
+  return postPeerJson<WorkflowJobView>(
+    `/api/peers/jobs/${encodeURIComponent(jobId)}/materialize`,
+    path ? { path } : {},
+    signal,
+  );
+}
+
+export async function remoteOpenPeerAsset(
+  input: { peerId: string; path: string; pluginHint?: string; sessionId?: string },
+  signal?: AbortSignal,
+): Promise<PeerAdapterRemoteOpenResult> {
+  return postPeerJson<PeerAdapterRemoteOpenResult>(
+    "/api/peers/remote-open",
+    {
+      peerId: input.peerId,
+      path: input.path,
+      ...(input.pluginHint ? { pluginHint: input.pluginHint } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    },
+    signal,
+  );
+}
+
 export async function getSubagentHistory(workspaceId: string, id: string, signal?: AbortSignal) {
   return get<ViewMessage[]>(`/api/subagent-history?${new URLSearchParams({ workspaceId, id })}`, signal);
 }
 
 import { isLoopbackHostname } from "./loopback-host.ts";
 export { isLoopbackHostname } from "./loopback-host.ts";
+
+const EMPTY_FLEET: FleetSnapshotView = {
+  configured: false,
+  localHostname: "",
+  machines: [],
+  pendingApprovals: [],
+  jobs: [],
+  syncedAt: null,
+};
 
 export function usePiBridge() {
   const locale = useLocale();
@@ -65,6 +216,22 @@ export function usePiBridge() {
   const [commandCatalog, setCommandCatalog] = useState<{ sessionId: string; items: CommandOption[] } | null>(null);
   const sessionId = session?.sessionId;
   const [workspaces, setWorkspaces] = useState<WorkspaceListView>({ items: [], activeId: null, sessions: [] });
+  const [fleet, setFleet] = useState<FleetSnapshotView>(EMPTY_FLEET);
+  const fleetRef = useRef<FleetSnapshotView>(EMPTY_FLEET);
+  fleetRef.current = fleet;
+  const fleetOrderingRef = useRef<FleetOrderingGuard | null>(null);
+  if (!fleetOrderingRef.current) fleetOrderingRef.current = createFleetOrderingGuard();
+  const refreshFleet = useCallback(async (options?: { force?: boolean }): Promise<FleetSnapshotView> => {
+    const ordering = fleetOrderingRef.current!;
+    const seq = ordering.startRequest();
+    const value = await fetchFleetSnapshot(options);
+    if (ordering.shouldApplyRequest(seq)) {
+      fleetRef.current = value;
+      setFleet(value);
+      return value;
+    }
+    return fleetRef.current;
+  }, []);
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
   const [pluginGeneration, setPluginGeneration] = useState(0);
@@ -86,6 +253,14 @@ export function usePiBridge() {
       onConnected: (signal, acceptsWorkspaceBootstrap) => {
         void get<WorkspaceListView>("/api/workspaces", signal).then((value) => {
           if (acceptsWorkspaceBootstrap()) setWorkspaces(value);
+        }).catch(() => {});
+        const ordering = fleetOrderingRef.current!;
+        const fleetSeq = ordering.startRequest();
+        void fetchFleetSnapshot(undefined, signal).then((value) => {
+          if (!signal.aborted && ordering.shouldApplyRequest(fleetSeq)) {
+            fleetRef.current = value;
+            setFleet(value);
+          }
         }).catch(() => {});
       },
       onEvent: (event) => {
@@ -128,6 +303,11 @@ export function usePiBridge() {
         }
         if (event.type === "workspaces") {
           setWorkspaces(event.value);
+        }
+        if (event.type === "fleet") {
+          fleetOrderingRef.current!.recordEvent();
+          fleetRef.current = event.snapshot;
+          setFleet(event.snapshot);
         }
         if (event.type === "error") {
           // A failed reply explains itself in the transcript; only other failures need a toast.
@@ -218,6 +398,39 @@ export function usePiBridge() {
     modelsStatus,
     commands: connection === "connected" && commandCatalog?.sessionId === sessionId ? commandCatalog?.items ?? [] : [],
     workspaces,
+    fleet,
+    refreshFleet,
+    async openPeerStage(input: { peerId: string; workspaceId?: string; sessionId?: string }): Promise<PeerStageOpenResult> {
+      return postPeerJson<PeerStageOpenResult>("/api/peers/stage-open", {
+        peerId: input.peerId,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      });
+    },
+    async approvePeerSession(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult> {
+      return postPeerJson<PeerSessionApproveResult>("/api/peers/sessions/approve", input);
+    },
+    async abortPeerSession(input: { peerId: string; sessionId: string }): Promise<{ ok: true; state: PeerDelegatedSessionState }> {
+      return postPeerJson<{ ok: true; state: PeerDelegatedSessionState }>("/api/peers/sessions/abort", {
+        peerId: input.peerId,
+        sessionId: input.sessionId,
+      });
+    },
+    async markDelegationRead(input: { peerId: string; sessionId: string }): Promise<{ ok: true }> {
+      return postPeerJson<{ ok: true }>("/api/peers/delegations/read", {
+        peerId: input.peerId,
+        sessionId: input.sessionId,
+      });
+    },
+    cancelPeerJob(jobId: string): Promise<WorkflowJobView> {
+      return cancelPeerJob(jobId);
+    },
+    materializePeerJob(jobId: string, path?: string): Promise<WorkflowJobView> {
+      return materializePeerJob(jobId, path);
+    },
+    remoteOpenPeerAsset(input: { peerId: string; path: string; pluginHint?: string; sessionId?: string }): Promise<PeerAdapterRemoteOpenResult> {
+      return remoteOpenPeerAsset(input);
+    },
     directoryPickerKind,
     async resolvePluginInteraction(pluginId: string, requestId: string, value: unknown): Promise<void> {
       if (!session) throw new Error("No active session");
@@ -271,11 +484,44 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       await post("/api/prompt-queue", { sessionId: session.sessionId, id, revision, action });
     },
-    async send(text: string, attachments: string[] = [], delivery?: PromptDelivery) {
+    async send(text: string, attachments: string[] = [], delivery?: PromptDelivery, selectionRefs?: readonly SelectionReference[]) {
       if (!session || connection !== "connected") return;
       setError("");
-      try { await post("/api/message", { sessionId: session.sessionId, text, attachments, delivery }); }
+      try {
+        await post("/api/message", {
+          sessionId: session.sessionId,
+          text,
+          attachments,
+          delivery,
+          ...(selectionRefs?.length ? { selectionRefs } : {}),
+        });
+      }
       catch (cause) { setError(cause instanceof Error ? cause.message : t("发送失败", "Send failed")); throw cause; }
+    },
+    async prepareSelectionRef(
+      pluginId: string,
+      panelKind: string | undefined,
+      contentId: string | undefined,
+      input: SelectionReferenceInput,
+    ): Promise<SelectionReference> {
+      if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
+      const response = await post("/api/selection-ref/prepare", {
+        sessionId: session.sessionId,
+        pluginId,
+        ...(panelKind ? { panelKind } : {}),
+        ...(contentId ? { contentId } : {}),
+        ...input,
+      }) as { ref: SelectionReference };
+      return response.ref;
+    },
+    async verifySelectionRef(ref: SelectionReference): Promise<SelectionRefVerifyResult> {
+      if (!session || connection !== "connected") {
+        return { ok: false, code: "session_mismatch", message: t("Pi 会话不可用", "Pi session is unavailable") };
+      }
+      return post("/api/selection-ref/verify", {
+        sessionId: session.sessionId,
+        ref,
+      }) as Promise<SelectionRefVerifyResult>;
     },
     async loadMessageImage(messageId: string, index: number): Promise<Blob> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
@@ -415,7 +661,12 @@ export function usePiBridge() {
       if (!session || connection !== "connected") return;
       await post("/api/provider/login/cancel", { sessionId: session.sessionId, id });
     },
-    async refreshModels() { setModels(await get<ModelOption[]>("/api/models")); setModelsStatus("ready"); },
+    async refreshModels(): Promise<ModelOption[]> {
+      const next = await get<ModelOption[]>("/api/models");
+      setModels(next);
+      setModelsStatus("ready");
+      return next;
+    },
     async updateConfig(kind: ConfigKind, scope: ConfigScope, action: "add" | "remove", value: string) {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/config", { sessionId: session.sessionId, kind, scope, action, value }) as Promise<ConfigView>;

@@ -1,3 +1,11 @@
+---
+id: adr-005-git-write-actions
+title: "ADR-005: Staging, Commits, and Local Branch Actions"
+layer: architecture
+triggers: [adr, git, commit, staging, branch]
+updated: "2026-12-26"
+status: active
+---
 # ADR-005: Staging, commits and local branch actions
 
 Status: Accepted

@@ -3,10 +3,22 @@
  * and the open, vendor-neutral `PeerAdapterContract`.
  * Keep in sync with `@chengzhiyi/pi-web-protocol/src/workflow-assets.ts` (published in 0.3.6+).
  */
+import type {
+  PeerDelegatedSessionInput,
+  PeerDelegatedSessionState,
+  PeerDelegatedSessionStatusView,
+  PeerDelegatedSessionView,
+  PeerFleetResponse,
+  PeerSessionApproveInput,
+  PeerSessionApproveResult,
+  PeerStageOpenInput,
+  PeerStageOpenResult,
+} from "./fleet.ts";
 
 export const WORKSPACE_ASSETS_SCHEMA = "pi-assets/v1" as const;
 export const MAX_POSTER_BYTES = 512 * 1024;
 export const DEFAULT_HEAVY_REMOTE_ASSET_BYTES = 50 * 1024 * 1024;
+export const MAX_PEER_BLOB_BYTES = 128 * 1024 * 1024;
 
 export type HostedOpenResourceMode = "auto" | "local" | "remote-proxy" | "source";
 
@@ -41,6 +53,12 @@ export interface WorkspaceAssetOrigin {
   sourceUri: string | null;
 }
 
+export interface WorkspaceAssetRemoteProvenance {
+  ownerNode: string;
+  jobId: string;
+  sha256: string;
+}
+
 export interface WorkspaceAssetEntry {
   assetId: string;
   path: string;
@@ -51,6 +69,7 @@ export interface WorkspaceAssetEntry {
   sha256: string;
   proxyPoster?: WorkspaceAssetPoster;
   origin: WorkspaceAssetOrigin;
+  remoteProvenance?: WorkspaceAssetRemoteProvenance;
   updatedAt: number;
 }
 
@@ -133,9 +152,21 @@ export interface WorkflowJobDispatchInput {
   params?: Record<string, unknown>;
   inputs: WorkflowJobInputRef[];
   targetNode?: string;
+  remoteWorkspaceId?: string;
 }
 
 export type WorkflowJobState = "queued" | "running" | "done" | "failed" | "cancelled";
+
+export type WorkflowJobMaterializationState = "materialized" | "remote_only" | "materializing" | "failed";
+
+export interface WorkflowJobMaterializationEntry {
+  state: WorkflowJobMaterializationState;
+  localPath?: string;
+  sha256: string;
+  bytes: number;
+  conflictRenamed?: boolean;
+  error?: string;
+}
 
 export interface WorkflowJobOutputAsset {
   path: string;
@@ -157,12 +188,17 @@ export interface WorkflowJobView {
   pluginId: string;
   action: string;
   targetNode: string;
+  sourceNode?: string;
   state: WorkflowJobState;
   progress: string | null;
+  progressPercent?: number | null;
+  stageLabel?: string | null;
+  heartbeatAt?: number | null;
   startedAt: number;
   endedAt: number | null;
   outputAssets?: WorkflowJobOutputAsset[];
   posters?: WorkflowJobPosterPush[];
+  materialization?: Record<string, WorkflowJobMaterializationEntry>;
   result?: unknown;
   error?: string;
 }
@@ -187,9 +223,26 @@ export interface PeerAdapterBlobFetchInput {
   workspaceId?: string;
 }
 
+export interface PeerAdapterBlobCheckResult {
+  missing: string[];
+}
+
+export interface PeerAdapterBlobPushInput {
+  peerId: string;
+  sha256: string;
+  bytes: Uint8Array;
+}
+
+export interface PeerAdapterBlobPushResult {
+  ok: true;
+  sha256: string;
+  bytes: number;
+}
+
 export interface PeerAdapterJobDispatchInput {
   peerId: string;
   workspaceId: string;
+  remoteWorkspaceId?: string;
   pluginId: string;
   action: string;
   params?: Record<string, unknown>;
@@ -213,8 +266,16 @@ export interface PeerAdapterContract {
   isConfigured(): Promise<boolean>;
   listPeers(): Promise<PeerAdapterPeer[]>;
   fetchBlob(input: PeerAdapterBlobFetchInput): Promise<{ bytes: Uint8Array }>;
+  checkBlobs?(peerId: string, sha256s: string[]): Promise<PeerAdapterBlobCheckResult>;
+  pushBlob?(input: PeerAdapterBlobPushInput): Promise<PeerAdapterBlobPushResult>;
   dispatchJob(input: PeerAdapterJobDispatchInput): Promise<WorkflowJobView>;
   jobStatus(peerId: string, jobId: string): Promise<WorkflowJobView>;
   cancelJob(peerId: string, jobId: string): Promise<WorkflowJobView>;
   resolveRemoteOpen(input: PeerAdapterRemoteOpenInput): Promise<PeerAdapterRemoteOpenResult>;
+  fetchFleet?(options?: { includeOffline?: boolean }): Promise<PeerFleetResponse>;
+  openStage?(input: PeerStageOpenInput): Promise<PeerStageOpenResult>;
+  delegateSession?(input: PeerDelegatedSessionInput): Promise<PeerDelegatedSessionView>;
+  getDelegatedSessionStatus?(peerId: string, sessionId: string): Promise<PeerDelegatedSessionStatusView>;
+  abortDelegatedSession?(peerId: string, sessionId: string): Promise<{ ok: true; state: PeerDelegatedSessionState }>;
+  approveDelegatedSession?(input: PeerSessionApproveInput): Promise<PeerSessionApproveResult>;
 }

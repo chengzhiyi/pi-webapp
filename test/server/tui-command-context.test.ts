@@ -930,3 +930,46 @@ test("POST /api/config refreshes commandContext cleanly while AgentSession is in
   assert.equal(fixture.runtime.session.resourceLoader.getSkills().skills.some((skill) => skill.name === "settled-race-skill"), true);
   assert.deepEqual(fixture.extensionErrors, []);
 });
+
+test("workspaceList survives a concurrent TUI reload without throwing stale ExtensionContext error", { timeout: 30_000 }, async (t) => {
+  const fixture = await createRealTuiFixture(t);
+  const { api } = await fixture.openBridge();
+  const shared = (globalThis as Record<symbol, { bridge?: { reportError?: (cause: unknown, fields?: Record<string, unknown>) => unknown } } | undefined>)[stateKey]!;
+  const reported: Array<{ cause: unknown; fields?: Record<string, unknown> }> = [];
+  if (shared.bridge) {
+    const originalReport = shared.bridge.reportError?.bind(shared.bridge);
+    shared.bridge.reportError = (cause: unknown, fields?: Record<string, unknown>) => {
+      reported.push({ cause, fields });
+      return originalReport?.(cause, fields);
+    };
+  }
+
+  // Trigger a real reload the moment workspaceList() reads the pre-await TUI branch,
+  // invalidating the captured ExtensionContext while workspaceList() is suspended on filesystem awaits.
+  const originalGetBranch = fixture.runtime.session.sessionManager.getBranch.bind(fixture.runtime.session.sessionManager);
+  let triggered = false;
+  let reloadPromise: Promise<void> | null = null;
+  fixture.runtime.session.sessionManager.getBranch = () => {
+    const branch = originalGetBranch();
+    if (!triggered) {
+      triggered = true;
+      reloadPromise = fixture.runtime.session.reload();
+    }
+    return branch;
+  };
+  t.after(() => {
+    fixture.runtime.session.sessionManager.getBranch = originalGetBranch;
+  });
+
+  const workspacesRes = await api("/api/workspaces");
+  if (reloadPromise) await reloadPromise;
+
+  assert.equal(workspacesRes.status, 200, `GET /api/workspaces failed during concurrent reload: ${JSON.stringify(workspacesRes.data)}`);
+  assert.ok(Array.isArray(workspacesRes.data.items), "expected workspace items array");
+  assert.deepEqual(
+    reported.filter((entry) => entry.fields?.stage === "workspace_list"),
+    [],
+    `unexpected workspace_list diagnostic error: ${JSON.stringify(reported)}`,
+  );
+  assert.deepEqual(fixture.extensionErrors, []);
+});

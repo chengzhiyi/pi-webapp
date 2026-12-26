@@ -1,3 +1,11 @@
+---
+id: hosted-paired-updater
+title: "Controlled Host / Official-Plugin Paired Updater (Superseded)"
+layer: domain
+triggers: [hosted, paired-updater, upgrade-transaction]
+updated: "2026-12-26"
+status: active
+---
 # ORI-38 — controlled host / official-plugin paired updater
 
 > **Superseded in 0.1.51.** The host + plugin pair transaction described here is

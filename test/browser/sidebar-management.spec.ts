@@ -219,7 +219,7 @@ test("the welcome picker can browse to a directory not yet in the workspace list
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/directory/capability", route => route.fulfill({ json: { kind: "browse" } }));
   await page.route("**/api/directory/list", route => route.fulfill({
-    json: { path: "/projects", home: "/projects", crumbs: [{ path: "/projects", name: "projects", hidden: false }], entries: [], truncated: false },
+    json: { path: "/projects", home: "/projects", separator: "/", crumbs: [{ path: "/projects", name: "projects", hidden: false }], entries: [], truncated: false },
   }));
   const f = await fixture(page);
   try {
@@ -237,6 +237,28 @@ test("the welcome picker can browse to a directory not yet in the workspace list
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*New project/ })).toHaveAttribute("title", "/projects");
     await expect(page.getByRole("textbox")).toHaveText("Keep this while browsing");
+  } finally { await f.bridge.close(); }
+});
+
+test("the directory browser follows the host-stamped separator instead of guessing from the home path", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/directory/capability", route => route.fulfill({ json: { kind: "browse" } }));
+  // A POSIX home directory whose own name contains a backslash. The host stamps
+  // "/" as the platform separator; inferring it from the home path would misread it.
+  const home = "/home/odd\\name";
+  await page.route("**/api/directory/list", route => route.fulfill({
+    json: { path: home, home, separator: "/", crumbs: [{ path: home, name: "odd\\name", hidden: false }], entries: [], truncated: false },
+  }));
+  const f = await fixture(page);
+  try {
+    const picker = page.getByRole("button", { name: /^(切换项目目录|Switch project directory).*Workspace A/ });
+    await picker.click();
+    await page.getByRole("menuitem", { name: /浏览其他目录|Browse for a directory/ }).click();
+    const dialog = page.getByRole("dialog", { name: /选择工作区目录|Select workspace directory/ });
+    const edit = dialog.getByRole("button", { name: /^(编辑路径|Edit path)$/ });
+    await expect(edit).toBeEnabled();
+    await edit.click();
+    await expect(dialog.getByRole("textbox", { name: /编辑路径|Edit path/ })).toHaveValue(`${home}/`);
   } finally { await f.bridge.close(); }
 });
 

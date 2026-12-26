@@ -123,16 +123,12 @@ function displayCrumbs(listing: DirectoryListing, homeLabel: string): DirectoryE
 }
 
 /**
- * The listing's platform separator, inferred from the home path the host
- * stamped — never from typed text or entry paths, where a backslash is a
- * legal POSIX name character. Still a heuristic at the last step: a POSIX
- * home directory whose own name contains a backslash would misread.
- * TODO: replace with a host-stamped `separator` field on the wire
- * DirectoryListing so the platform fact travels verbatim (the trade-off is
- * recorded in the directory-picker capability seam Agent Note).
+ * The listing's platform separator, stamped by the host on the wire listing —
+ * never inferred from typed text, entry paths or the home path, where a
+ * backslash is a legal POSIX name character.
  */
 function separatorOf(listing: DirectoryListing): '\\' | '/' {
-  return listing.home.includes('\\') ? '\\' : '/'
+  return listing.separator
 }
 
 /** The listed level as a directory part: its own path, separator-terminated (the root already is). */

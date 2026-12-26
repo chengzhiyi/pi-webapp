@@ -257,7 +257,7 @@ export function safeFields(input: DiagnosticFields): DiagnosticFields {
     } else if (key === "diagnosticSource") {
       if (value === "tool_execution_end" || value === "message_end") output[key] = value;
     } else if (key === "errorCode") {
-      if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|unknown)$/.test(value)) {
+      if (typeof value === "string" && /^(?:E[A-Z0-9]{1,20}|nonzero_exit|timeout|cancelled|blocked|invalid_arguments|tool_not_found|edit_text_not_found|edit_text_ambiguous|edit_no_change|edit_overlap|unknown)$/.test(value)) {
         output[key] = value;
       }
     } else if (key === "toolId") {
@@ -381,6 +381,16 @@ function extractTopFrame(stack: string | undefined): string {
   return "";
 }
 
+function normalizeFrameForFingerprint(frame: string | undefined): { value: string; bundled: boolean } {
+  const trimmed = (frame ?? "").trim();
+  if (!trimmed) return { value: "", bundled: false };
+  const bundleMatch = trimmed.match(/app:\/\/\/((?:dist|assets)\/[^\s):]+)/);
+  if (!bundleMatch) return { value: trimmed, bundled: false };
+  const rawAsset = bundleMatch[1]!.replace(/:\d+(?::\d+)?$/, "");
+  const stableAsset = rawAsset.replace(/-[A-Za-z0-9_-]{6,}(?=\.(?:m?js|cjs)$)/, "");
+  return { value: `bundle:app:///${stableAsset}`, bundled: true };
+}
+
 export function computeDiagnosticFingerprint(params: {
   side: "browser" | "node";
   stage?: string;
@@ -395,14 +405,27 @@ export function computeDiagnosticFingerprint(params: {
   if (toolGroup) {
     return `tool:${toolGroup.slice(1).join(":")}`;
   }
-  const key = [
-    params.side,
-    params.stage ?? "-",
-    params.pluginId ?? "-",
-    params.errorName,
-    params.errorCode ?? "-",
-    params.topFrame || params.errorMessage.slice(0, 120),
-  ].join("|");
+  const normalizedFrame = normalizeFrameForFingerprint(params.topFrame);
+  const route = typeof params.diagnostic.route === "string" ? params.diagnostic.route : "-";
+  const key = normalizedFrame.bundled
+    ? [
+        params.side,
+        params.stage ?? "-",
+        params.pluginId ?? "-",
+        route,
+        params.errorName,
+        params.errorCode ?? "-",
+        normalizedFrame.value,
+        params.errorMessage.slice(0, 120),
+      ].join("|")
+    : [
+        params.side,
+        params.stage ?? "-",
+        params.pluginId ?? "-",
+        params.errorName,
+        params.errorCode ?? "-",
+        normalizedFrame.value || params.errorMessage.slice(0, 120),
+      ].join("|");
   return `fp_${stableHash(key)}`;
 }
 
@@ -532,6 +555,7 @@ const expectedMessages = new Set([
   "请输入完整的目录路径",
   "路径不是目录",
   "工作区目录不可用，请恢复目录或从列表移除后重新添加",
+  "工作区记录正被其他 Pi 服务保存，请稍后重试",
   "会话已切换",
   "Pi 正在运行，请等待当前回复结束",
   "请等待当前回复结束",
@@ -559,6 +583,12 @@ const expectedMessages = new Set([
   "会话不存在",
   "插件会话不能重命名或删除",
   "该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除",
+  "该提供方没有已保存的认证",
+  "请先切换当前使用的模型",
+  "当前项目尚未受信任，无法修改项目设置",
+  "子任务记录为只读",
+  "当前有待发送队列，请先处理队列后再切换分支",
+  "目标节点不存在",
 ]);
 
 export function isExpectedError(cause: unknown): boolean {

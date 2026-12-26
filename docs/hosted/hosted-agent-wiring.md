@@ -1,3 +1,11 @@
+---
+id: hosted-agent-wiring
+title: "Long-Lived Hosted Tools (SDK 1.3.0)"
+layer: domain
+triggers: [hosted, sdk, tools, agent-wiring]
+updated: "2026-12-26"
+status: active
+---
 # ORI-27: long-lived hosted tools (SDK 1.3.0)
 
 Historical adapter milestone; current default-hosted/optional-package composition is in

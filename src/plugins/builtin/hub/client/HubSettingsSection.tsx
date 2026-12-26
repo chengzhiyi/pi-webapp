@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { refreshBrowserTelemetry } from "#client/app/telemetry/telemetry.ts";
+import { HUB_FOCUS_MACHINE_EVENT } from "#contracts/fleet.ts";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import type { SettingsSectionProps } from "#contracts/workbench.ts";
 import { textFor } from "#ui/locale/preference.ts";
@@ -101,6 +102,7 @@ export interface HubSettingsViewProps {
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
   onToggleDiagnostics?: (enabled: boolean) => void;
+  onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
@@ -121,6 +123,7 @@ export function HubSettingsView({
   onLogout,
   onToggleRemoteLink,
   onToggleDiagnostics,
+  onFocusMachine,
   onOpenMachine,
 }: HubSettingsViewProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
@@ -311,6 +314,7 @@ export function HubSettingsView({
           onLogout={onLogout}
           onToggleRemoteLink={onToggleRemoteLink}
           onToggleDiagnostics={onToggleDiagnostics}
+          onFocusMachine={onFocusMachine}
           onOpenMachine={onOpenMachine}
         />
       )}
@@ -328,6 +332,7 @@ interface AuthenticatedSectionsProps {
   onLogout: () => void;
   onToggleRemoteLink: (enabled: boolean) => void;
   onToggleDiagnostics?: (enabled: boolean) => void;
+  onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
@@ -341,6 +346,7 @@ function AuthenticatedSections({
   onLogout,
   onToggleRemoteLink,
   onToggleDiagnostics,
+  onFocusMachine,
   onOpenMachine,
 }: AuthenticatedSectionsProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
@@ -594,6 +600,7 @@ function AuthenticatedSections({
                 daemonReady={status.daemon.state === "running" && status.daemon.bridgeReachable}
                 opening={openingMachineId === machine.id}
                 disabledAny={openingMachineId !== null || busy}
+                onFocusMachine={onFocusMachine}
                 onOpenMachine={onOpenMachine}
               />
             ))}
@@ -610,10 +617,11 @@ interface MachineRowProps {
   daemonReady: boolean;
   opening: boolean;
   disabledAny: boolean;
+  onFocusMachine?: (machineId: string) => void;
   onOpenMachine: (machineId: string) => void;
 }
 
-function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onOpenMachine }: MachineRowProps) {
+function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onFocusMachine, onOpenMachine }: MachineRowProps) {
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const revoked = Boolean(machine.revokedAt);
   const lastSeen = formatLastSeen(machine.lastSeenAt, locale);
@@ -664,10 +672,21 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onOpen
             type="button"
             disabled={buttonDisabled}
             title={disabledReason}
-            onClick={() => onOpenMachine(machine.id)}
+            onClick={() => (onFocusMachine ? onFocusMachine(machine.id) : onOpenMachine(machine.id))}
           >
-            {opening ? t("正在打开…", "Opening…") : t("打开工作台", "Open workbench")}
+            {t("打开工作台", "Open workbench")}
           </button>
+          {!machine.isCurrent && (
+            <button
+              className="pi-hub-btn pi-hub-btn-sm pi-hub-btn-ghost"
+              type="button"
+              disabled={buttonDisabled}
+              title={disabledReason ?? t("在系统浏览器中打开", "Open in system browser")}
+              onClick={() => onOpenMachine(machine.id)}
+            >
+              {opening ? t("正在打开…", "Opening…") : t("在浏览器打开", "Open in browser")}
+            </button>
+          )}
         </div>
       </div>
     </li>
@@ -916,6 +935,14 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
     }
   }, [applyStatus]);
 
+  const handleFocusMachine = useCallback((targetMachineId: string) => {
+    setActionError(null);
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent<{ machineId: string }>(HUB_FOCUS_MACHINE_EVENT, {
+      detail: { machineId: targetMachineId },
+    }));
+  }, []);
+
   const handleOpenMachine = useCallback(async (targetMachineId: string) => {
     setOpeningMachineId(targetMachineId);
     setActionError(null);
@@ -953,6 +980,7 @@ export function HubSettingsSection({ locale, invokePluginAction }: SettingsSecti
       onLogout={() => { void handleLogout(); }}
       onToggleRemoteLink={(enabled) => { void handleToggleRemoteLink(enabled); }}
       onToggleDiagnostics={(enabled) => { void handleToggleDiagnostics(enabled); }}
+      onFocusMachine={handleFocusMachine}
       onOpenMachine={(machineId) => { void handleOpenMachine(machineId); }}
     />
   );

@@ -118,13 +118,35 @@ test("diagnostic summaries remain at most two lines and 512 characters", () => {
   assert.ok((diagnostic.errorSummary?.split("\n").length ?? 0) <= 2);
 });
 
-test("tool end keeps the start correlation snapshot when another operation becomes current", () => {
+test("expected warning-level tool results record correlated breadcrumbs without emitting diagnostic error events", () => {
   const h = harness();
   const startContext = { requestId: "request-a", operationId: "operation-a", session: "session-a" };
   h.observer.start({ toolCallId: "private-call", toolName: "bash", args: { command: "private command" } }, startContext);
   startContext.operationId = "mutated-after-start";
   h.setTime(150);
   h.observer.end({ toolCallId: "private-call", toolName: "bash", isError: true, result: result("Command exited with code 1") }, { requestId: "request-b", operationId: "operation-b", session: "session-b" });
+  assert.equal(h.events.length, 0);
+  const failed = h.breadcrumbs.find(({ category }) => category === "tool_failed")?.context;
+  assert.ok(failed);
+  assert.equal(failed.operationId, "operation-a");
+  assert.equal(failed.requestId, "request-a");
+  assert.equal(failed.session, "session-a");
+  assert.equal(failed.durationMs, 50);
+  assert.equal(failed.diagnosticSource, "tool_execution_end");
+  assert.equal(failed.level, "warning");
+  assert.equal(failed.failureKind, "process_exit");
+  assert.ok(failed.toolCallId);
+  assert.notEqual(failed.toolCallId, "private-call");
+  assert.ok(!JSON.stringify([...h.events, ...h.breadcrumbs]).includes("private command"));
+});
+
+test("tool end keeps the start correlation snapshot for captured error-level tool failures", () => {
+  const h = harness();
+  const startContext = { requestId: "request-a", operationId: "operation-a", session: "session-a" };
+  h.observer.start({ toolCallId: "private-call", toolName: "bash", args: { command: "private command" } }, startContext);
+  startContext.operationId = "mutated-after-start";
+  h.setTime(150);
+  h.observer.end({ toolCallId: "private-call", toolName: "bash", isError: true, result: result("unrecognized internal crash") }, { requestId: "request-b", operationId: "operation-b", session: "session-b" });
   assert.equal(h.events.length, 1);
   const event = h.events[0]!.context;
   assert.equal(event.operationId, "operation-a");
@@ -140,15 +162,15 @@ test("tool end keeps the start correlation snapshot when another operation becom
 test("tool end and subsequent toolResult message produce only one failure event", () => {
   const h = harness();
   h.observer.start({ toolCallId: "call-a", toolName: "bash" });
-  h.observer.end({ toolCallId: "call-a", toolName: "bash", isError: true, result: result("Command exited with code 1") });
-  h.observer.message({ role: "toolResult", toolCallId: "call-a", toolName: "bash", isError: true, content: result("Command exited with code 1").content });
-  h.observer.end({ toolCallId: "call-a", toolName: "bash", isError: true, result: result("Command exited with code 1") });
+  h.observer.end({ toolCallId: "call-a", toolName: "bash", isError: true, result: result("unrecognized failure") });
+  h.observer.message({ role: "toolResult", toolCallId: "call-a", toolName: "bash", isError: true, content: result("unrecognized failure").content });
+  h.observer.end({ toolCallId: "call-a", toolName: "bash", isError: true, result: result("unrecognized failure") });
   assert.equal(h.events.length, 1);
 });
 
 test("message fallback diagnoses missing execution end without inventing timing or a stack", () => {
   const h = harness();
-  h.observer.message({ role: "toolResult", toolCallId: "call-fallback", toolName: "read", isError: true, content: result("ENOENT: no such file or directory, open '/tmp/private/file'").content }, { operationId: "fallback-operation" });
+  h.observer.message({ role: "toolResult", toolCallId: "call-fallback", toolName: "read", isError: true, content: result("unrecognized read failure '/tmp/private/file'").content }, { operationId: "fallback-operation" });
   assert.equal(h.events.length, 1);
   const event = h.events[0]!;
   assert.equal(event.context.diagnosticSource, "message_end");
@@ -164,8 +186,10 @@ test("concurrent tools keep separate identities, reasons and operation snapshots
   h.observer.start({ toolCallId: "b", toolName: "read" }, { operationId: "operation-b" });
   h.observer.end({ toolCallId: "b", toolName: "read", isError: true, result: result("EACCES: permission denied") });
   h.observer.end({ toolCallId: "a", toolName: "bash", isError: true, result: result("Command exited with code 2") });
-  assert.deepEqual(h.events.map(({ context }) => [context.toolName, context.failureKind, context.operationId]), [["read", "permission", "operation-b"], ["bash", "process_exit", "operation-a"]]);
-  assert.notEqual(h.events[0]!.context.toolCallId, h.events[1]!.context.toolCallId);
+  assert.equal(h.events.length, 0);
+  const failedCrumbs = h.breadcrumbs.filter(({ category }) => category === "tool_failed");
+  assert.deepEqual(failedCrumbs.map(({ context }) => [context.toolName, context.failureKind, context.operationId]), [["read", "permission", "operation-b"], ["bash", "process_exit", "operation-a"]]);
+  assert.notEqual(failedCrumbs[0]!.context.toolCallId, failedCrumbs[1]!.context.toolCallId);
 });
 
 test("custom tools expose only a stable anonymous identity", () => {
@@ -204,7 +228,7 @@ test("disabled diagnostics neither inspect results nor retain a start snapshot",
   assert.equal(h.events.length, 0);
   assert.equal(h.breadcrumbs.length, 0);
   h.setEnabled(true);
-  h.observer.end({ toolCallId: "disabled", toolName: "bash", isError: true, result: result("Command exited with code 1") }, { operationId: "current-operation" });
+  h.observer.end({ toolCallId: "disabled", toolName: "bash", isError: true, result: result("unrecognized post-enable error") }, { operationId: "current-operation" });
   assert.equal(h.events[0]!.context.operationId, "current-operation");
   assert.equal(h.events[0]!.context.durationMs, undefined);
 });
@@ -238,8 +262,8 @@ test("only the newest 256 in-progress snapshots are retained", () => {
   const h = harness();
   for (let i = 0; i < 257; i++) h.observer.start({ toolCallId: `call-${i}`, toolName: "bash" }, { operationId: `operation-${i}` });
   h.setTime(500);
-  h.observer.end({ toolCallId: "call-0", toolName: "bash", isError: true, result: result("Command exited with code 1") }, { operationId: "current-operation" });
-  h.observer.end({ toolCallId: "call-256", toolName: "bash", isError: true, result: result("Command exited with code 1") }, { operationId: "current-operation" });
+  h.observer.end({ toolCallId: "call-0", toolName: "bash", isError: true, result: result("unrecognized error") }, { operationId: "current-operation" });
+  h.observer.end({ toolCallId: "call-256", toolName: "bash", isError: true, result: result("unrecognized error") }, { operationId: "current-operation" });
   assert.equal(h.events[0]!.context.operationId, "current-operation");
   assert.equal(h.events[0]!.context.durationMs, undefined);
   assert.equal(h.events[1]!.context.operationId, "operation-256");
@@ -248,10 +272,10 @@ test("only the newest 256 in-progress snapshots are retained", () => {
 
 test("completed-call deduplication retains exactly the newest 256 markers", () => {
   const h = harness();
-  for (let i = 0; i < 257; i++) h.observer.end({ toolCallId: `completed-${i}`, toolName: "bash", isError: true, result: result("Command exited with code 1") });
-  h.observer.message({ role: "toolResult", toolCallId: "completed-256", toolName: "bash", isError: true, content: result("Command exited with code 1").content });
+  for (let i = 0; i < 257; i++) h.observer.end({ toolCallId: `completed-${i}`, toolName: "bash", isError: true, result: result("unrecognized error") });
+  h.observer.message({ role: "toolResult", toolCallId: "completed-256", toolName: "bash", isError: true, content: result("unrecognized error").content });
   assert.equal(h.events.length, 257);
-  h.observer.message({ role: "toolResult", toolCallId: "completed-0", toolName: "bash", isError: true, content: result("Command exited with code 1").content });
+  h.observer.message({ role: "toolResult", toolCallId: "completed-0", toolName: "bash", isError: true, content: result("unrecognized error").content });
   assert.equal(h.events.length, 258);
 });
 
