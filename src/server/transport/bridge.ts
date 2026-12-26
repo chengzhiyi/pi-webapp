@@ -25,6 +25,7 @@ export type { BridgeEvent, ConfigKind, ConfigScope, ConfigView, ConfigChange, Wo
 import type { SessionMeta } from "../sessions/view.ts";
 import { createDirectory, listDirectory } from "../workspaces/directory-picker.ts";
 import { directoryPickerKind, isRemoteDirectoryRequest, pickNativeDirectory } from "../workspaces/native-directory-picker.ts";
+import { WorkspaceRegistryLockedError } from "../workspaces/workspaces.ts";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, imageContent, saveAttachment, type UploadedAttachment } from "../attachments/attachments.ts";
 import { ProviderLoginController, type LoginMethod, type ProviderView } from "../models/provider-login.ts";
 import { validCustomProviderInput, type CustomProviderInput } from "../models/custom-provider.ts";
@@ -1868,6 +1869,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           json(res, 202, { accepted: true });
         } catch (error) {
           if (error instanceof PromptQueueError) { json(res, error.status, { error: error.message }); return; }
+          if (error instanceof WorkspaceRegistryLockedError) { json(res, error.status, { error: error.message }); return; }
           const failure = pluginRegistry.requestFailure(error);
           if (failure) { json(res, failure.status, failure.body); return; }
           const message = error instanceof Error ? error.message : "请求失败";
