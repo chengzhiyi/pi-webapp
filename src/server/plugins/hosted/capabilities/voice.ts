@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { VOICE_REALTIME_WS_PATH, type VoiceRelayTarget } from "#server/transport/voice-ws-relay.ts";
+import { environmentFetch } from "#shared/network/http-transport.mjs";
 import {
   isHostedVoiceRealtimeInput,
   isHostedVoiceSynthesizeInput,
@@ -62,7 +63,7 @@ function redactSecret(text: string, secrets: readonly (string | undefined)[]): s
 }
 
 function isBillingDepletedMessage(status: number, body: string): boolean {
-  return status === 402 || /prepayment credits are depleted|insufficient_balance|insufficient_quota|billing/i.test(body);
+  return status === 402 || /prepayment credits are depleted|insufficient_balance|insufficient_quota|spend[\s_-]*cap|billing/i.test(body);
 }
 
 async function defaultResolveGcloudAdc(): Promise<GcloudAdcCredentials | null> {
@@ -119,7 +120,7 @@ export class VoiceBrokerService {
   }
 
   private fetchFn(): typeof fetch {
-    return this.options.fetch ?? fetch;
+    return this.options.fetch ?? environmentFetch;
   }
 
   private timeoutMs(): number {

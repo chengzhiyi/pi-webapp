@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
+import { createEnvironmentWebSocket } from "#shared/network/http-transport.mjs";
 
 export interface VoiceRelayTarget {
   upstreamUrl: string;
@@ -90,7 +91,7 @@ export function installVoiceWsRelay(server: Server, options: VoiceWsRelayOptions
 
     const upstream = options.createUpstreamWs
       ? options.createUpstreamWs(target.upstreamUrl)
-      : new WebSocket(target.upstreamUrl);
+      : createEnvironmentWebSocket(target.upstreamUrl);
 
     const pendingToUpstream: Array<string | ArrayBuffer> = [];
     let closed = false;

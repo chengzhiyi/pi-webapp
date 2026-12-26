@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import test from "node:test";
 import type { HostedInvocation } from "@chengzhiyi/pi-web-protocol";
 import { parseBridgeEvent } from "#contracts/bridge-events.ts";
@@ -11,6 +14,7 @@ import { SessionActivityBus } from "#server/plugins/hosted/capabilities/session-
 import { VoiceBrokerService } from "#server/plugins/hosted/capabilities/voice.ts";
 import { HostedViewCoordinator } from "#server/plugins/hosted/views/views.ts";
 import { installVoiceWsRelay } from "#server/transport/voice-ws-relay.ts";
+import { createEnvironmentWebSocket } from "#shared/network/http-transport.mjs";
 
 const scope = { cwd: "/tmp/ws", workspaceId: "ws-1", sessionId: "sess-1" };
 const inv = (action = "test"): HostedInvocation => ({ requestId: "req-1", generation: 1, scope, kind: "action", action, input: {} });
@@ -274,4 +278,104 @@ test("VoiceBrokerService mints single-use loopback WS relay ticket for google-ve
     disposeRelay();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test("VoiceBrokerService classifies Vertex 403 Spend cap breached as billing_depleted and cools down provider", async () => {
+  const rawVertexKey = "AQ.SECRET-VERTEX-CAP-KEY-12345";
+  const fakeFetch: typeof fetch = async () => new Response(
+    JSON.stringify({
+      error: {
+        code: 403,
+        message: `Spend cap breached for project: projects/301545219965 for service: aiplatform.googleapis.com (${rawVertexKey})`,
+        status: "PERMISSION_DENIED",
+      },
+    }),
+    { status: 403, headers: { "Content-Type": "application/json" } },
+  );
+
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { "google-vertex": rawVertexKey } }),
+    resolveGcloudAdc: async () => null,
+    fetch: fakeFetch,
+  });
+
+  await assert.rejects(
+    voice.transcribe({ audioBase64: Buffer.from("RIFF").toString("base64"), mimeType: "audio/wav" }),
+    (err: Error & { code?: string; status?: number }) => {
+      assert.equal(err.code, "voice_billing_depleted");
+      assert.equal(err.status, 402);
+      assert.equal(err.message.includes(rawVertexKey), false);
+      return true;
+    },
+  );
+
+  const caps = await voice.capabilities();
+  assert.equal(caps.providers.find(p => p.provider === "google-vertex")?.authState, "billing_depleted");
+  assert.equal(caps.recommendedTrack, "local");
+});
+
+test("createEnvironmentWebSocket tunnels ws:// through HTTP_PROXY CONNECT and honors NO_PROXY", async (t) => {
+  const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  const upstream = createServer();
+  upstream.on("upgrade", (req, socket) => {
+    const key = String(req.headers["sec-websocket-key"] ?? "");
+    const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on("data", (chunk: Buffer) => {
+      if (chunk.length >= 2 && (chunk[0]! & 0x0f) === 0x8) {
+        socket.end(Buffer.from([0x88, 0x00]));
+      }
+    });
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+
+  let tunnels = 0;
+  const closed: Promise<unknown>[] = [];
+  const proxy = createServer();
+  proxy.on("connect", (_req, socket, head) => {
+    tunnels++;
+    closed.push(once(socket, "close"));
+    const remote = connect((upstream.address() as { port: number }).port, "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) remote.write(head);
+      socket.pipe(remote);
+      remote.pipe(socket);
+    });
+    remote.on("error", () => socket.destroy());
+    socket.on("error", () => remote.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => {
+    upstream.closeAllConnections();
+    upstream.close();
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+
+  const proxyPort = (proxy.address() as { port: number }).port;
+  const ws = createEnvironmentWebSocket("ws://voice-upstream.invalid/ws", {
+    env: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: "" },
+  });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("proxied WS open timeout")), 5_000);
+    ws.addEventListener("open", () => { clearTimeout(timer); resolve(); });
+    ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("proxied WS error")); });
+  });
+  ws.close();
+  await Promise.all(closed);
+  assert.equal(tunnels, 1, "ws:// request must connect via HTTP_PROXY CONNECT tunnel");
+
+  const directPort = (upstream.address() as { port: number }).port;
+  const directWs = createEnvironmentWebSocket(`ws://127.0.0.1:${directPort}/ws`, {
+    env: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: "127.0.0.1" },
+  });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("direct WS open timeout")), 5_000);
+    directWs.addEventListener("open", () => { clearTimeout(timer); resolve(); });
+    directWs.addEventListener("error", () => { clearTimeout(timer); reject(new Error("direct WS error")); });
+  });
+  directWs.close();
+  assert.equal(tunnels, 1, "NO_PROXY host must bypass HTTP_PROXY");
 });
