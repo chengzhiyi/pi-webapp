@@ -49,5 +49,10 @@ if (process.isMainFrame) {
       ipcRenderer.on("desktop-overlay:wake", listener);
       return () => ipcRenderer.removeListener("desktop-overlay:wake", listener);
     },
+    onCursor: callback => {
+      const listener = (_event, pos) => callback(pos);
+      ipcRenderer.on("desktop-overlay:cursor", listener);
+      return () => ipcRenderer.removeListener("desktop-overlay:cursor", listener);
+    },
   });
 }

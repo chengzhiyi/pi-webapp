@@ -38,9 +38,11 @@ interface DesktopOverlayBridge {
   hide?: () => Promise<unknown>;
   setIgnoreMouse?: (ignore: boolean) => void;
   moveBy?: (dx: number, dy: number) => void;
+  setBounds?: (bounds: { x?: number; y?: number; width?: number; height?: number }) => void;
   focusMain?: () => void;
   onPowerState?: (cb: (state: { onBattery?: boolean; sleeping?: boolean }) => void) => () => void;
   onWakeShortcut?: (cb: () => void) => () => void;
+  onCursor?: (cb: (pos: { dx: number; dy: number }) => void) => () => void;
 }
 const desktopOverlayBridge = (): DesktopOverlayBridge | undefined =>
   typeof window !== "undefined" ? (window as unknown as { piDesktopOverlay?: DesktopOverlayBridge }).piDesktopOverlay : undefined;
@@ -75,7 +77,7 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   useEffect(() => () => viewRecovered(card.pluginId, owner), [card.pluginId, owner]);
   const [presentation, setPresentation] = useState<{ title: string }>();
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
-  const [overlaySize, setOverlaySize] = useState<{ width: number; height: number }>({ width: 260, height: 300 });
+  const [overlaySize, setOverlaySize] = useState<{ width: number; height: number }>({ width: 184, height: 216 });
   const [currentTheme, setTheme] = useState(theme);
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
   const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
@@ -261,6 +263,23 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         desktopOverlayBridge()?.moveBy?.(dx, dy);
         return null;
       }
+      if (method === "desktopOverlaySetBounds" && mount.kind === "overlay") {
+        const bounds: { x?: number; y?: number; width?: number; height?: number } = {};
+        if (typeof value?.x === "number" && Number.isFinite(value.x)) bounds.x = value.x;
+        if (typeof value?.y === "number" && Number.isFinite(value.y)) bounds.y = value.y;
+        if (typeof value?.width === "number" && Number.isFinite(value.width)) bounds.width = value.width;
+        if (typeof value?.height === "number" && Number.isFinite(value.height)) bounds.height = value.height;
+        const bridge = desktopOverlayBridge();
+        if (bridge?.setBounds) {
+          bridge.setBounds(bounds);
+        } else if (bounds.width || bounds.height) {
+          setOverlaySize(prev => ({
+            width: Math.min(360, Math.max(120, Math.round(bounds.width ?? prev.width))),
+            height: Math.min(360, Math.max(120, Math.round(bounds.height ?? prev.height))),
+          }));
+        }
+        return null;
+      }
       if (method === "desktopOverlayFocusMain" && mount.kind === "overlay") {
         desktopOverlayBridge()?.focusMain?.();
         return null;
@@ -346,7 +365,10 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
     const offWake = bridge.onWakeShortcut?.(() => {
       void ready.current.then(() => adapter.current?.call("desktopOverlayWake", null)).catch(() => {});
     });
-    return () => { offPower?.(); offWake?.(); };
+    const offCursor = bridge.onCursor?.((pos) => {
+      void ready.current.then(() => adapter.current?.call("desktopOverlayCursor", pos)).catch(() => {});
+    });
+    return () => { offPower?.(); offWake?.(); offCursor?.(); };
   }, [mount.kind]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
