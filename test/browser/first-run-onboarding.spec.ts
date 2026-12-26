@@ -319,7 +319,7 @@ test("empty-hero starter tiles activate tools on ready plugins, support cancel d
   }
 });
 
-test("settings add-provider view backfills 4 balanced recommended cards, shows all remaining providers by default, and searches across all providers and cues", async ({ page }) => {
+test("settings add-provider sub-view offers categories, smart alias/configured/custom search, and focused connect step", async ({ page }) => {
   const harness = makeOnboardingHarness({ initialConfigured: true });
   const bridge = await startBridge(harness.host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
   try {
@@ -332,27 +332,41 @@ test("settings add-provider view backfills 4 balanced recommended cards, shows a
     await dialog.getByRole("button", { name: "模型", exact: true }).click();
     await dialog.getByRole("button", { name: "＋ 添加提供方" }).click();
 
-    // Total addable count is visible, and recommended grid stays balanced at 4 cards even when DeepSeek is already configured.
+    // Dedicated sub-view replaces configured cards and shows back button + total count + balanced 4-card recommended grid.
+    await expect(dialog.getByRole("button", { name: /返回模型/ })).toBeVisible();
     await expect(dialog.getByText(/共 \d+ 个/)).toBeVisible();
     const quickList = dialog.getByRole("list", { name: "常用模型提供方" });
     await expect(quickList.getByRole("listitem")).toHaveCount(4);
     await expect(quickList).toContainText("Moonshot AI CN");
 
-    // Search box and remaining provider list are immediately visible without clicking an expand toggle.
-    const search = dialog.getByRole("searchbox", { name: "搜索模型提供方" });
-    await expect(search).toBeVisible();
+    // Category filter pills narrow the catalog cleanly.
     const otherList = dialog.getByRole("list", { name: "其他模型提供方" });
-    await expect(otherList).toBeVisible();
     await expect(otherList).toContainText("GitHub Copilot");
-
-    // Searching by Chinese cue matches providers whose name/id are English, and searching a primary provider also works.
-    await search.fill("智谱");
+    await dialog.getByRole("tab", { name: /编程套餐/ }).click();
     await expect(otherList).toContainText("Z.AI Coding CN");
-    await otherList.getByRole("button", { name: /Z\.AI Coding CN/ }).click();
-    await expect(dialog).toContainText("仅适用于智谱 GLM Coding 套餐专属 Key");
+    await expect(otherList).toContainText("套餐专属");
+    await expect(otherList).not.toContainText("OpenAI");
 
-    await search.fill("openai");
-    await expect(otherList).toContainText("OpenAI");
+    // Smart search matches model aliases, already-configured providers, and local/custom endpoints.
+    const search = dialog.getByRole("searchbox", { name: "搜索模型提供方" });
+    await search.fill("claude");
+    await expect(otherList).toContainText("Anthropic");
+
+    await search.fill("deepseek");
+    const configuredMatches = dialog.getByRole("list", { name: "已匹配的已配置提供方" });
+    await expect(configuredMatches).toContainText("DeepSeek");
+    await expect(configuredMatches).toContainText("去编辑");
+
+    await search.fill("ollama");
+    await expect(dialog.getByRole("button", { name: /添加自定义提供方（Ollama \/ 中转）/ })).toBeVisible();
+
+    // Clicking a provider transitions to the focused connect step and back button returns cleanly.
+    await search.fill("智谱");
+    await otherList.getByRole("button", { name: /Z\.AI Coding CN/ }).click();
+    await expect(dialog.getByRole("heading", { name: "连接 Z.AI Coding CN" })).toBeVisible();
+    await expect(dialog).toContainText("仅适用于智谱 GLM Coding 套餐专属 Key");
+    await dialog.getByRole("button", { name: /返回提供方列表/ }).click();
+    await expect(search).toHaveValue("智谱");
   } finally {
     await bridge.close();
   }
