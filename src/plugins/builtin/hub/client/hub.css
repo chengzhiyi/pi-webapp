@@ -331,6 +331,10 @@
   user-select: none;
 }
 
+.pi-hub-revoked-list {
+  margin-top: 10px;
+}
+
 .pi-hub-field {
   display: grid;
   gap: 6px;

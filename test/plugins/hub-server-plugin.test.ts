@@ -482,6 +482,54 @@ test("daemon_supervisor_authenticates_bridge_probe_and_open_with_peer_adapter_to
   assert.equal(opened.url, "http://127.0.0.1:59998/#remote");
 });
 
+test("daemon_supervisor_reports_bridge_auth_rejection_instead_of_port_conflict", async (t) => {
+  const agentDir = await makeTempDir("pi-hub-bridge-auth-reject-");
+  const binDir = await makeTempDir("pi-hub-bridge-auth-bin-");
+  t.after(async () => {
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "spawned.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath });
+
+  const guardedBridge = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 403, { error: "missing allowed origin header" });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => guardedBridge.close());
+
+  const supervisor = new HubDaemonSupervisor({
+    agentDir,
+    bridgePort: guardedBridge.port,
+    env: { PI_HUB_BRIDGE_PORT: String(guardedBridge.port) },
+  });
+  t.after(() => supervisor.stop());
+
+  const attachSnap = await supervisor.attachOrDetectConflict(MACHINE_ID);
+  assert.ok(attachSnap);
+  assert.equal(attachSnap.state, "error");
+  assert.equal(attachSnap.mode, "none");
+  assert.equal(attachSnap.bridgeReachable, false);
+  assert.match(attachSnap.error ?? "", /鉴权失败/);
+  assert.match(attachSnap.error ?? "", /missing allowed origin header/);
+  assert.doesNotMatch(attachSnap.error ?? "", /已被其他实例占用/);
+
+  const ensureSnap = await supervisor.ensureRunning({
+    binaryPath: fakeBin,
+    configPath: join(agentDir, "pi-link.json"),
+    machineId: MACHINE_ID,
+  });
+  assert.equal(ensureSnap.state, "error");
+  assert.equal(ensureSnap.mode, "none");
+  assert.match(ensureSnap.error ?? "", /鉴权失败/);
+  assert.doesNotMatch(ensureSnap.error ?? "", /已被其他实例占用/);
+  await assert.rejects(() => stat(pidLogPath), { code: "ENOENT" });
+});
+
 test("remote_revocation_401_stops_managed_daemon_and_enters_revoked_state", async (t) => {
   const hubDir = await makeTempDir("pi-hub-revoked-");
   const agentDir = await makeTempDir("pi-hub-agent-");

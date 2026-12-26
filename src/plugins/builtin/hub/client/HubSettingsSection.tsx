@@ -374,6 +374,8 @@ function AuthenticatedSections({
   };
 
   const badge = daemonBadge();
+  const activeMachines = status.machines.filter((machine) => !machine.revokedAt);
+  const revokedMachines = status.machines.filter((machine) => Boolean(machine.revokedAt));
 
   return (
     <>
@@ -578,7 +580,7 @@ function AuthenticatedSections({
       <section className="pi-hub-section" aria-label={t("我的机器", "My machines")}>
         <div className="pi-hub-section-head">
           <h3>
-            {t("我的机器", "My machines")} <span>{status.machines.length}</span>
+            {t("我的机器", "My machines")} <span>{activeMachines.length}</span>
           </h3>
           <div className="pi-hub-section-actions">
             {safeExternalUrl(`${status.hubUrl.replace(/\/+$/, "")}/machines`) && (
@@ -605,13 +607,13 @@ function AuthenticatedSections({
           </div>
         </div>
 
-        {status.machines.length === 0 ? (
+        {activeMachines.length === 0 ? (
           <div className="pi-hub-empty">
             {t("暂无已绑定机器。在其他设备上登录同一 Pi Hub 账号后将显示在这里。", "No machines linked yet. Sign in to the same Pi Hub account on another device to see it here.")}
           </div>
         ) : (
           <ul className="pi-hub-list">
-            {status.machines.map((machine) => (
+            {activeMachines.map((machine) => (
               <MachineRow
                 key={machine.id}
                 machine={machine}
@@ -625,6 +627,25 @@ function AuthenticatedSections({
               />
             ))}
           </ul>
+        )}
+
+        {revokedMachines.length > 0 && (
+          <details className="pi-hub-advanced pi-hub-revoked-group">
+            <summary>{t(`已吊销机器 (${revokedMachines.length})`, `Revoked machines (${revokedMachines.length})`)}</summary>
+            <ul className="pi-hub-list pi-hub-revoked-list">
+              {revokedMachines.map((machine) => (
+                <MachineRow
+                  key={machine.id}
+                  machine={machine}
+                  locale={locale}
+                  daemonReady={false}
+                  opening={false}
+                  disabledAny={true}
+                  onOpenMachine={onOpenMachine}
+                />
+              ))}
+            </ul>
+          </details>
         )}
       </section>
     </>
@@ -693,17 +714,17 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onTogg
           </div>
           <p className="pi-hub-item-desc">{metaParts.join(" · ")}</p>
         </div>
-        <div className="pi-hub-item-actions">
-          <button
-            className="pi-hub-btn pi-hub-btn-sm"
-            type="button"
-            disabled={buttonDisabled}
-            title={disabledReason}
-            onClick={() => (onFocusMachine ? onFocusMachine(machine.id) : onOpenMachine(machine.id))}
-          >
-            {t("打开工作台", "Open workbench")}
-          </button>
-          {!machine.isCurrent && (
+        {!machine.isCurrent && !revoked && (
+          <div className="pi-hub-item-actions">
+            <button
+              className="pi-hub-btn pi-hub-btn-sm"
+              type="button"
+              disabled={buttonDisabled}
+              title={disabledReason}
+              onClick={() => (onFocusMachine ? onFocusMachine(machine.id) : onOpenMachine(machine.id))}
+            >
+              {t("打开工作台", "Open workbench")}
+            </button>
             <button
               className="pi-hub-btn pi-hub-btn-sm pi-hub-btn-ghost"
               type="button"
@@ -713,8 +734,6 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onTogg
             >
               {opening ? t("正在打开…", "Opening…") : t("在浏览器打开", "Open in browser")}
             </button>
-          )}
-          {!machine.isCurrent && !revoked && (
             <button
               className="pi-hub-switch"
               type="button"
@@ -727,8 +746,8 @@ function MachineRow({ machine, locale, daemonReady, opening, disabledAny, onTogg
             >
               <span className="pi-hub-switch-thumb" aria-hidden="true" />
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </li>
   );
