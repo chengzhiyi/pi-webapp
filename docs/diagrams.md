@@ -1,3 +1,11 @@
+---
+id: excalidraw-plugin-guide
+title: "Optional Official Excalidraw Plugin"
+layer: domain
+triggers: [excalidraw, diagrams, hosted-plugin, backup]
+updated: "2026-12-26"
+status: active
+---
 # Optional official Excalidraw plugin
 
 Excalidraw is **not bundled or installed by default**. In **Plugins → Hosted plugins**, explicitly install and enable `@chengzhiyi/pi-excalidraw`. The offline official card contains metadata only; opening it does not contact npm or download editor code/fonts. Installation needs an available compatible official release. The verification artifact used on this branch is not evidence of npm publication.
@@ -25,7 +33,7 @@ Corruption, permission failures and lock contention are not missing-data signals
 
 ## Hotplug and limits
 
-Install/enable/update/disable/uninstall retain the same SDK/TUI adapter and AgentSession: no page reload, `ctx.reload` or session reconstruction. Normal update waits for open editors; **Update and reopen now** explicitly warns that native undo history resets and requires every view to flush/acknowledge. Dirty/disconnected clients do not expire by TTL. Disable/uninstall drains frames and hides tools, retaining state, legacy sources and user files. Reinstall recovers committed data. See [bootstrap](hosted-production-bootstrap.md), [migration verification](hosted-excalidraw-migration.md), and [GC/recovery](hosted-plugin-gc.md).
+Install/enable/update/disable/uninstall retain the same SDK/TUI adapter and AgentSession: no page reload, `ctx.reload` or session reconstruction. Normal update waits for open editors; **Update and reopen now** explicitly warns that native undo history resets and requires every view to flush/acknowledge. Dirty/disconnected clients do not expire by TTL. Disable/uninstall drains frames and hides tools, retaining state, legacy sources and user files. Reinstall recovers committed data. See [bootstrap](hosted/hosted-production-bootstrap.md), [migration verification](hosted/hosted-excalidraw-migration.md), and [GC/recovery](hosted/hosted-plugin-gc.md).
 
 Host-linked updater, crash recovery UX, complete multiwindow/browser/Electron/platform parity and reference-machine performance remain parent release gates. The original detailed browser matrix is retained as test provenance in the plugin repository, not claimed as rerun hosted acceptance.
 

@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-update-recovery-verification
+title: "Plugin Download and Update Recovery Verification"
+layer: runbook
+triggers: [hosted, update, download, verification]
+updated: "2026-12-26"
+status: active
+---
 # 插件、下载与升级修复：根因和验证
 
 日期：2026-10-28。基于 `464dd89d43f1f716ff1c3bc38c2e54593a9f98a4`，

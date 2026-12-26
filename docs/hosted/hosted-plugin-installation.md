@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-installation
+title: "Hosted v2 Installation and Real-Package Integration"
+layer: domain
+triggers: [hosted, installation, sha512, archive, verification]
+updated: "2026-12-26"
+status: active
+---
 # Hosted v2 installation and real-package integration
 
 Historical second milestone, **not final full-hot-plug acceptance**. For the current

@@ -1,3 +1,11 @@
+---
+id: adr-009-target-directory-architecture
+title: "ADR-009: Layered Directory Architecture and Dependency Boundaries"
+layer: architecture
+triggers: [adr, directories, boundaries, architecture-test]
+updated: "2026-12-26"
+status: active
+---
 # ADR 009: Layered Directory Architecture and Dependency Boundaries
 
 ## Context

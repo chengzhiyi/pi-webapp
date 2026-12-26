@@ -1,3 +1,11 @@
+---
+id: hosted-confirmation-lifecycle
+title: "Real Removal Confirmation and Lost-View Reconciliation"
+layer: domain
+triggers: [hosted, confirmation, removal, reconciliation, lifecycle]
+updated: "2026-12-26"
+status: active
+---
 # ORI-37: real removal confirmation and explicit lost-view reconciliation
 
 ## Isolated handoff

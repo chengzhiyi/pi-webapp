@@ -148,3 +148,71 @@ test("transport and workbench dispatch registered contributions; the Pi entry st
   assert.ok(adapter.split("\n").length < 15);
   assert.match(adapter, /export \{ default \}/);
 });
+
+const HOST_PLUGIN_ID_RE = /@chengzhiyi\/pi-(?!web-protocol\b)[a-z0-9-]+/g;
+const FORBIDDEN_HOSTED_IDS_RE = /@chengzhiyi\/pi-(?:sheets|3d|docs|pencil|canvas|plan-mode)\b/g;
+const LEGACY_HOST_PLUGIN_ALLOWLIST: Record<string, number> = {
+  "src/contracts/hosted-plugins.ts": 1,
+  "src/server/plugins/hosted/lifecycle/legacy-checkpoints.ts": 1,
+  "src/client/plugins/hosted/views/view-journal.ts": 2,
+  "src/client/conversation/view/legacy-diagrams.tsx": 1,
+  "src/plugins/builtin/peers/server/tools.ts": 1,
+};
+const HOST_CATALOG_EXCLUSIONS = new Set([
+  "src/server/plugins/hosted/catalog/official-plugins.json",
+  "src/server/plugins/hosted/catalog/official-catalog.ts",
+]);
+
+function evaluateSinglePluginRatchet(entries: Array<[string, string]>): string[] {
+  const failures: string[] = [];
+  for (const [file, content] of entries) {
+    if (HOST_CATALOG_EXCLUSIONS.has(file)) continue;
+    const forbidden = content.match(FORBIDDEN_HOSTED_IDS_RE) ?? [];
+    if (forbidden.length > 0) {
+      failures.push(`${file}: forbidden hosted plugin reference (${[...new Set(forbidden)].join(", ")})`);
+    }
+    const matches = content.match(HOST_PLUGIN_ID_RE) ?? [];
+    if (matches.length === 0) continue;
+    const ceiling = LEGACY_HOST_PLUGIN_ALLOWLIST[file];
+    if (ceiling === undefined) {
+      failures.push(`${file}: unexpected hardcoded plugin ID (${matches.join(", ")})`);
+    } else if (matches.length > ceiling) {
+      failures.push(`${file}: hardcoded plugin ID count ${matches.length} exceeds legacy ceiling ${ceiling}`);
+    }
+  }
+  return failures;
+}
+
+test("zero single-plugin special-casing ratchet freezes legacy allowlist and rejects new host plugin references", async () => {
+  const runtimeDirs = ["src", "web/src", "shared", "desktop", "bin"];
+  const dirents = (await Promise.all(
+    runtimeDirs.map((dir) => readdir(join(root, dir), { recursive: true, withFileTypes: true })),
+  )).flat();
+  const runtimeFiles = dirents
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        /\.(?:[cm]?[jt]s|[jt]sx|json)$/.test(entry.name) &&
+        !/\.d\.[cm]?ts$/.test(entry.name),
+    )
+    .map((entry) => repoPath(join(entry.parentPath, entry.name)))
+    .filter((file) => !file.startsWith("desktop/test/") && !file.startsWith("test/"))
+    .sort();
+
+  const fileContents = await Promise.all(
+    runtimeFiles.map(async (file): Promise<[string, string]> => [file, await readFile(join(root, file), "utf8")]),
+  );
+
+  assert.deepEqual(evaluateSinglePluginRatchet(fileContents), []);
+
+  // Negative ratchet checks: reject any new plugin reference or legacy ceiling expansion.
+  const newSpecialCase = evaluateSinglePluginRatchet([
+    ["src/server/transport/bridge.ts", 'if (id === "@chengzhiyi/pi-sheets") return true;'],
+  ]);
+  assert.equal(newSpecialCase.length, 2);
+  const ceilingExceeded = evaluateSinglePluginRatchet([
+    ["src/contracts/hosted-plugins.ts", '"@chengzhiyi/pi-excalidraw" "@chengzhiyi/pi-excalidraw"'],
+  ]);
+  assert.equal(ceilingExceeded.length, 1);
+  assert.match(ceilingExceeded[0], /exceeds legacy ceiling 1/);
+});

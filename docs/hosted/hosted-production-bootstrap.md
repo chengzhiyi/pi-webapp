@@ -1,3 +1,11 @@
+---
+id: hosted-production-bootstrap
+title: "Hosted Production Bootstrap"
+layer: domain
+triggers: [hosted, bootstrap, official-catalog]
+updated: "2026-12-26"
+status: active
+---
 # Hosted production bootstrap (ORI-28)
 
 ## Optional official plugin, default hosted ownership

@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-capabilities-rfc
+title: "RFC: Hosted Plugin Capabilities"
+layer: architecture
+triggers: [hosted, capabilities, secrets, network, scheduler, sessions, jobs]
+updated: "2026-12-26"
+status: active
+---
 # RFC: hosted plugin capabilities (secrets, network, scheduler, sessions)
 
 Status: host core, `HostedPluginManager` wiring, session adapter, production bootstrap, secrets UI, policies, dev-archive install and the first consumer (`@chengzhiyi/pi-github`) implemented and covered by tests plus a live smoke run. The GitHub package has since been withdrawn; the host no longer names it, and its end-to-end test was removed with it. The capabilities themselves stay, inert until a plugin declares them. Pending: execute-approval UI, secrets UI/keychain, generic (non-excalidraw) plugin catalog/integration, workspace-level plugin state. Motivated by `@chengzhiyi/pi-github` (issue -> agent loop), but nothing here is GitHub-specific.

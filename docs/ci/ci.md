@@ -1,3 +1,11 @@
+---
+id: ci-verification-browsers
+title: "CI Verification and Release Browsers"
+layer: runbook
+triggers: [ci, github-actions, browser-matrix, verify, stress]
+updated: "2026-12-26"
+status: active
+---
 # CI verification and release browsers
 
 `CI and npm publish` retains `verify` as the aggregate required check. The browser

@@ -1,3 +1,11 @@
+---
+id: hosted-excalidraw-migration
+title: "Optional-Default Excalidraw Extraction and Migration"
+layer: domain
+triggers: [hosted, migration, excalidraw, legacy-checkpoints]
+updated: "2026-12-26"
+status: active
+---
 # ORI-31: optional-default Excalidraw extraction
 
 ## Delivered scope

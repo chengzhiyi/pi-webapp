@@ -1,3 +1,11 @@
+---
+id: hosted-plugin-runtime
+title: "Hosted Plugin v2 Runtime"
+layer: domain
+triggers: [hosted, runtime, worker, csp, isolation]
+updated: "2026-12-26"
+status: active
+---
 # Hosted plugin v2 runtime — implementation milestone
 
 Historical infrastructure milestone below. Current default ownership, migration

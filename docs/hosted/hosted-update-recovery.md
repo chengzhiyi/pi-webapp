@@ -1,3 +1,11 @@
+---
+id: hosted-update-recovery
+title: "Official Plugin Update Policy and Stopped-Owner Recovery"
+layer: runbook
+triggers: [hosted, recovery, runtime-owned, lock, offline-recovery]
+updated: "2026-12-26"
+status: active
+---
 # Official plugin update policy and stopped-owner recovery (ORI-33)
 
 Bounded implementation on `feat/hosted-update-recovery`. No publication, push,

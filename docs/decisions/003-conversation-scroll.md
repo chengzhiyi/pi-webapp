@@ -1,3 +1,11 @@
+---
+id: adr-003-conversation-scroll
+title: "ADR-003: Reader-Controlled Conversation Scrolling"
+layer: architecture
+triggers: [adr, conversation, scroll, ui]
+updated: "2026-12-26"
+status: active
+---
 # ADR-003: Reader-controlled conversation scrolling
 
 Status: Accepted

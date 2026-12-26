@@ -1,3 +1,11 @@
+---
+id: hosted-crash-safe-ownership
+title: "Crash-Safe Runtime Ownership"
+layer: runbook
+triggers: [hosted, ownership, runtime-lock, crash-recovery]
+updated: "2026-12-26"
+status: active
+---
 # ORI-54 follow-up: crash-safe ownership
 
 Status: kernel-custody fix published as 0.1.36 and applied through the paired

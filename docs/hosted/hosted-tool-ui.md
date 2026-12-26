@@ -1,3 +1,11 @@
+---
+id: hosted-tool-ui
+title: "Hosted Tool UI"
+layer: domain
+triggers: [hosted, tool-ui, declarative-view, iframe]
+updated: "2026-12-26"
+status: active
+---
 # Hosted tool UI (2026-10-29)
 
 ## Scope and acceptance

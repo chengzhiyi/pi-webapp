@@ -1,3 +1,11 @@
+---
+id: hosted-restart-fix
+title: "Drain Hosted Plugins Before Managed Update Restart"
+layer: runbook
+triggers: [hosted, restart, drain, updater]
+updated: "2026-12-26"
+status: active
+---
 # ORI-53 — drain hosted plugins before a managed update restart
 
 ## Failure chain

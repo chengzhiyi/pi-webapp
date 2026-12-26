@@ -1,3 +1,11 @@
+---
+id: hosted-linked-update
+title: "Host-Linked Official Plugin Synchronization"
+layer: domain
+triggers: [hosted, linked-update, sync, official-catalog]
+updated: "2026-12-26"
+status: active
+---
 # ORI-36 — host-linked official plugin synchronization
 
 Bounded engineering result based on `aa86769`, branch
