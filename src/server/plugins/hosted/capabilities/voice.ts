@@ -1,0 +1,455 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  isHostedVoiceRealtimeInput,
+  isHostedVoiceSynthesizeInput,
+  isHostedVoiceTranscribeInput,
+  type HostedVoiceCapabilitiesResult,
+  type HostedVoiceProviderId,
+  type HostedVoiceProviderStatus,
+  type HostedVoiceRealtimeInput,
+  type HostedVoiceRealtimeResult,
+  type HostedVoiceSynthesizeInput,
+  type HostedVoiceSynthesizeResult,
+  type HostedVoiceTranscribeInput,
+  type HostedVoiceTranscribeResult,
+} from "#contracts/voice-companion.ts";
+import { HostedPluginError } from "../runtime/errors.ts";
+
+const execFileAsync = promisify(execFile);
+
+export interface GcloudAdcCredentials {
+  accessToken: string;
+  projectId: string;
+}
+
+export interface VoiceModelRuntimeAuth {
+  hasConfiguredAuth(providerId: string): boolean;
+  isUsingOAuth(providerId: string): boolean;
+  getAuth(providerId: string): Promise<{ auth?: { apiKey?: string } } | undefined>;
+}
+
+export interface VoiceBrokerOptions {
+  /** Lazily resolves Pi's ModelRuntime without exposing raw credentials to plugins. */
+  getModelRuntime(): Promise<VoiceModelRuntimeAuth | null>;
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** Optional Google Cloud ADC credential resolver for fast Cloud WaveNet/Chirp3-HD TTS. */
+  resolveGcloudAdc?: () => Promise<GcloudAdcCredentials | null>;
+  timeoutMs?: number;
+}
+
+const BILLING_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_AUDIO_DECODED_BYTES = 8 * 1024 * 1024;
+const GOOGLE_LIVE_CONSTRAINED_WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
+const DEFAULT_GOOGLE_LIVE_MODEL = "models/gemini-3.1-flash-live-preview";
+const DEFAULT_OPENAI_REALTIME_MODEL = "gpt-4o-realtime-preview";
+
+function redactSecret(text: string, secrets: readonly (string | undefined)[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 6) out = out.split(secret).join("[redacted]");
+  }
+  return out.slice(0, 240);
+}
+
+function isBillingDepletedMessage(status: number, body: string): boolean {
+  return status === 402 || /prepayment credits are depleted|insufficient_balance|insufficient_quota|billing/i.test(body);
+}
+
+async function defaultResolveGcloudAdc(): Promise<GcloudAdcCredentials | null> {
+  try {
+    const [{ stdout: tokenOut }, { stdout: projectOut }] = await Promise.all([
+      execFileAsync("gcloud", ["auth", "application-default", "print-access-token"], { timeout: 4_000 }),
+      execFileAsync("gcloud", ["config", "get-value", "project"], { timeout: 4_000 }),
+    ]);
+    const accessToken = tokenOut.trim();
+    const projectId = projectOut.trim();
+    if (!accessToken || !projectId || projectId === "(unset)") return null;
+    return { accessToken, projectId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Host-owned voice broker for hosted plugins declaring `voice.broker`.
+ * Reuses credentials already configured in `pi-webapp`'s `ModelRuntime` without ever
+ * disclosing raw API keys to plugin processes.
+ */
+export class VoiceBrokerService {
+  private readonly options: VoiceBrokerOptions;
+  private readonly billingDepletedUntil = new Map<HostedVoiceProviderId, number>();
+  private cachedAdc: { value: GcloudAdcCredentials | null; expiresAt: number } | null = null;
+
+  constructor(options: VoiceBrokerOptions) {
+    this.options = options;
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private fetchFn(): typeof fetch {
+    return this.options.fetch ?? fetch;
+  }
+
+  private timeoutMs(): number {
+    return this.options.timeoutMs ?? 20_000;
+  }
+
+  private isBillingDepleted(provider: HostedVoiceProviderId): boolean {
+    const until = this.billingDepletedUntil.get(provider);
+    if (!until) return false;
+    if (this.now() >= until) {
+      this.billingDepletedUntil.delete(provider);
+      return false;
+    }
+    return true;
+  }
+
+  private markBillingDepleted(provider: HostedVoiceProviderId): void {
+    this.billingDepletedUntil.set(provider, this.now() + BILLING_COOLDOWN_MS);
+  }
+
+  private async getAdc(): Promise<GcloudAdcCredentials | null> {
+    const now = this.now();
+    if (this.cachedAdc && now < this.cachedAdc.expiresAt) return this.cachedAdc.value;
+    const resolver = this.options.resolveGcloudAdc ?? defaultResolveGcloudAdc;
+    const value = await resolver().catch(() => null);
+    this.cachedAdc = { value, expiresAt: now + (value ? 10 * 60 * 1000 : 60 * 1000) };
+    return value;
+  }
+
+  private async resolveApiKey(provider: "google" | "openai" | "groq"): Promise<string | null> {
+    const runtime = await this.options.getModelRuntime();
+    if (!runtime) return null;
+    const result = await runtime.getAuth(provider).catch(() => undefined);
+    const key = typeof result?.auth?.apiKey === "string" ? result.auth.apiKey.trim() : "";
+    return key || null;
+  }
+
+  async capabilities(): Promise<HostedVoiceCapabilitiesResult> {
+    const runtime = await this.options.getModelRuntime();
+    const providers: HostedVoiceProviderStatus[] = [];
+
+    const checkApiProvider = (
+      id: "google" | "openai" | "groq",
+      caps: { realtime: boolean; tts: boolean; stt: boolean; models: string[] },
+      oauthFallbackProvider?: string,
+    ): HostedVoiceProviderStatus => {
+      if (this.isBillingDepleted(id)) {
+        return { provider: id, authState: "billing_depleted", ...caps, reason: "Provider billing credits depleted; fallback recommended" };
+      }
+      if (!runtime) {
+        return { provider: id, authState: "unconfigured", ...caps };
+      }
+      const configured = runtime.hasConfiguredAuth(id);
+      if (configured) {
+        const oauth = runtime.isUsingOAuth(id);
+        if (oauth) {
+          return { provider: id, authState: "oauth_unsupported", realtime: false, tts: false, stt: false, reason: "Subscription OAuth does not grant standalone voice API access" };
+        }
+        return { provider: id, authState: "ready", ...caps };
+      }
+      if (oauthFallbackProvider && runtime.hasConfiguredAuth(oauthFallbackProvider)) {
+        return { provider: id, authState: "oauth_unsupported", realtime: false, tts: false, stt: false, reason: `${oauthFallbackProvider} OAuth is active for chat/tools but does not grant voice API access` };
+      }
+      return { provider: id, authState: "unconfigured", ...caps };
+    };
+
+    providers.push(checkApiProvider("google", {
+      realtime: true,
+      tts: false,
+      stt: true,
+      models: [DEFAULT_GOOGLE_LIVE_MODEL, "models/gemini-2.5-flash-native-audio-latest"],
+    }));
+    providers.push(checkApiProvider("openai", {
+      realtime: true,
+      tts: true,
+      stt: true,
+      models: [DEFAULT_OPENAI_REALTIME_MODEL, "gpt-4o-mini-tts", "gpt-4o-mini-transcribe"],
+    }, "openai-codex"));
+    providers.push(checkApiProvider("groq", {
+      realtime: false,
+      tts: false,
+      stt: true,
+      models: ["whisper-large-v3-turbo"],
+    }));
+
+    const adc = await this.getAdc();
+    providers.push({
+      provider: "google-cloud-tts",
+      authState: adc ? "ready" : "unconfigured",
+      realtime: false,
+      tts: Boolean(adc),
+      stt: false,
+      ...(adc ? { models: ["cmn-CN-Wavenet-A", "cmn-CN-Chirp3-HD-Puck"] } : {}),
+    });
+
+    providers.push({
+      provider: "local",
+      authState: "ready",
+      realtime: false,
+      tts: true,
+      stt: false,
+      reason: "Browser Web Speech / local offline fallback",
+    });
+
+    const hasRealtime = providers.some(p => p.authState === "ready" && p.realtime);
+    const hasStreaming = providers.some(p => p.provider !== "local" && p.authState === "ready" && (p.tts || p.stt));
+    const recommendedTrack = hasRealtime ? "realtime" : hasStreaming ? "streaming" : "local";
+
+    return { recommendedTrack, providers };
+  }
+
+  async mintRealtimeSession(raw: unknown): Promise<HostedVoiceRealtimeResult> {
+    if (!isHostedVoiceRealtimeInput(raw)) {
+      throw new HostedPluginError("invalid_input", "Invalid realtime voice session request");
+    }
+    const input: HostedVoiceRealtimeInput = raw ?? {};
+    const caps = await this.capabilities();
+    const provider = input.provider
+      ?? (caps.providers.find(p => (p.provider === "google" || p.provider === "openai") && p.authState === "ready")?.provider as "google" | "openai" | undefined);
+    if (!provider) {
+      throw new HostedPluginError("voice_unavailable", "No realtime-capable voice provider is currently ready", { status: 412 });
+    }
+    if (this.isBillingDepleted(provider)) {
+      throw new HostedPluginError("voice_billing_depleted", `${provider} billing credits are depleted`, { status: 402 });
+    }
+
+    const apiKey = await this.resolveApiKey(provider);
+    if (!apiKey) {
+      throw new HostedPluginError("voice_auth_unavailable", `No API key configured for ${provider}`, { status: 412 });
+    }
+
+    if (provider === "google") {
+      const expireAt = new Date(this.now() + 30 * 60 * 1000).toISOString();
+      const newSessionExpireAt = new Date(this.now() + 2 * 60 * 1000).toISOString();
+      const response = await this.fetchFn()(`https://generativelanguage.googleapis.com/v1alpha/auth_tokens?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uses: 1, expireTime: expireAt, newSessionExpireTime: newSessionExpireAt }),
+        signal: AbortSignal.timeout(this.timeoutMs()),
+      });
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        if (isBillingDepletedMessage(response.status, body)) {
+          this.markBillingDepleted("google");
+          throw new HostedPluginError("voice_billing_depleted", "Google AI Studio credits are depleted", { status: 402 });
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new HostedPluginError("voice_auth_unavailable", "Google API key rejected for realtime token minting", { status: 401 });
+        }
+        if (response.status === 429) {
+          throw new HostedPluginError("voice_rate_limited", "Google realtime token minting rate limited", { status: 429 });
+        }
+        throw new HostedPluginError("voice_upstream_error", `Google token mint failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
+      }
+      const data = await response.json() as { name?: string };
+      if (!data.name) throw new HostedPluginError("voice_upstream_error", "Google ephemeral token response missing token name", { status: 502 });
+      return {
+        provider: "google",
+        transport: "websocket",
+        url: GOOGLE_LIVE_CONSTRAINED_WS,
+        token: data.name,
+        model: input.model ?? DEFAULT_GOOGLE_LIVE_MODEL,
+        expiresAt: expireAt,
+      };
+    }
+
+    // OpenAI Realtime ephemeral client_secret for WebRTC
+    const model = input.model ?? DEFAULT_OPENAI_REALTIME_MODEL;
+    const response = await this.fetchFn()("https://api.openai.com/v1/realtime/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        ...(input.voice ? { voice: input.voice } : {}),
+        ...(input.instructions ? { instructions: input.instructions } : {}),
+      }),
+      signal: AbortSignal.timeout(this.timeoutMs()),
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      if (isBillingDepletedMessage(response.status, body)) {
+        this.markBillingDepleted("openai");
+        throw new HostedPluginError("voice_billing_depleted", "OpenAI billing credits are depleted", { status: 402 });
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new HostedPluginError("voice_auth_unavailable", "OpenAI API key rejected for realtime session", { status: 401 });
+      }
+      if (response.status === 429) {
+        throw new HostedPluginError("voice_rate_limited", "OpenAI realtime session rate limited", { status: 429 });
+      }
+      throw new HostedPluginError("voice_upstream_error", `OpenAI realtime session failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
+    }
+    const data = await response.json() as { client_secret?: { value?: string; expires_at?: number } };
+    const token = data.client_secret?.value;
+    if (!token) throw new HostedPluginError("voice_upstream_error", "OpenAI realtime response missing client_secret", { status: 502 });
+    const expiresAt = data.client_secret?.expires_at
+      ? new Date(data.client_secret.expires_at * 1000).toISOString()
+      : new Date(this.now() + 60 * 1000).toISOString();
+    return {
+      provider: "openai",
+      transport: "webrtc",
+      url: "https://api.openai.com/v1/realtime",
+      token,
+      model,
+      expiresAt,
+    };
+  }
+
+  async synthesize(raw: unknown): Promise<HostedVoiceSynthesizeResult> {
+    if (!isHostedVoiceSynthesizeInput(raw)) {
+      throw new HostedPluginError("invalid_input", "Invalid voice synthesis request");
+    }
+    const input: HostedVoiceSynthesizeInput = raw;
+    const t0 = this.now();
+    const format = input.format ?? "pcm24k";
+
+    const adc = input.provider === "openai" ? null : await this.getAdc();
+    const provider: "google-cloud-tts" | "openai" = input.provider ?? (adc ? "google-cloud-tts" : "openai");
+
+    if (provider === "google-cloud-tts") {
+      if (!adc) throw new HostedPluginError("voice_auth_unavailable", "Google Cloud ADC is not configured", { status: 412 });
+      const voiceName = input.voice ?? "cmn-CN-Wavenet-A";
+      const languageCode = input.languageCode ?? "cmn-CN";
+      const response = await this.fetchFn()("https://texttospeech.googleapis.com/v1/text:synthesize", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adc.accessToken}`,
+          "x-goog-user-project": adc.projectId,
+        },
+        body: JSON.stringify({
+          input: { text: input.text },
+          voice: { languageCode, name: voiceName },
+          audioConfig: format === "mp3"
+            ? { audioEncoding: "MP3", sampleRateHertz: 24000 }
+            : { audioEncoding: "LINEAR16", sampleRateHertz: 24000 },
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs()),
+      });
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw new HostedPluginError("voice_upstream_error", `Cloud TTS failed (${response.status}): ${redactSecret(body, [adc.accessToken])}`, { status: 502 });
+      }
+      const data = await response.json() as { audioContent?: string };
+      if (!data.audioContent) throw new HostedPluginError("voice_upstream_error", "Cloud TTS returned empty audio", { status: 502 });
+      return {
+        provider: "google-cloud-tts",
+        mimeType: format === "mp3" ? "audio/mpeg" : "audio/pcm;rate=24000",
+        sampleRateHz: 24000,
+        audioBase64: data.audioContent,
+        elapsedMs: Math.max(0, this.now() - t0),
+      };
+    }
+
+    const apiKey = await this.resolveApiKey("openai");
+    if (!apiKey) throw new HostedPluginError("voice_auth_unavailable", "OpenAI API key is not configured", { status: 412 });
+    const response = await this.fetchFn()("https://api.openai.com/v1/audio/speech", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model: input.model ?? "gpt-4o-mini-tts",
+        voice: input.voice ?? "alloy",
+        input: input.text,
+        response_format: format === "mp3" ? "mp3" : "pcm",
+      }),
+      signal: AbortSignal.timeout(this.timeoutMs()),
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      if (isBillingDepletedMessage(response.status, body)) {
+        this.markBillingDepleted("openai");
+        throw new HostedPluginError("voice_billing_depleted", "OpenAI billing credits are depleted", { status: 402 });
+      }
+      throw new HostedPluginError("voice_upstream_error", `OpenAI TTS failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return {
+      provider: "openai",
+      mimeType: format === "mp3" ? "audio/mpeg" : "audio/pcm;rate=24000",
+      sampleRateHz: 24000,
+      audioBase64: bytes.toString("base64"),
+      elapsedMs: Math.max(0, this.now() - t0),
+    };
+  }
+
+  async transcribe(raw: unknown): Promise<HostedVoiceTranscribeResult> {
+    if (!isHostedVoiceTranscribeInput(raw)) {
+      throw new HostedPluginError("invalid_input", "Invalid voice transcription request");
+    }
+    const input: HostedVoiceTranscribeInput = raw;
+    const decoded = Buffer.from(input.audioBase64, "base64");
+    if (!decoded.length || decoded.length > MAX_AUDIO_DECODED_BYTES) {
+      throw new HostedPluginError("invalid_input", "Audio payload exceeds 8 MiB limit");
+    }
+    const t0 = this.now();
+    const caps = await this.capabilities();
+    const provider = input.provider
+      ?? (caps.providers.find(p => (p.provider === "groq" || p.provider === "openai" || p.provider === "google") && p.authState === "ready" && p.stt)?.provider as "groq" | "openai" | "google" | undefined);
+    if (!provider) {
+      throw new HostedPluginError("voice_unavailable", "No speech-to-text provider is currently ready", { status: 412 });
+    }
+    const apiKey = await this.resolveApiKey(provider);
+    if (!apiKey) throw new HostedPluginError("voice_auth_unavailable", `No API key configured for ${provider}`, { status: 412 });
+
+    if (provider === "google") {
+      const model = input.model ?? "gemini-2.5-flash";
+      const response = await this.fetchFn()(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: "Transcribe the speech verbatim. Output only the transcript text." },
+              { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
+            ],
+          }],
+          generationConfig: { temperature: 0, maxOutputTokens: 256, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs()),
+      });
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        if (isBillingDepletedMessage(response.status, body)) {
+          this.markBillingDepleted("google");
+          throw new HostedPluginError("voice_billing_depleted", "Google AI Studio credits are depleted", { status: 402 });
+        }
+        throw new HostedPluginError("voice_upstream_error", `Google STT failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
+      }
+      const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      const text = data.candidates?.[0]?.content?.parts?.map(p => p.text ?? "").join("").trim() ?? "";
+      return { provider: "google", text, elapsedMs: Math.max(0, this.now() - t0) };
+    }
+
+    // OpenAI / Groq compatible multipart transcription endpoint
+    const endpoint = provider === "groq"
+      ? "https://api.groq.com/openai/v1/audio/transcriptions"
+      : "https://api.openai.com/v1/audio/transcriptions";
+    const model = input.model ?? (provider === "groq" ? "whisper-large-v3-turbo" : "gpt-4o-mini-transcribe");
+    const form = new FormData();
+    form.append("file", new Blob([decoded], { type: input.mimeType }), "audio.wav");
+    form.append("model", model);
+    if (input.language) form.append("language", input.language);
+
+    const response = await this.fetchFn()(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(this.timeoutMs()),
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      if (isBillingDepletedMessage(response.status, body)) {
+        this.markBillingDepleted(provider);
+        throw new HostedPluginError("voice_billing_depleted", `${provider} billing credits are depleted`, { status: 402 });
+      }
+      throw new HostedPluginError("voice_upstream_error", `${provider} STT failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
+    }
+    const data = await response.json() as { text?: string };
+    return { provider, text: (data.text ?? "").trim(), elapsedMs: Math.max(0, this.now() - t0) };
+  }
+}

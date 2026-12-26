@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
+import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "../views/views.ts";
@@ -589,6 +590,9 @@ export class HostedPluginIntegration {
         && manifestCaps.includes("panels")
         && policy.contribution.panels.length > 0,
       );
+      const overlay = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(UI_OVERLAY_CAPABILITY) && doc.document);
+      const sessionEvents = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(SESSION_EVENTS_CAPABILITY));
+      const voiceBroker = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(VOICE_BROKER_CAPABILITY));
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
       const viewCoord = this.views.get(p.id);
@@ -628,6 +632,9 @@ export class HostedPluginIntegration {
           contribution: structuredClone(policy.contribution),
           ...(frameAllowFor(this.trusted, p.id).length ? { frameAllow: frameAllowFor(this.trusted, p.id) } : {}),
           ...(selectionReferences ? { selectionReferences: true } : {}),
+          ...(overlay ? { overlay: true } : {}),
+          ...(sessionEvents ? { sessionEvents: true } : {}),
+          ...(voiceBroker ? { voiceBroker: true } : {}),
         } : {}),
       };
     }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
