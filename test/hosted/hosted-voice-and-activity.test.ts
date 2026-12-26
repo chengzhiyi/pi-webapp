@@ -314,6 +314,57 @@ test("VoiceBrokerService classifies Vertex 403 Spend cap breached as billing_dep
   assert.equal(caps.recommendedTrack, "local");
 });
 
+test("VoiceBrokerService prefers google over google-vertex, uses gemini-3-flash-preview for google STT, and falls back across providers on billing depletion", async () => {
+  const seenUrls: string[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.includes("aiplatform.googleapis.com")) {
+      return new Response(JSON.stringify({ error: { code: 403, message: "Spend cap breached for project" } }), { status: 403 });
+    }
+    if (url.includes("generativelanguage.googleapis.com") && url.includes("gemini-3-flash-preview:generateContent")) {
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "你好灯豆" }] } }] }), { status: 200 });
+    }
+    return new Response("unexpected model or url", { status: 404 });
+  };
+
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({
+      keys: { "google-vertex": "AQ.VERTEX-KEY-123", google: "AIza-GOOGLE-KEY-123" },
+    }),
+    resolveGcloudAdc: async () => null,
+    getLoopbackOrigin: () => "http://127.0.0.1:4567",
+    fetch: fakeFetch,
+  });
+
+  // Auto-selected STT uses google with non-deprecated gemini-3-flash-preview
+  const stt = await voice.transcribe({ audioBase64: Buffer.from("RIFF").toString("base64"), mimeType: "audio/wav" });
+  assert.equal(stt.provider, "google");
+  assert.equal(stt.text, "你好灯豆");
+  assert.ok(seenUrls.some(u => u.includes("generativelanguage.googleapis.com") && u.includes("gemini-3-flash-preview:generateContent")));
+
+  // If primary provider is depleted (e.g. openai returns 402), auto-selected transcribe falls through to google
+  const fallbackVoice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({
+      keys: { openai: "sk-DEPLETED-123", google: "AIza-GOOGLE-KEY-123" },
+    }),
+    resolveGcloudAdc: async () => null,
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.includes("api.openai.com")) {
+        return new Response("insufficient_quota", { status: 402 });
+      }
+      if (url.includes("generativelanguage.googleapis.com") && url.includes("gemini-3-flash-preview:generateContent")) {
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "切换成功" }] } }] }), { status: 200 });
+      }
+      return new Response("unexpected", { status: 404 });
+    },
+  });
+  const recovered = await fallbackVoice.transcribe({ audioBase64: Buffer.from("RIFF").toString("base64"), mimeType: "audio/wav" });
+  assert.equal(recovered.provider, "google");
+  assert.equal(recovered.text, "切换成功");
+});
+
 test("createEnvironmentWebSocket tunnels ws:// through HTTP_PROXY CONNECT and honors NO_PROXY", async (t) => {
   const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   const upstream = createServer();
