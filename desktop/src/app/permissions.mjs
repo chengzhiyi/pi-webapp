@@ -18,9 +18,14 @@ export function isTrustedLocalLoopback(value, backendUrl) {
   } catch { return false; }
 }
 
-function isTrustedMainContents(contents, expectedContents, backendUrl) {
-  if (!backendUrl || !expectedContents || contents !== expectedContents || contents.isDestroyed()) return false;
-  return sameDocument(contents.getURL(), backendUrl);
+function isTrustedWindowContents(contents, expectedContents, overlayContents, backendUrl) {
+  if (!backendUrl || !contents || contents.isDestroyed()) return false;
+  if (expectedContents && contents === expectedContents) return sameDocument(contents.getURL(), backendUrl);
+  if (overlayContents && contents === overlayContents) {
+    return isTrustedLocalLoopback(contents.getURL(), backendUrl)
+      && new URL(contents.getURL()).origin === new URL(backendUrl).origin;
+  }
+  return false;
 }
 
 function isAudioOnlyMediaRequest(permission, details) {
@@ -35,7 +40,7 @@ function isAudioOnlyMediaRequest(permission, details) {
  * Trusted local loopback frames may use clipboard/fullscreen; audio-only microphone access requires
  * explicit user confirmation through a native modal dialog.
  */
-export function createLocalPermissionHandlers({ getExpectedContents, getBackendUrl, showMessageBox }) {
+export function createLocalPermissionHandlers({ getExpectedContents, getOverlayContents, getBackendUrl, showMessageBox }) {
   /** @type {Set<string>} */
   const grantedAudioOrigins = new Set();
   /** @type {Map<string, Promise<boolean>>} */
@@ -53,7 +58,7 @@ export function createLocalPermissionHandlers({ getExpectedContents, getBackendU
   function checkPermission(contents, permission, requestingOrigin, details) {
     const backendUrl = getBackendUrl();
     resetIfBackendChanged(backendUrl);
-    if (!isTrustedMainContents(contents, getExpectedContents(), backendUrl)) return false;
+    if (!isTrustedWindowContents(contents, getExpectedContents(), getOverlayContents?.(), backendUrl)) return false;
     const candidate = details?.requestingUrl || details?.securityOrigin || requestingOrigin;
     if (!isTrustedLocalLoopback(candidate, backendUrl)) return false;
     if (LOCAL_AUTO_PERMISSIONS.has(permission)) return true;
@@ -66,7 +71,7 @@ export function createLocalPermissionHandlers({ getExpectedContents, getBackendU
   function requestPermission(contents, permission, callback, details) {
     const backendUrl = getBackendUrl();
     resetIfBackendChanged(backendUrl);
-    if (!isTrustedMainContents(contents, getExpectedContents(), backendUrl)) { callback(false); return; }
+    if (!isTrustedWindowContents(contents, getExpectedContents(), getOverlayContents?.(), backendUrl)) { callback(false); return; }
     const candidate = details?.requestingUrl || details?.securityOrigin || (details?.isMainFrame === true ? contents.getURL() : "");
     if (!isTrustedLocalLoopback(candidate, backendUrl)) { callback(false); return; }
     if (LOCAL_AUTO_PERMISSIONS.has(permission)) { callback(true); return; }

@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, session } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, session } from "electron";
 import { access, readFile } from "node:fs/promises";
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,6 +16,7 @@ import { showContextMenu } from "./app/context-menu.mjs";
 import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-links.mjs";
 import { localize as t, setDesktopLocale } from "./app/locale.mjs";
 import { installWebPreviewIpc, WebPreview } from "./preview/web-preview.mjs";
+import { DesktopOverlayController, installDesktopOverlayIpc } from "./companion/overlay-window.mjs";
 import { installFileManagerIpc } from "./native/file-manager.mjs";
 import { bindWindowStateEvents, installWindowStateIpc } from "./app/window-state.mjs";
 import { localFileLaunchUrl } from "../../shared/security/local-file-grant.mjs";
@@ -33,6 +34,7 @@ app.setName(appName);
 const locked = app.requestSingleInstanceLock();
 let window;
 let webPreview;
+let desktopOverlay;
 let backend;
 let backendUrl;
 let updater;
@@ -234,6 +236,7 @@ function installMenu() {
       { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     { label: t("窗口", "Window"), submenu: [
       { label: t("显示主窗口", "Show Main Window"), click: showWindow },
+      { label: t("显示/隐藏桌面浮窗", "Toggle Desktop Companion Overlay"), click: () => { void desktopOverlay?.toggle(); } },
       { label: t("重新加载界面", "Reload Interface"), accelerator: "CmdOrCtrl+R", click: () => { window?.webContents.reload(); } },
       { role: "togglefullscreen" },
       { label: t("在浏览器中打开", "Open in Browser"), click: () => { if (backendUrl) void localFileLaunchUrl(backendUrl).then(openInBrowser); } },
@@ -257,7 +260,10 @@ else {
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
   app.on("before-quit", event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });
-  app.on("will-quit", () => projectUpdate?.commitQuit());
+  app.on("will-quit", () => {
+    desktopOverlay?.destroy();
+    projectUpdate?.commitQuit();
+  });
   app.on("window-all-closed", () => { if (!startup && !quitting) void requestQuit(); });
   // Let the ESM entry finish evaluating before Electron emits ready.
   void app.whenReady().then(async () => {
@@ -267,11 +273,26 @@ else {
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
   installWindowStateIpc({ ipcMain, getWindow: () => window,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
+  desktopOverlay = new DesktopOverlayController({
+    BrowserWindow,
+    screen,
+    globalShortcut,
+    preloadPath: fileURLToPath(new URL("../src/preview/web-preview-preload.cjs", import.meta.url)),
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
+  });
+  installDesktopOverlayIpc({
+    ipcMain,
+    getController: () => desktopOverlay,
+    getMainContents: () => window?.webContents,
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
+    showMainWindow: showWindow,
+  });
   // Packaged macOS uses the bundle's ICNS; development otherwise inherits Electron's Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);
   // Deny by default for untrusted origins; allow safe local loopback clipboard/fullscreen and user-confirmed microphone.
   const localPermissions = createLocalPermissionHandlers({
     getExpectedContents: () => window?.webContents,
+    getOverlayContents: () => desktopOverlay?.contents,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
     showMessageBox: options => quitting ? Promise.resolve({ response: 0 }) : showQuitMessage(options),
   });
@@ -336,7 +357,13 @@ else {
     if (!state) { if (!quitting) { startup = false; quitting = true; app.exit(0); } return; }
     backendUrl = localAddress(state.url).href;
     startup = false;
+    powerMonitor.on("on-battery", () => desktopOverlay?.setPowerState({ onBattery: true }));
+    powerMonitor.on("on-ac", () => desktopOverlay?.setPowerState({ onBattery: false }));
+    powerMonitor.on("suspend", () => desktopOverlay?.setPowerState({ sleeping: true }));
+    powerMonitor.on("lock-screen", () => desktopOverlay?.setPowerState({ sleeping: true }));
+    powerMonitor.on("unlock-screen", () => desktopOverlay?.setPowerState({ sleeping: false }));
     powerMonitor.on("resume", () => {
+      desktopOverlay?.setPowerState({ sleeping: false });
       if (!quitting && !startup && backend) void backend.refresh().catch(() => {});
     });
     installMenu();

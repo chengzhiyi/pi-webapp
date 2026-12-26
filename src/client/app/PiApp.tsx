@@ -866,6 +866,15 @@ export function PiApp() {
     }
     return null;
   };
+  const standaloneDesktopOverlay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1";
+  useEffect(() => {
+    if (!standaloneDesktopOverlay) return;
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+  }, [standaloneDesktopOverlay]);
+  if (standaloneDesktopOverlay) {
+    return <div data-desktop-overlay-root="" style={{ position: "fixed", inset: 0, background: "transparent" }}>{hosted.controllers}{hosted.overlays}</div>;
+  }
   return <AppUpdateProvider actions={bridge} enabled={bridge.connection === "connected"}>{hosted.controllers}{hosted.overlays}<ToastViewport closeLabel={t("关闭", "Dismiss")} detailLabel={t("诊断信息", "Diagnostics")} /><ExecuteApprovalPrompt approvals={hosted.approvals} locale={locale} decide={hosted.decide} />{/* Floating composer layer: above the focused/fullscreen dock (40), below dock floats (60), menus and toasts. */}<div ref={setFloatingHost} data-floating-host="" inert={layout.sidebarDrawerOpen} style={{ position: "fixed", inset: 0, zIndex: 50, pointerEvents: "none" }} /><AppFrame
     useStore={useStore}
     usePanelInfo={usePanelInfo}

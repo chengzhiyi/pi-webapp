@@ -301,12 +301,19 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
   if (mount.kind === "overlay") {
+    const standaloneOverlay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1";
     return (
       <div
         ref={container}
         data-hosted-plugin={card.pluginId}
         data-hosted-overlay=""
-        style={{
+        style={standaloneOverlay ? {
+          position: "fixed",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          background: "transparent",
+        } : {
           position: "fixed",
           right: 20,
           bottom: 84,

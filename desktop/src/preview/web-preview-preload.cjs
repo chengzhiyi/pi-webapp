@@ -30,4 +30,24 @@ if (process.isMainFrame) {
       return () => ipcRenderer.removeListener("web-preview:state", listener);
     },
   });
+  contextBridge.exposeInMainWorld("piDesktopOverlay", {
+    status: () => ipcRenderer.invoke("desktop-overlay:status").catch(() => ({ supported: false, visible: false })),
+    show: options => ipcRenderer.invoke("desktop-overlay:show", options).catch(() => ({ ok: false, reason: "failed" })),
+    hide: () => ipcRenderer.invoke("desktop-overlay:hide").catch(() => ({ ok: false, reason: "failed" })),
+    setShortcut: accelerator => ipcRenderer.invoke("desktop-overlay:set-shortcut", accelerator).catch(() => ({ ok: false, reason: "failed" })),
+    setIgnoreMouse: ignore => ipcRenderer.send("desktop-overlay:ignore-mouse", Boolean(ignore)),
+    moveBy: (dx, dy) => ipcRenderer.send("desktop-overlay:move-by", { dx, dy }),
+    setBounds: bounds => ipcRenderer.send("desktop-overlay:set-bounds", bounds),
+    focusMain: () => ipcRenderer.send("desktop-overlay:focus-main"),
+    onPowerState: callback => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on("desktop-overlay:power-state", listener);
+      return () => ipcRenderer.removeListener("desktop-overlay:power-state", listener);
+    },
+    onWakeShortcut: callback => {
+      const listener = () => callback();
+      ipcRenderer.on("desktop-overlay:wake", listener);
+      return () => ipcRenderer.removeListener("desktop-overlay:wake", listener);
+    },
+  });
 }
