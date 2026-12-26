@@ -163,6 +163,11 @@ export function HostedPluginManagement({ locale, generation = 0, reload = 0, que
       });
       setCatalog(next); setKnown(true); setError(null);
       setNotice(next.plugins.some(p => p.pendingVersion) ? t("更新已准备好，关闭编辑器后生效。", "Update ready. Close editors to apply.") : t("操作完成。", "Done."));
+      const updatedCard = next.plugins.find(p => p.pluginId === card.pluginId);
+      if (operation === "enable" && (updatedCard?.overlay || card.overlay)) {
+        try { window.localStorage.removeItem(`pi:overlay-minimized:${card.pluginId}`); } catch {}
+        window.dispatchEvent(new CustomEvent("pi:hosted-overlay-restore", { detail: { pluginId: card.pluginId } }));
+      }
       window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
     } catch (cause) {
       setOperationError({ id: card.pluginId, problem: problem(cause) });

@@ -33,7 +33,7 @@ import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
 
 interface DesktopOverlayBridge {
-  status?: () => Promise<{ supported: boolean; visible: boolean }>;
+  status?: () => Promise<{ supported: boolean; visible: boolean; initialized?: boolean }>;
   show?: (options?: { pluginId?: string; width?: number; height?: number }) => Promise<unknown>;
   hide?: () => Promise<unknown>;
   setIgnoreMouse?: (ignore: boolean) => void;
@@ -46,6 +46,55 @@ interface DesktopOverlayBridge {
 }
 const desktopOverlayBridge = (): DesktopOverlayBridge | undefined =>
   typeof window !== "undefined" ? (window as unknown as { piDesktopOverlay?: DesktopOverlayBridge }).piDesktopOverlay : undefined;
+
+const WEB_OVERLAY_MARGIN = 8;
+const WEB_OVERLAY_MAX_DIM = 360;
+const WEB_OVERLAY_MIN_DIM = 120;
+
+function clampWebOverlayPos(x: number, y: number, width: number, height: number): { x: number; y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxX = Math.max(WEB_OVERLAY_MARGIN, vw - width - WEB_OVERLAY_MARGIN);
+  const maxY = Math.max(WEB_OVERLAY_MARGIN, vh - height - WEB_OVERLAY_MARGIN);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(WEB_OVERLAY_MARGIN, x))),
+    y: Math.round(Math.min(maxY, Math.max(WEB_OVERLAY_MARGIN, y))),
+  };
+}
+
+function defaultWebOverlayPos(width: number, height: number): { x: number; y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  return clampWebOverlayPos(vw - width - 20, vh - height - 84, width, height);
+}
+
+function readWebOverlayPos(pluginId: string, width: number, height: number): { x: number; y: number } {
+  try {
+    const raw = window.localStorage.getItem(`pi:overlay-pos:${pluginId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+      if (typeof parsed?.x === "number" && Number.isFinite(parsed.x) && typeof parsed?.y === "number" && Number.isFinite(parsed.y)) {
+        return clampWebOverlayPos(parsed.x, parsed.y, width, height);
+      }
+    }
+  } catch {}
+  return defaultWebOverlayPos(width, height);
+}
+
+function writeWebOverlayPos(pluginId: string, pos: { x: number; y: number }): void {
+  try { window.localStorage.setItem(`pi:overlay-pos:${pluginId}`, JSON.stringify(pos)); } catch {}
+}
+
+function readWebOverlayMinimized(pluginId: string): boolean {
+  try { return window.localStorage.getItem(`pi:overlay-minimized:${pluginId}`) === "1"; } catch { return false; }
+}
+
+function writeWebOverlayMinimized(pluginId: string, minimized: boolean): void {
+  try {
+    if (minimized) window.localStorage.setItem(`pi:overlay-minimized:${pluginId}`, "1");
+    else window.localStorage.removeItem(`pi:overlay-minimized:${pluginId}`);
+  } catch {}
+}
 
 const viewFailures = createHostedViewFailureTracker({ show: showToast, dismiss: dismissToast });
 const viewFailed = viewFailures.failed;
@@ -77,7 +126,14 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   useEffect(() => () => viewRecovered(card.pluginId, owner), [card.pluginId, owner]);
   const [presentation, setPresentation] = useState<{ title: string }>();
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
+  const standaloneOverlay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1";
+  const isWebOverlay = mount.kind === "overlay" && !standaloneOverlay;
   const [overlaySize, setOverlaySize] = useState<{ width: number; height: number }>({ width: 184, height: 216 });
+  const overlaySizeRef = useRef(overlaySize); overlaySizeRef.current = overlaySize;
+  const [overlayPos, setOverlayPos] = useState<{ x: number; y: number }>(() => readWebOverlayPos(card.pluginId, 184, 216));
+  const overlayPosRef = useRef(overlayPos); overlayPosRef.current = overlayPos;
+  const [overlayMinimized, setOverlayMinimized] = useState<boolean>(() => isWebOverlay && readWebOverlayMinimized(card.pluginId));
+  const overlayMinimizedRef = useRef(overlayMinimized); overlayMinimizedRef.current = overlayMinimized;
   const [currentTheme, setTheme] = useState(theme);
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
   const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
@@ -243,15 +299,26 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       }
       if (method === "desktopOverlayStatus" && card.overlay) {
         const bridge = desktopOverlayBridge();
-        return bridge?.status ? await bridge.status() : { supported: false, visible: false };
+        if (bridge?.status) return await bridge.status();
+        return { supported: false, visible: !overlayMinimizedRef.current, webOverlay: true };
       }
       if (method === "desktopOverlayShow" && card.overlay) {
         const bridge = desktopOverlayBridge();
-        return bridge?.show ? await bridge.show({ pluginId: identity.pluginId }) : { ok: false, reason: "unsupported" };
+        if (bridge?.show) {
+          const width = typeof value?.width === "number" && Number.isFinite(value.width) ? value.width : undefined;
+          const height = typeof value?.height === "number" && Number.isFinite(value.height) ? value.height : undefined;
+          return await bridge.show({ pluginId: identity.pluginId, ...(width ? { width } : {}), ...(height ? { height } : {}) });
+        }
+        writeWebOverlayMinimized(identity.pluginId, false);
+        setOverlayMinimized(false);
+        return { ok: true, visible: true };
       }
       if (method === "desktopOverlayHide" && card.overlay) {
         const bridge = desktopOverlayBridge();
-        return bridge?.hide ? await bridge.hide() : { ok: false, reason: "unsupported" };
+        if (bridge?.hide) return await bridge.hide();
+        writeWebOverlayMinimized(identity.pluginId, true);
+        setOverlayMinimized(true);
+        return { ok: true, visible: false };
       }
       if (method === "desktopOverlayIgnoreMouse" && mount.kind === "overlay") {
         desktopOverlayBridge()?.setIgnoreMouse?.(Boolean(value?.ignore));
@@ -260,7 +327,17 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       if (method === "desktopOverlayMoveBy" && mount.kind === "overlay") {
         const dx = typeof value?.dx === "number" && Number.isFinite(value.dx) ? value.dx : 0;
         const dy = typeof value?.dy === "number" && Number.isFinite(value.dy) ? value.dy : 0;
-        desktopOverlayBridge()?.moveBy?.(dx, dy);
+        const bridge = desktopOverlayBridge();
+        if (bridge?.moveBy) {
+          bridge.moveBy(dx, dy);
+        } else if (isWebOverlay) {
+          setOverlayPos(prev => {
+            const size = overlaySizeRef.current;
+            const next = clampWebOverlayPos(prev.x + dx, prev.y + dy, size.width, size.height);
+            writeWebOverlayPos(identity.pluginId, next);
+            return next;
+          });
+        }
         return null;
       }
       if (method === "desktopOverlaySetBounds" && mount.kind === "overlay") {
@@ -273,10 +350,22 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         if (bridge?.setBounds) {
           bridge.setBounds(bounds);
         } else if (bounds.width || bounds.height) {
-          setOverlaySize(prev => ({
-            width: Math.min(360, Math.max(120, Math.round(bounds.width ?? prev.width))),
-            height: Math.min(360, Math.max(120, Math.round(bounds.height ?? prev.height))),
-          }));
+          const prevSize = overlaySizeRef.current;
+          const nextSize = {
+            width: Math.min(WEB_OVERLAY_MAX_DIM, Math.max(WEB_OVERLAY_MIN_DIM, Math.round(bounds.width ?? prevSize.width))),
+            height: Math.min(WEB_OVERLAY_MAX_DIM, Math.max(WEB_OVERLAY_MIN_DIM, Math.round(bounds.height ?? prevSize.height))),
+          };
+          setOverlaySize(nextSize);
+          if (isWebOverlay) {
+            setOverlayPos(prevPos => {
+              // Anchor bottom-right when growing/shrinking so the character stays rooted where the user placed it.
+              const anchoredX = bounds.x ?? prevPos.x + (prevSize.width - nextSize.width);
+              const anchoredY = bounds.y ?? prevPos.y + (prevSize.height - nextSize.height);
+              const clamped = clampWebOverlayPos(anchoredX, anchoredY, nextSize.width, nextSize.height);
+              writeWebOverlayPos(identity.pluginId, clamped);
+              return clamped;
+            });
+          }
         }
         return null;
       }
@@ -358,51 +447,127 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   useEffect(() => {
     if (mount.kind !== "overlay") return;
     const bridge = desktopOverlayBridge();
-    if (!bridge) return;
-    const offPower = bridge.onPowerState?.((state) => {
-      void ready.current.then(() => adapter.current?.call("desktopOverlayPower", state)).catch(() => {});
-    });
-    const offWake = bridge.onWakeShortcut?.(() => {
-      void ready.current.then(() => adapter.current?.call("desktopOverlayWake", null)).catch(() => {});
-    });
-    const offCursor = bridge.onCursor?.((pos) => {
-      void ready.current.then(() => adapter.current?.call("desktopOverlayCursor", pos)).catch(() => {});
-    });
-    return () => { offPower?.(); offWake?.(); offCursor?.(); };
-  }, [mount.kind]);
+    if (bridge) {
+      const offPower = bridge.onPowerState?.((state) => {
+        void ready.current.then(() => adapter.current?.call("desktopOverlayPower", state)).catch(() => {});
+      });
+      const offWake = bridge.onWakeShortcut?.(() => {
+        void ready.current.then(() => adapter.current?.call("desktopOverlayWake", null)).catch(() => {});
+      });
+      const offCursor = bridge.onCursor?.((pos) => {
+        void ready.current.then(() => adapter.current?.call("desktopOverlayCursor", pos)).catch(() => {});
+      });
+      return () => { offPower?.(); offWake?.(); offCursor?.(); };
+    }
+    if (!isWebOverlay) return;
+    const onResize = () => {
+      setOverlayPos(prev => {
+        const size = overlaySizeRef.current;
+        return clampWebOverlayPos(prev.x, prev.y, size.width, size.height);
+      });
+    };
+    const onRestore = (event: Event) => {
+      const detail = (event as CustomEvent<{ pluginId?: string }> | undefined)?.detail;
+      if (!detail?.pluginId || detail.pluginId === card.pluginId) {
+        writeWebOverlayMinimized(card.pluginId, false);
+        setOverlayMinimized(false);
+      }
+    };
+    let lastGazeMs = 0;
+    const onMouseMove = (ev: MouseEvent) => {
+      if (overlayMinimizedRef.current) return;
+      const now = Date.now();
+      if (now - lastGazeMs < 110) return;
+      lastGazeMs = now;
+      const pos = overlayPosRef.current;
+      const size = overlaySizeRef.current;
+      const dx = Math.round(ev.clientX - (pos.x + size.width * 0.5));
+      const dy = Math.round(ev.clientY - (pos.y + size.height * 0.5));
+      void ready.current.then(() => adapter.current?.call("desktopOverlayCursor", { dx, dy })).catch(() => {});
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("pi:hosted-overlay-restore", onRestore);
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("pi:hosted-overlay-restore", onRestore);
+      window.removeEventListener("mousemove", onMouseMove);
+    };
+  }, [mount.kind, isWebOverlay, card.pluginId]);
+  useEffect(() => {
+    if (!isWebOverlay) return;
+    void ready.current.then(() => adapter.current?.call("desktopOverlayPower", { sleeping: overlayMinimized })).catch(() => {});
+  }, [isWebOverlay, overlayMinimized]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
   if (mount.kind === "overlay") {
-    const standaloneOverlay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1";
+    const restoreLabel = mount.locale === "zh" ? `显示 ${card.name}` : `Show ${card.name}`;
     return (
-      <div
-        ref={container}
-        data-hosted-plugin={card.pluginId}
-        data-hosted-overlay=""
-        style={standaloneOverlay ? {
-          position: "fixed",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          background: "transparent",
-        } : {
-          position: "fixed",
-          right: 20,
-          bottom: 84,
-          width: overlaySize.width,
-          height: overlaySize.height,
-          zIndex: 55,
-          pointerEvents: "none",
-        }}
-      >
-        <iframe
-          ref={iframe}
-          title={`${card.name} overlay`}
-          allow={frameAllow(card.frameAllow)}
-          style={{ display: "block", width: "100%", height: "100%", border: 0, background: "transparent", pointerEvents: "auto" }}
-        />
-      </div>
+      <>
+        <div
+          ref={container}
+          data-hosted-plugin={card.pluginId}
+          data-hosted-overlay=""
+          style={standaloneOverlay ? {
+            position: "fixed",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            background: "transparent",
+          } : {
+            position: "fixed",
+            left: overlayPos.x,
+            top: overlayPos.y,
+            width: overlaySize.width,
+            height: overlaySize.height,
+            zIndex: 55,
+            pointerEvents: "none",
+            display: overlayMinimized ? "none" : "block",
+          }}
+        >
+          <iframe
+            ref={iframe}
+            title={`${card.name} overlay`}
+            allow={frameAllow(card.frameAllow)}
+            style={{ display: "block", width: "100%", height: "100%", border: 0, background: "transparent", pointerEvents: "auto" }}
+          />
+        </div>
+        {isWebOverlay && overlayMinimized && (
+          <button
+            type="button"
+            data-hosted-overlay-restore={card.pluginId}
+            title={restoreLabel}
+            aria-label={restoreLabel}
+            onClick={() => {
+              writeWebOverlayMinimized(card.pluginId, false);
+              setOverlayMinimized(false);
+            }}
+            style={{
+              position: "fixed",
+              right: 18,
+              bottom: 20,
+              width: 36,
+              height: 36,
+              borderRadius: 999,
+              border: "1px solid rgba(148, 163, 184, 0.35)",
+              background: currentTheme === "dark" ? "rgba(15, 23, 42, 0.78)" : "rgba(255, 255, 255, 0.86)",
+              color: currentTheme === "dark" ? "#f8fafc" : "#0f172a",
+              boxShadow: "0 4px 14px rgba(15, 23, 42, 0.16)",
+              backdropFilter: "blur(10px)",
+              WebkitBackdropFilter: "blur(10px)",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              zIndex: 55,
+              padding: 0,
+            }}
+          >
+            <HostedPluginIcon card={card} size={18} />
+          </button>
+        )}
+      </>
     );
   }
   const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
@@ -467,26 +632,29 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
     label: contribution.entry.label,
     icon,
   }));
+  const hideEntry = Boolean(contribution.entry.hidden) || contribution.panels.length === 0;
   return { id: card.pluginId, instanceId: `${card.pluginId}/${card.generation}`, definition: {
     id: card.pluginId, apiVersion: 1, activate() {},
     artifactTools: contribution.artifactTools,
     workbench: {
       apiVersion: 1,
-      entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon,
-        artwork: hostedPluginArtwork(card) },
+      ...(!hideEntry ? {
+        entry: { ...contribution.entry, kind: panelKind(contribution.entry.kind), ...(command ? { command } : {}), icon,
+          artwork: hostedPluginArtwork(card) },
+        async onCommand(args, host) {
+          const entryKind = panelKind(contribution.entry.kind);
+          const title = typeof contribution.entry.label === "string" ? contribution.entry.label : contribution.entry.label[host.locale];
+          host.open(entryKind, "workspace", title);
+          const prompt = args.trim();
+          if (prompt && host.sendMessage) {
+            const instruction = host.locale === "zh"
+              ? `请使用 ${card.name} 工具完成以下任务：\n${prompt}`
+              : `Use ${card.name} to complete the following request:\n${prompt}`;
+            await host.sendMessage(instruction);
+          }
+        },
+      } : {}),
       ...(fileHandlers?.length ? { fileHandlers } : {}),
-      async onCommand(args, host) {
-        const entryKind = panelKind(contribution.entry.kind);
-        const title = typeof contribution.entry.label === "string" ? contribution.entry.label : contribution.entry.label[host.locale];
-        host.open(entryKind, "workspace", title);
-        const prompt = args.trim();
-        if (prompt && host.sendMessage) {
-          const instruction = host.locale === "zh"
-            ? `请使用 ${card.name} 工具完成以下任务：\n${prompt}`
-            : `Use ${card.name} to complete the following request:\n${prompt}`;
-          await host.sendMessage(instruction);
-        }
-      },
       panels: contribution.panels.map(kind => ({
         kind: panelKind(kind),
         title: (contentId, fallback) => {
@@ -535,18 +703,20 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   const [approvals, setApprovals] = useState<HostedExecuteApproval[]>([]);
   const [inactivePlugins, setInactivePlugins] = useState<string[]>([]);
   const [catalogOffline, setCatalogOffline] = useState(false);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const reconnect = useMemo(() => () => setRevision(value => value + 1), []);
   const hasSession = Boolean(sessionId);
   useEffect(() => {
-    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); setCatalogOffline(false); return; }
+    if (!connected || !hasSession) { setCards([]); setCardsById(new Map()); setCatalogOffline(false); setCatalogLoaded(false); return; }
     let alive = true; const abort = new AbortController();
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
       setCards(previous => retainHostedCards(catalog.plugins, previous));
       setCardsById(new Map(catalog.plugins.map(card => [card.pluginId, card])));
       setCatalogOffline(Boolean(catalog.offline));
+      setCatalogLoaded(true);
       setApprovals(catalog.approvals ?? []);
       // Only authoritative disabled/uninstalled state retires owned tabs. Pending
       // updates and failed reads must leave the mounted editor and undo intact.
@@ -555,6 +725,37 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
     } }).catch(() => { /* Read failures are owned by the plugin management page; a global banner would only repeat them outside the layout. Previous cards stay mounted. */ });
     return () => { alive = false; abort.abort(); window.removeEventListener("pi:hosted-catalog-changed", reconnect); };
   }, [connected, hasSession, generation, revision, reconnect]);
+  const standaloneDesktopOverlay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1";
+  const requestedOverlayPlugin = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("overlayPlugin") : null;
+  const hasDesktopOverlay = Boolean(desktopOverlayBridge());
+  const prevOverlayIds = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (standaloneDesktopOverlay || !hasDesktopOverlay || !connected || !hasSession || !catalogLoaded || catalogOffline) return;
+    const bridge = desktopOverlayBridge();
+    if (!bridge) return;
+    const activeOverlayIds = cards.filter(card => card.installed && card.enabled && card.overlay).map(card => card.pluginId);
+    if (prevOverlayIds.current === null) {
+      prevOverlayIds.current = new Set(activeOverlayIds);
+      if (activeOverlayIds.length === 0) {
+        void bridge.hide?.();
+      } else {
+        void bridge.status?.().then(st => {
+          if (st?.supported && !st.visible && st.initialized === false) {
+            void bridge.show?.({ pluginId: activeOverlayIds[0] });
+          }
+        }).catch(() => {});
+      }
+      return;
+    }
+    const prev = prevOverlayIds.current;
+    const newlyEnabled = activeOverlayIds.find(id => !prev.has(id));
+    prevOverlayIds.current = new Set(activeOverlayIds);
+    if (newlyEnabled) {
+      void bridge.show?.({ pluginId: newlyEnabled });
+    } else if (activeOverlayIds.length === 0 && prev.size > 0) {
+      void bridge.hide?.();
+    }
+  }, [cards, connected, hasSession, catalogLoaded, catalogOffline, standaloneDesktopOverlay, hasDesktopOverlay]);
   const definitions = useRef(new WeakMap<HostedPluginCard, LoadedPlugin>());
   const plugins = useMemo(() => cards.map(card => {
     let loaded = definitions.current.get(card);
@@ -563,8 +764,9 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   }), [cards, reconnect, callbacks]);
   const controllers = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.controllerUrl).map(card => <HostedFrame key={`${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
     abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "controller", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
-  const overlays = connected && sessionId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktopOverlay") === "1"
-    ? cards.filter(card => card.frontendMode !== "declarative" && card.overlay && card.documentUrl).map(card => <HostedFrame key={`overlay:${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
+  const mountOverlaysHere = standaloneDesktopOverlay || !hasDesktopOverlay;
+  const overlays = connected && sessionId && mountOverlaysHere
+    ? cards.filter(card => card.frontendMode !== "declarative" && card.overlay && card.documentUrl && (!requestedOverlayPlugin || card.pluginId === requestedOverlayPlugin)).map(card => <HostedFrame key={`overlay:${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
     abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "overlay", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />)
     : null;
   const decide = useCallback((id: string, decision: "allow" | "deny") => {

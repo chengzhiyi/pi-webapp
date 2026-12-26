@@ -234,6 +234,7 @@ test("DesktopOverlayController persists bounds/visibility across app quit and re
     });
     const restoredHidden = await ctrl3.restore();
     assert.equal(restoredHidden.visible, false);
+    assert.equal(restoredHidden.initialized, true);
     assert.equal(third.createdWindows.length, 0);
     assert.deepEqual(third.globalShortcut.active(), ["Alt+Space"]);
     ctrl3.destroy();

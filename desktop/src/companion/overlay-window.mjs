@@ -55,6 +55,7 @@ export class DesktopOverlayController {
     this.win = null;
     this.activeShortcut = null;
     this.visible = false;
+    this.hasSavedState = false;
     this.powerState = { onBattery: false, sleeping: false };
     this.lastBounds = null;
     this.lastPluginId = null;
@@ -77,6 +78,7 @@ export class DesktopOverlayController {
       const tmp = `${this.statePath}.${process.pid}.tmp`;
       writeFileSync(tmp, payload, { mode: 0o600 });
       renameSync(tmp, this.statePath);
+      this.hasSavedState = true;
     } catch { /* Non-fatal: overlay state persistence must never block UI. */ }
   }
 
@@ -96,7 +98,10 @@ export class DesktopOverlayController {
     if (this.statePath) {
       try {
         const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
-        if (parsed && typeof parsed === "object") saved = parsed;
+        if (parsed && typeof parsed === "object") {
+          saved = parsed;
+          this.hasSavedState = true;
+        }
       } catch { /* Missing or corrupt state falls back cleanly to defaults. */ }
     }
     if (saved?.bounds && typeof saved.bounds === "object") {
@@ -126,6 +131,7 @@ export class DesktopOverlayController {
     return {
       supported: true,
       visible: Boolean(this.win && !this.win.isDestroyed() && this.visible),
+      initialized: this.hasSavedState,
       shortcut: this.activeShortcut,
       powerState: { ...this.powerState },
     };

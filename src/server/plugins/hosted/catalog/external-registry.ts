@@ -121,13 +121,18 @@ export function catalogEntryFromPackage(pkg: SelfDescribedPackage, where: string
         && h.extensions.every((ext: unknown) => typeof ext === "string" && /^\.[a-z0-9]{1,16}$/.test(ext)))
       .map(h => ({ extensions: [...h.extensions], mode: h.mode, ...(h.panelKind ? { panelKind: h.panelKind } : {}) }))
     : undefined;
+  const rawEntryHidden = (contribution.entry as { hidden?: unknown }).hidden;
   const policy: HostedPluginPolicy = {
     tools: {},
     readonlyActions: [],
     actions,
     checkpointActions: [],
     contribution: {
-      entry: { ...contribution.entry, description: { ...contribution.entry.description } },
+      entry: {
+        ...contribution.entry,
+        description: { ...contribution.entry.description },
+        ...(typeof rawEntryHidden === "boolean" ? { hidden: rawEntryHidden } : {}),
+      },
       panels: [...contribution.panels],
       artifactTools: [...contribution.artifactTools],
       toolViews: [...contribution.toolViews],

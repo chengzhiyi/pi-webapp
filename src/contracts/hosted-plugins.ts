@@ -14,7 +14,7 @@ export interface HostedFileHandler {
 }
 /** JSON-only browser API. The server resolves cwd/workspace from authenticated session access. */
 export interface HostedContribution {
-  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean };
+  entry: { label: string; description: { zh: string; en: string }; kind: string; category?: WorkbenchEntryCategory; requiresWorkspace?: boolean; multiple?: boolean; hidden?: boolean };
   panels: string[]; artifactTools: string[]; toolViews: string[];
   panelAlias: { prefix: string; kind: string; title: string };
   fileHandlers?: HostedFileHandler[];
