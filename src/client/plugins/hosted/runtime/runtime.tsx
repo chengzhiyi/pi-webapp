@@ -11,6 +11,7 @@ import type {
 } from "#contracts/workbench.ts";
 import { sanitizeSelectionReferenceInput } from "#contracts/selection-reference.ts";
 import type { HostedExecuteApproval, HostedMount, HostedPalette, HostedPluginCard, HostedSafeAreaInsets, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
+import type { HostedSessionActivityEvent } from "#contracts/voice-companion.ts";
 import {
   HOSTED_POINTER_ACTIVITY_EVENT, HOSTED_TOGGLE_COMPOSER_EVENT, SAFE_AREA_CHANGE_EVENT, ZERO_SAFE_AREA_INSETS,
   normalizeSafeAreaInsets, readSafeAreaInsets, sameSafeAreaInsets,
@@ -61,6 +62,7 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   useEffect(() => () => viewRecovered(card.pluginId, owner), [card.pluginId, owner]);
   const [presentation, setPresentation] = useState<{ title: string }>();
   const [height, setHeight] = useState(240); // Compatibility fallback for unnegotiated frames.
+  const [overlaySize, setOverlaySize] = useState<{ width: number; height: number }>({ width: 260, height: 300 });
   const [currentTheme, setTheme] = useState(theme);
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
   const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
@@ -95,6 +97,14 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       const value = input as Record<string, unknown>;
       if (method === "toolPresentation" && mount.kind === "tool") { setPresentation(toolPresentation(input)); return null; }
       if (method === "resize" && mount.kind === "tool") { setHeight(toolHeight(input)); return null; }
+      if (method === "resize" && mount.kind === "overlay") {
+        const w = typeof value?.width === "number" && Number.isFinite(value.width) ? Math.min(480, Math.max(120, Math.round(value.width))) : undefined;
+        const h = typeof value?.height === "number" && Number.isFinite(value.height) ? Math.min(480, Math.max(120, Math.round(value.height))) : undefined;
+        if (w !== undefined || h !== undefined) {
+          setOverlaySize(prev => ({ width: w ?? prev.width, height: h ?? prev.height }));
+        }
+        return null;
+      }
       if (method === "notify") { const notice = notification(input); showToast({ tone: notice.level, message: notice.message }); return null; }
       if (method === "action") {
         if (typeof value?.action !== "string") throw new Error("Invalid action");
@@ -277,9 +287,44 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       }).catch(cause => { if (adapter.current === target) fail.current(cause); });
     }, () => { /* The mount effect already reported its own failure. */ });
   }, [update, mount.locale, currentTheme, mount.visible, mount.title, mount.focusNodeId, tracksSafeArea, safeAreaInsets, workspaceAssetBase]);
+  useEffect(() => {
+    if (!card.sessionEvents) return;
+    const onActivity = (event: Event) => {
+      const detail = (event as CustomEvent<HostedSessionActivityEvent>).detail;
+      if (!detail || detail.sessionId !== mount.sessionId) return;
+      void ready.current.then(() => adapter.current?.call("sessionActivity", detail)).catch(() => {});
+    };
+    window.addEventListener("pi:session-activity", onActivity);
+    return () => window.removeEventListener("pi:session-activity", onActivity);
+  }, [card.sessionEvents, mount.sessionId]);
   // Failures and notices go to the app toast stack, never inline: the controller is
   // mounted outside the layout, and its retry must stay reachable because it shares
   // the generation barrier with visible editors.
+  if (mount.kind === "overlay") {
+    return (
+      <div
+        ref={container}
+        data-hosted-plugin={card.pluginId}
+        data-hosted-overlay=""
+        style={{
+          position: "fixed",
+          right: 20,
+          bottom: 84,
+          width: overlaySize.width,
+          height: overlaySize.height,
+          zIndex: 55,
+          pointerEvents: "none",
+        }}
+      >
+        <iframe
+          ref={iframe}
+          title={`${card.name} overlay`}
+          allow={frameAllow(card.frameAllow)}
+          style={{ display: "block", width: "100%", height: "100%", border: 0, background: "transparent", pointerEvents: "auto" }}
+        />
+      </div>
+    );
+  }
   const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
     <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} allow={mount.kind === "controller" ? undefined : frameAllow(card.frameAllow)} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
   </div>;
@@ -438,8 +483,10 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
   }), [cards, reconnect, callbacks]);
   const controllers = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.controllerUrl).map(card => <HostedFrame key={`${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
     abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "controller", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
+  const overlays = connected && sessionId ? cards.filter(card => card.frontendMode !== "declarative" && card.overlay && card.documentUrl).map(card => <HostedFrame key={`overlay:${sessionId}/${card.pluginId}/${card.generation}`} card={card} reconnect={reconnect}
+    abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))} mount={{ kind: "overlay", sessionId, locale, theme: theme() }} open={(_kind, id) => callbacks.current.openPanel?.(`${card.contribution!.panelAlias.prefix}${id}`)} sendMessage={async text => { if (!callbacks.current.sendMessage) throw new Error("Composer unavailable"); await callbacks.current.sendMessage(text); }} />) : null;
   const decide = useCallback((id: string, decision: "allow" | "deny") => {
     void hostedApi.decide(id, decision).then(catalog => setApprovals(catalog.approvals ?? [])).catch(cause => setError(String(cause)));
   }, []);
-  return { plugins: connected ? plugins : [], cardsById, catalogOffline, inactivePlugins, recovery, controllers, error, approvals, decide };
+  return { plugins: connected ? plugins : [], cardsById, catalogOffline, inactivePlugins, recovery, controllers, overlays, error, approvals, decide };
 }

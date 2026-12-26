@@ -1,4 +1,5 @@
 import { HOSTED_CAPABILITIES } from "@chengzhiyi/pi-web-protocol";
+import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 
 export interface ScheduleDeclaration { id: string; intervalSec: number; action: string }
@@ -13,6 +14,12 @@ export interface CapabilityDeclarations {
   workspaceAssets: boolean;
   /** Workflow deterministic job dispatch & peer discovery. */
   workflowJobs: boolean;
+  /** Persistent companion overlay UI slot (`ui.overlay`). */
+  overlay: boolean;
+  /** Read-only sanitized session activity stream (`session.events`). */
+  sessionEvents: boolean;
+  /** Host-mediated voice broker (`voice.broker`). */
+  voice: boolean;
 }
 export const MIN_SCHEDULE_SEC = 30;
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -48,5 +55,8 @@ export function parseDeclarations(manifest: unknown): CapabilityDeclarations {
     jobs: caps.has(HOSTED_CAPABILITIES.jobs),
     workspaceAssets: caps.has(HOSTED_CAPABILITIES.workspaceAssets),
     workflowJobs: caps.has(HOSTED_CAPABILITIES.workflowJobs),
+    overlay: caps.has(UI_OVERLAY_CAPABILITY),
+    sessionEvents: caps.has(SESSION_EVENTS_CAPABILITY),
+    voice: caps.has(VOICE_BROKER_CAPABILITY),
   };
 }
