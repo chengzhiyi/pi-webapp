@@ -157,7 +157,7 @@ test("independent cards/editors retain dirty views when close, uninstall and upd
     if (await collapse.isVisible()) await collapse.click();
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const manager = page.locator("[data-hosted-management]");
-    await manager.getByRole("button", { name: "Excalidraw (Official)", exact: true }).click();
+    await manager.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await manager.getByRole("button", { name: "Uninstall", exact: true }).click();
     const uninstall = page.getByRole("dialog", { name: "Uninstall Excalidraw?", exact: true });
     await expect(uninstall).toContainText("failed save stops uninstallation");

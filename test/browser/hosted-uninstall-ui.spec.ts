@@ -28,7 +28,7 @@ for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers an
     await ensureSidebarVisible(page);
     await page.getByRole("button", { name: t("Plugins", "插件"), exact: true }).click();
     const management = page.locator("[data-hosted-management]");
-    await management.getByRole("button", { name: t("Excalidraw (Official)", "Excalidraw（官方）"), exact: true }).click();
+    await management.getByRole("button", { name: "Excalidraw", exact: true }).click();
     expect(await management.locator("[data-hosted-detail] svg").first().innerHTML()).toBe(workspaceIcon);
     // The actual old editor is still mounted during management and every failed operation.
     const uninstall = management.getByRole("button", { name: t("Uninstall", "卸载"), exact: true });

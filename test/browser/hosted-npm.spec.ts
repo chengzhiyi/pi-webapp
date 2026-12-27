@@ -71,8 +71,12 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
       if (width < 767 && await collapse.isVisible()) await collapse.click();
       await ensureSidebarVisible(page);
       await page.getByRole("button", { name: "Plugins", exact: true }).click(); await expect(manager).toBeVisible();
-      const open = manager.getByRole("button", { name: "Excalidraw (Official)", exact: true });
-      if (await open.isVisible()) await open.click();
+      const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
+      if (!(await open.isVisible())) {
+        await page.getByRole("tab", { name: "Discover", exact: true }).click();
+        await expect(open).toBeVisible();
+      }
+      await open.click();
     };
     await page.goto(bridge.url);
     const bootId = await page.evaluate(() => { const value = crypto.randomUUID(); (window as any).__npmTestBoot = value; return value; });
