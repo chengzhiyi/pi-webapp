@@ -430,3 +430,54 @@ test("createEnvironmentWebSocket tunnels ws:// through HTTP_PROXY CONNECT and ho
   directWs.close();
   assert.equal(tunnels, 1, "NO_PROXY host must bypass HTTP_PROXY");
 });
+
+test("VoiceBrokerService routes google realtime through zero-key loopback WS relay when getLoopbackOrigin is available", async () => {
+  const rawGoogleKey = "AIza-SUPER-SECRET-RELAY-KEY-777";
+  let fetchCalled = false;
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { google: rawGoogleKey } }),
+    resolveGcloudAdc: async () => null,
+    getLoopbackOrigin: () => "http://127.0.0.1:4567",
+    fetch: async () => {
+      fetchCalled = true;
+      throw new Error("auth_tokens HTTP call should be bypassed when local WS relay is available");
+    },
+  });
+
+  const ticket = await voice.mintRealtimeSession({ provider: "google" });
+  assert.equal(fetchCalled, false, "loopback relay avoids extra auth_tokens HTTP round-trip");
+  assert.equal(ticket.provider, "google");
+  assert.equal(ticket.transport, "websocket");
+  assert.equal(ticket.authQueryParam, "ticket");
+  assert.equal(ticket.url, "ws://127.0.0.1:4567/api/hosted-voice/realtime");
+  assert.ok(ticket.token.startsWith("rt_"));
+  assert.equal(JSON.stringify(ticket).includes(rawGoogleKey), false, "must never leak raw Google API key");
+
+  const target = voice.consumeRelayTicket(ticket.token);
+  assert.ok(target, "relay ticket must resolve to upstream target");
+  assert.ok(target.upstreamUrl.includes("generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"));
+  assert.ok(target.upstreamUrl.includes(encodeURIComponent(rawGoogleKey)));
+});
+
+test("VoiceBrokerService mintRealtimeSession falls back across ready realtime providers when primary fails", async () => {
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({
+      keys: { google: "AIza-DEPLETED-KEY", openai: "sk-BACKUP-OPENAI-KEY" },
+    }),
+    resolveGcloudAdc: async () => null,
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response("insufficient_quota", { status: 402 });
+      }
+      if (url.includes("api.openai.com/v1/realtime/sessions")) {
+        return new Response(JSON.stringify({ client_secret: { value: "ek_backup_openai", expires_at: Math.floor(Date.now() / 1000) + 60 } }), { status: 200 });
+      }
+      return new Response("unexpected", { status: 404 });
+    },
+  });
+
+  const ticket = await voice.mintRealtimeSession({});
+  assert.equal(ticket.provider, "openai");
+  assert.equal(ticket.token, "ek_backup_openai");
+});
