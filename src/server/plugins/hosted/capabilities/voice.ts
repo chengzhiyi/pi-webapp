@@ -67,6 +67,56 @@ function isBillingDepletedMessage(status: number, body: string): boolean {
   return status === 402 || /prepayment credits are depleted|insufficient_balance|insufficient_quota|spend[\s_-]*cap|billing/i.test(body);
 }
 
+const NON_SPEECH_PLACEHOLDER_PATTERN = /^(?:[\[\(<]?\s*(?:silence|silent|no[\s_-]*speech|inaudible|unintelligible|noise|background[\s_-]*noise|music|blank[\s_-]*audio|empty|none)\s*[\]\)>]?|""|''|\.{2,3})$/i;
+
+function normalizeSttTranscript(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || NON_SPEECH_PLACEHOLDER_PATTERN.test(trimmed)) return "";
+  return trimmed;
+}
+
+/**
+ * Checks whether a full PCM16 WAV buffer is effectively silent / low ambient noise only,
+ * preventing generative STT models (e.g. Gemini) from hallucinating phrases on silence.
+ * Returns false for non-WAV or truncated headers so callers fall through normally.
+ */
+function isNearSilentPcm16Wav(buf: Buffer): boolean {
+  if (buf.length < 44) return false;
+  if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return false;
+  let offset = 12;
+  let audioFormat = 0;
+  let bitsPerSample = 0;
+  let dataStart = -1;
+  let dataSize = 0;
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString("ascii", offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    const chunkStart = offset + 8;
+    if (id === "fmt " && chunkStart + 16 <= buf.length) {
+      audioFormat = buf.readUInt16LE(chunkStart);
+      bitsPerSample = buf.readUInt16LE(chunkStart + 14);
+    } else if (id === "data") {
+      dataStart = chunkStart;
+      dataSize = Math.min(size, buf.length - chunkStart);
+      break;
+    }
+    offset = chunkStart + size + (size & 1);
+  }
+  if (audioFormat !== 1 || bitsPerSample !== 16 || dataStart < 0 || dataSize < 1600) return false;
+  const samples = Math.floor(dataSize / 2);
+  let sumSq = 0;
+  let peak = 0;
+  let activeSamples = 0;
+  for (let i = 0; i < samples; i++) {
+    const v = Math.abs(buf.readInt16LE(dataStart + i * 2)) / 32768;
+    sumSq += v * v;
+    if (v > peak) peak = v;
+    if (v >= 0.008) activeSamples++;
+  }
+  const rms = Math.sqrt(sumSq / samples);
+  return (rms < 0.004 && peak < 0.025) || activeSamples < 160;
+}
+
 async function defaultResolveGcloudAdc(): Promise<GcloudAdcCredentials | null> {
   try {
     const [{ stdout: tokenOut }, { stdout: projectOut }] = await Promise.all([
@@ -493,6 +543,9 @@ export class VoiceBrokerService {
     if (!candidates.length) {
       throw new HostedPluginError("voice_unavailable", "No speech-to-text provider is currently ready", { status: 412 });
     }
+    if (input.mimeType === "audio/wav" && isNearSilentPcm16Wav(decoded)) {
+      return { provider: candidates[0]!, text: "", elapsedMs: Math.max(0, this.now() - t0) };
+    }
 
     let lastBillingError: HostedPluginError | null = null;
     for (const provider of candidates) {
@@ -509,6 +562,8 @@ export class VoiceBrokerService {
         const url = provider === "google-vertex"
           ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
           : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const langHint = input.language ? ` Expected language: ${input.language}.` : "";
+        const sttPrompt = `Transcribe only clear human speech verbatim.${langHint} If the audio contains only silence, background noise, breathing, or unintelligible audio with no clear speech, output an empty string (nothing). Never invent, guess, apologize, or add commentary. Output only the raw transcript.`;
         const response = await this.fetchFn()(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -516,11 +571,15 @@ export class VoiceBrokerService {
             contents: [{
               role: "user",
               parts: [
-                { text: "Transcribe the speech verbatim. Output only the transcript text." },
+                { text: sttPrompt },
                 { inlineData: { mimeType: input.mimeType, data: input.audioBase64 } },
               ],
             }],
-            generationConfig: { temperature: 0, maxOutputTokens: 256 },
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 256,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
           }),
           signal: AbortSignal.timeout(this.timeoutMs()),
         });
@@ -535,7 +594,7 @@ export class VoiceBrokerService {
           throw new HostedPluginError("voice_upstream_error", `${provider} STT failed (${response.status}): ${redactSecret(body, [apiKey])}`, { status: 502 });
         }
         const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-        const text = data.candidates?.[0]?.content?.parts?.map(p => p.text ?? "").join("").trim() ?? "";
+        const text = normalizeSttTranscript(data.candidates?.[0]?.content?.parts?.map(p => p.text ?? "").join("") ?? "");
         return { provider, text, elapsedMs: Math.max(0, this.now() - t0) };
       }
 
