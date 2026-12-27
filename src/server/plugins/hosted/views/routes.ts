@@ -11,6 +11,8 @@ export interface HostedWorkspaceAssetStream {
 
 export interface HostedBridgeHandlers {
   inventory(): Promise<unknown>;
+  discover?(input: { q?: string; category?: string; source?: string; size?: number; from?: number; refresh?: boolean }): Promise<unknown>;
+  inspectExternal?(input: { pluginId: string; registry?: string }): Promise<unknown>;
   manage(input: HostedManageInput): Promise<unknown>;
   /** checkpointOnly is set by the host's restart fence, never parsed from JSON. */
   action(input: HostedActionInput, options?: { checkpointOnly: boolean }): Promise<unknown>;
@@ -49,11 +51,22 @@ export interface HostedBridgeHandlers {
   /** Inspect whether a hosted plugin is enabled and authorized to attach/restore selection references. */
   selectionRefPolicy?(pluginId: string): { available: boolean; authorized: boolean; name?: string; panels?: readonly string[] };
 }
-export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools"];
+export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools", "/api/hosted-plugins/inspect-external"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
 export async function hostedApi(host: HostedBridgeHandlers | undefined, path: string, input: unknown, options?: { draining: boolean }): Promise<unknown> {
   if (!host) throw new HostedPluginError("hosted_unavailable", "Hosted plugin integration is not available in this runtime", {status: 503});
   if (path === "/api/hosted-plugins") return host.inventory();
+  if (path === "/api/hosted-plugins/discover") {
+    if (!host.discover) throw new HostedPluginError("hosted_unavailable", "Plugin discovery is not available in this runtime", { status: 503 });
+    const params = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const q = typeof params.q === "string" ? params.q.slice(0, 100) : undefined;
+    const category = typeof params.category === "string" ? params.category.slice(0, 32) : undefined;
+    const source = typeof params.source === "string" ? params.source.slice(0, 32) : undefined;
+    const size = typeof params.size === "number" && Number.isSafeInteger(params.size) ? params.size : undefined;
+    const from = typeof params.from === "number" && Number.isSafeInteger(params.from) ? params.from : undefined;
+    const refresh = params.refresh === true;
+    return host.discover({ ...(q !== undefined ? { q } : {}), ...(category !== undefined ? { category } : {}), ...(source !== undefined ? { source } : {}), ...(size !== undefined ? { size } : {}), ...(from !== undefined ? { from } : {}), ...(refresh ? { refresh: true } : {}) });
+  }
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HostedPluginError("invalid_input", "Expected plugin request object", {status: 400});
   const body = input as Record<string, unknown>;
   if (path === "/api/hosted-plugins/views") {
@@ -87,6 +100,16 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
     return host.secret(body.pluginId, body.name, body.value);
   }
   if (typeof body.pluginId !== "string" || body.pluginId.length > 214) throw new HostedPluginError("invalid_input", "Invalid plugin identity", {status: 400});
+  if (path === "/api/hosted-plugins/inspect-external") {
+    if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; plugin inspection is fenced", { status: 409 });
+    if (!host.inspectExternal) throw new HostedPluginError("hosted_unavailable", "External plugin inspection is not available in this runtime", { status: 503 });
+    if (!/^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(body.pluginId)) throw new HostedPluginError("invalid_input", "Invalid npm package name", { status: 400 });
+    if (body.registry !== undefined) {
+      if (typeof body.registry !== "string" || body.registry.length > 512) throw new HostedPluginError("invalid_input", "Invalid registry URL", { status: 400 });
+      try { const u = new URL(body.registry); if (u.protocol !== "https:" || u.origin !== body.registry) throw new Error(); } catch { throw new HostedPluginError("invalid_input", "Registry must be a bare https origin", { status: 400 }); }
+    }
+    return host.inspectExternal({ pluginId: body.pluginId, ...(typeof body.registry === "string" ? { registry: body.registry } : {}) });
+  }
   if (path === "/api/hosted-plugins/manage") {
     if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; plugin management is fenced", { status: 409 });
     if (typeof body.operation !== "string" || !["install", "enable", "disable", "update", "uninstall", "check", "retry", "rollback", "refresh", "policy", "cancel-download", "register-external", "remove-external"].includes(body.operation)

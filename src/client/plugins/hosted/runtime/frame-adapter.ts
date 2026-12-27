@@ -210,10 +210,11 @@ export class FrameRegistry {
     }
   }
   async flush(sessionId: string) {
+    const isNonAuthoring = (kind: HostedMount["kind"] | undefined) => kind === "controller" || kind === "overlay";
     const frames = [...this.frames].filter(frame => frame.identity.sessionId === sessionId);
     const results = await Promise.allSettled(frames.map(async frame => {
-      if (frame.kind === "controller") {
-        // Headless controller frames hold no user authoring state; mount/RPC failures
+      if (isNonAuthoring(frame.kind)) {
+        // Headless controllers and floating overlays hold no user authoring state; mount/RPC failures
         // surface via view toast and must never block chat send or session navigation.
         try { await frame.ready; await frame.adapter.call("flush"); await frame.afterFlush?.(); }
         catch { return; }
@@ -223,8 +224,8 @@ export class FrameRegistry {
     }));
     const failed = results.find(result => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
-    const authoring = frames.filter(frame => frame.kind !== "controller");
-    const currentAuthoring = [...this.frames].filter(frame => frame.identity.sessionId === sessionId && frame.kind !== "controller");
+    const authoring = frames.filter(frame => !isNonAuthoring(frame.kind));
+    const currentAuthoring = [...this.frames].filter(frame => frame.identity.sessionId === sessionId && !isNonAuthoring(frame.kind));
     if (authoring.length !== currentAuthoring.length || authoring.some(frame => !this.frames.has(frame))) throw new Error("Plugin views changed during flush; retry without losing your prompt");
   }
 }

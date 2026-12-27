@@ -49,6 +49,7 @@ const BILLING_COOLDOWN_MS = 5 * 60 * 1000;
 const RELAY_TICKET_TTL_MS = 60 * 1000;
 const MAX_AUDIO_DECODED_BYTES = 8 * 1024 * 1024;
 const GOOGLE_LIVE_CONSTRAINED_WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
+const GOOGLE_LIVE_DIRECT_WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const VERTEX_LIVE_WS = "wss://us-central1-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent";
 const DEFAULT_GOOGLE_LIVE_MODEL = "models/gemini-3.1-flash-live-preview";
 const DEFAULT_VERTEX_LIVE_MODEL = "publishers/google/models/gemini-live-2.5-flash-native-audio";
@@ -248,11 +249,30 @@ export class VoiceBrokerService {
     }
     const input: HostedVoiceRealtimeInput = raw ?? {};
     const caps = await this.capabilities();
-    const provider = input.provider
-      ?? (caps.providers.find(p => (p.provider === "google" || p.provider === "google-vertex" || p.provider === "openai") && p.authState === "ready")?.provider as "google" | "google-vertex" | "openai" | undefined);
-    if (!provider) {
+    const realtimeOrder: ReadonlyArray<"google" | "google-vertex" | "openai"> = ["google", "google-vertex", "openai"];
+    const candidates: Array<"google" | "google-vertex" | "openai"> = input.provider
+      ? [input.provider]
+      : realtimeOrder.filter(id => caps.providers.some(p => p.provider === id && p.authState === "ready" && p.realtime));
+    if (!candidates.length) {
       throw new HostedPluginError("voice_unavailable", "No realtime-capable voice provider is currently ready", { status: 412 });
     }
+
+    let lastError: unknown = null;
+    for (const provider of candidates) {
+      try {
+        return await this.mintSingleRealtimeSession(provider, input);
+      } catch (err) {
+        lastError = err;
+        if (input.provider) throw err;
+      }
+    }
+    throw lastError ?? new HostedPluginError("voice_unavailable", "No realtime-capable voice provider is currently ready", { status: 412 });
+  }
+
+  private async mintSingleRealtimeSession(
+    provider: "google" | "google-vertex" | "openai",
+    input: HostedVoiceRealtimeInput,
+  ): Promise<HostedVoiceRealtimeResult> {
     if (this.isBillingDepleted(provider)) {
       throw new HostedPluginError("voice_billing_depleted", `${provider} billing credits are depleted`, { status: 402 });
     }
@@ -283,6 +303,24 @@ export class VoiceBrokerService {
     }
 
     if (provider === "google") {
+      // Prefer local loopback WS relay when available: eliminates extra auth_tokens HTTP round-trip
+      // and routes wss:// through Node's env-proxy transport while keeping raw API keys server-side.
+      const loopbackOrigin = this.options.getLoopbackOrigin?.();
+      if (loopbackOrigin) {
+        const wsOrigin = loopbackOrigin.replace(/^http:\/\//, "ws://");
+        const { ticket, expiresAt } = this.mintRelayTicket({
+          upstreamUrl: `${GOOGLE_LIVE_DIRECT_WS}?key=${encodeURIComponent(apiKey)}`,
+        });
+        return {
+          provider: "google",
+          transport: "websocket",
+          url: `${wsOrigin}${VOICE_REALTIME_WS_PATH}`,
+          token: ticket,
+          authQueryParam: "ticket",
+          model: input.model ?? DEFAULT_GOOGLE_LIVE_MODEL,
+          expiresAt,
+        };
+      }
       const expireAt = new Date(this.now() + 30 * 60 * 1000).toISOString();
       const newSessionExpireAt = new Date(this.now() + 2 * 60 * 1000).toISOString();
       const response = await this.fetchFn()(`https://generativelanguage.googleapis.com/v1alpha/auth_tokens?key=${encodeURIComponent(apiKey)}`, {
