@@ -81,8 +81,8 @@ test("background failures stay in their chat and service shutdown cancels all ac
   const first = join(root, "first"); const second = join(root, "second");
   await mkdir(first); await mkdir(second);
   const events: BridgeEvent[] = [];
-  const failures: unknown[] = [];
-  const host = new WorkspaceSessions(event => events.push(event), () => undefined, () => false, cause => { failures.push(cause); return "fixture-error"; });
+  const failures: Array<{ cause: unknown; context?: Record<string, unknown> }> = [];
+  const host = new WorkspaceSessions(event => events.push(event), () => undefined, () => false, (cause, context) => { failures.push({ cause, context: context as Record<string, unknown> | undefined }); return "fixture-error"; });
   try {
     await host.open(first, "new");
     const a = host.session!;
@@ -97,6 +97,7 @@ test("background failures stay in their chat and service shutdown cancels all ac
     events.length = 0;
     aReply.fail(); await a.waitForIdle();
     assert.equal(failures.length, 1, "background failures remain observable");
+    assert.equal(failures[0]?.context?.level, "warning", "upstream assistant stopReason=error must be classified as warning telemetry");
     assert.equal(events.length, 0, "background errors cannot appear in the foreground chat");
     await host.open(first, "continue");
     assert.ok(host.snapshot().messages.some(message => message.role === "assistant" && message.error === "Fixture response failed"));

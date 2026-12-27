@@ -1073,20 +1073,28 @@ test("WorkflowJobService preserves materializing state during concurrent status 
 
 test("WorkflowJobService.runLocal does not overwrite cancelled state when cancel() arrives during output hashing", async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-wf-cancel-hash-")));
+  let hashingEntered = false;
+  let releaseHashing: (() => void) | undefined;
+  let hashingFinishedResolve!: () => void;
+  const hashingFinished = new Promise<void>(resolve => { hashingFinishedResolve = resolve; });
   try {
     await mkdir(join(cwd, "exports"), { recursive: true });
     const assets = new WorkspaceAssetService();
 
     let hashingStartedResolve!: () => void;
     const hashingStarted = new Promise<void>(resolve => { hashingStartedResolve = resolve; });
-    let releaseHashing!: () => void;
     const hashingGate = new Promise<void>(resolve => { releaseHashing = resolve; });
 
     const origRecord = assets.recordFileChange.bind(assets);
     assets.recordFileChange = async (...args) => {
+      hashingEntered = true;
       hashingStartedResolve();
-      await hashingGate;
-      return origRecord(...args);
+      try {
+        await hashingGate;
+        return await origRecord(...args);
+      } finally {
+        hashingFinishedResolve();
+      }
     };
 
     const wf = new WorkflowJobService({
@@ -1111,14 +1119,17 @@ test("WorkflowJobService.runLocal does not overwrite cancelled state when cancel
     const cancelled = await wf.cancel(scope, started.jobId);
     assert.equal(cancelled.state, "cancelled");
 
-    // Let recordFileChange finish and allow microtasks/promises in runLocal to settle
-    releaseHashing();
-    await new Promise(r => setTimeout(r, 40));
+    // Let recordFileChange finish completely and flush runLocal's post-hashing continuation
+    releaseHashing?.();
+    await hashingFinished;
+    await new Promise<void>(r => setImmediate(r));
 
     const after = await wf.status(scope, started.jobId);
     assert.equal(after.state, "cancelled", "cancel() during output hashing must not be overwritten to done");
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    releaseHashing?.();
+    if (hashingEntered) await hashingFinished;
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   }
 });
 
