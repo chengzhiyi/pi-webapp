@@ -83,15 +83,16 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
     const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
     if (!(await open.isVisible())) {
       await page.getByRole("tab", { name: "Discover", exact: true }).click();
+      await expect(open).toBeVisible();
     }
-    if (await open.isVisible()) await open.click();
+    await open.click();
   };
   let primaryError: unknown;
   try {
     await page.goto(bridge.url);
     const bootId = await page.evaluate(() => { const value = crypto.randomUUID(); (window as any).__hostedTestBoot = value; return value; });
     await showManager(); await expect(manager).toContainText("Not installed"); expect(downloads).toBe(0);
-    expect(requests.filter(url => /\/hosted-plugins\/|Excalifont|Virgil|Xiaolai|mermaid/i.test(url))).toEqual([]);
+    expect(requests.filter(url => /\/hosted-plugins\/(?!discover(?:\?|$))|Excalifont|Virgil|Xiaolai|mermaid/i.test(url))).toEqual([]);
     expect(retained.getAllTools().some(tool => /^(diagram_|excalidraw_)/.test(tool.name))).toBe(false);
     await manager.getByRole("button", { name: "Download", exact: true }).click();
     await expect(manager).toContainText("Installed · Disabled"); expect(downloads).toBe(1);

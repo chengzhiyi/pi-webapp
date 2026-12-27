@@ -74,8 +74,9 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
       const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
       if (!(await open.isVisible())) {
         await page.getByRole("tab", { name: "Discover", exact: true }).click();
+        await expect(open).toBeVisible();
       }
-      if (await open.isVisible()) await open.click();
+      await open.click();
     };
     await page.goto(bridge.url);
     const bootId = await page.evaluate(() => { const value = crypto.randomUUID(); (window as any).__npmTestBoot = value; return value; });
