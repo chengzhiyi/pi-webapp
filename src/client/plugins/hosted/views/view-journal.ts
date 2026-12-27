@@ -23,7 +23,7 @@ const unstored = () => { problem = "View recovery journal could not be stored. K
 function validRecord(value: unknown): value is UnconfirmedView {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
-  return ["controller", "workspace", "editor", "tool"].includes(String(record.kind))
+  return ["controller", "workspace", "editor", "tool", "overlay"].includes(String(record.kind))
     && ["sessionId", "pluginId", "mountId", "viewToken"].every(name => typeof record[name] === "string" && record[name].length > 0 && record[name].length <= 214)
     && Number.isSafeInteger(record.generation) && Number(record.generation) >= 1
     && (record.contentId === undefined || typeof record.contentId === "string")

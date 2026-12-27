@@ -154,3 +154,25 @@ test("source checkout reports updates without replacing development files", asyn
     await assert.rejects(updater.prepare(), /源码目录/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("paused desktop updates skip npm checks and reject prepare without claiming desktop upgrade", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-paused-update-"));
+  try {
+    await writeFile(join(root, "package.json"), JSON.stringify({ name: "pi-webapp", version: "0.1.68" }));
+    const updater = new SelfUpdater({
+      agentDir: root,
+      packageRoot: root,
+      launcherNonce: "owned-desktop",
+      desktopManaged: true,
+      desktopPackageUpdates: true,
+      packageUpdatesPaused: true,
+      runNpm: async () => { throw new Error("npm must not run while updates are paused"); },
+    });
+    const status = await updater.check();
+    assert.equal(status.available, false);
+    assert.equal(status.canRestart, false);
+    assert.equal(status.requiresDesktopUpgrade, undefined);
+    assert.match(status.reason ?? "", /暂停自动更新/);
+    await assert.rejects(updater.prepare(), /暂停自动更新/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

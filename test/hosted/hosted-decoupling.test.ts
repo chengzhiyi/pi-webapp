@@ -221,6 +221,16 @@ test("dev packages can self-describe solely via piWebapp.display and piWebapp.co
   assert.equal(entry.official, false);
   assert.ok(entry.policy.actions.includes(HOSTED_DECLARATIVE_RENDER_ACTION));
   assert.equal(entry.policy.selfDescribedTools, true);
+
+  const hiddenManifest = {
+    ...manifest,
+    contribution: {
+      ...manifest.contribution,
+      entry: { ...manifest.contribution.entry, hidden: true },
+    },
+  };
+  const hiddenEntry = devCatalogEntry({ name: EXTERNAL_ID, version: "1.0.0", piWebapp: hiddenManifest }, "package.json");
+  assert.equal(hiddenEntry.policy.contribution.entry.hidden, true);
 });
 
 test("generic fileDownload respects plugin-declared safe extensions and blocks executable files", () => {

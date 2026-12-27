@@ -185,6 +185,11 @@ export function HostedPluginManagement({
           : t("操作完成。", "Done.");
       setNotice(msg);
       showToast({ key: `hosted-ok-${card.pluginId}`, tone: "info", message: msg });
+      const updatedCard = next.plugins.find(p => p.pluginId === card.pluginId);
+      if (operation === "enable" && (updatedCard?.overlay || card.overlay)) {
+        try { window.localStorage.removeItem(`pi:overlay-minimized:${card.pluginId}`); } catch {}
+        window.dispatchEvent(new CustomEvent("pi:hosted-overlay-restore", { detail: { pluginId: card.pluginId } }));
+      }
       window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
     } catch (cause) {
       setOperationError({ id: card.pluginId, problem: problem(cause) });

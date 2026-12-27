@@ -146,6 +146,8 @@ export interface WorkbenchEntry {
   description: WebLocalizedText;
   kind: string;
   multiple?: boolean;
+  /** When true, omit this entry from the workbench '+' launcher (e.g. ambient overlay-only plugins). */
+  hidden?: boolean;
   /** When false, the entry stays enabled even when no workspace directory is selected. Defaults to true. */
   requiresWorkspace?: boolean;
   /** The host localizes, orders and lays out the groups. Omitted categories go under Other tools. */

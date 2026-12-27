@@ -1,6 +1,6 @@
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerMonitor, shell, session } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, session, systemPreferences } from "electron";
 import { access, readFile } from "node:fs/promises";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { showContextMenu } from "./app/context-menu.mjs";
 import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-links.mjs";
 import { localize as t, setDesktopLocale } from "./app/locale.mjs";
 import { installWebPreviewIpc, WebPreview } from "./preview/web-preview.mjs";
+import { DesktopOverlayController, installDesktopOverlayIpc } from "./companion/overlay-window.mjs";
 import { installFileManagerIpc } from "./native/file-manager.mjs";
 import { bindWindowStateEvents, installWindowStateIpc } from "./app/window-state.mjs";
 import { localFileLaunchUrl } from "../../shared/security/local-file-grant.mjs";
@@ -33,11 +34,27 @@ app.setName(appName);
 const locked = app.requestSingleInstanceLock();
 let window;
 let webPreview;
+let desktopOverlay;
 let backend;
 let backendUrl;
 let updater;
 let projectUpdate;
+let updatesPaused = false;
 let bundledPiVersion = "unknown";
+
+function readUpdatePause(profileDir) {
+  try {
+    const parsed = JSON.parse(readFileSync(join(profileDir, "update-pause.json"), "utf8"));
+    return parsed?.paused === true;
+  } catch { return false; }
+}
+
+function writeUpdatePause(profileDir, paused) {
+  try {
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(join(profileDir, "update-pause.json"), JSON.stringify({ paused: Boolean(paused) }), { mode: 0o600 });
+  } catch { /* Non-fatal preference write error. */ }
+}
 let quitting = false;
 let askingQuit = false;
 let handingOff = false;
@@ -144,7 +161,7 @@ async function requestQuit() {
   askingQuit = true;
   try {
     if (!await confirmDesktopQuit({ appName, backend, updater, showMessageBox: showQuitMessage })) return;
-    await projectUpdate?.prepareQuit();
+    if (!updatesPaused) await projectUpdate?.prepareQuit();
     quitting = true;
     app.quit();
   } catch (error) { dialog.showErrorBox(t("尚未退出", "Could Not Quit"), error.message); }
@@ -211,10 +228,20 @@ function installMenu() {
       { label: t("检查桌面更新…", "Check for Desktop Updates…"), click: () => {
         if (!startup && !handingOff && !askingQuit && !quitting && !projectUpdate?.busy) void updater?.run();
       } },
+      { type: "checkbox", checked: updatesPaused, label: t("暂停自动更新（保护本地构建）", "Pause Automatic Updates (Protect Local Build)"), click: item => {
+        updatesPaused = Boolean(item.checked);
+        writeUpdatePause(app.getPath("userData"), updatesPaused);
+        if (updatesPaused) {
+          updater?.cancelDownload();
+          projectUpdate?.cancelDownload();
+          void projectUpdate?.discard();
+        }
+        installMenu();
+      } },
       ...(projectUpdate?.available ? [/** @type {import("electron").MenuItemConstructorOptions} */ ({ type: "checkbox", checked: projectUpdate.enabled,
         label: t("退出时自动更新桌面（测试版）", "Auto-Update Desktop on Quit (Test Builds)"), click: async item => {
           if (startup || askingQuit || quitting || updater?.busy) { installMenu(); return; }
-          try { await projectUpdate.setEnabled(item.checked); if (projectUpdate.enabled) void projectUpdate.run(); }
+          try { await projectUpdate.setEnabled(item.checked); if (projectUpdate.enabled && !updatesPaused) void projectUpdate.run(); }
           catch { void showQuitMessage({ type: "warning", message: t("无法保存桌面自动更新设置", "Could Not Save Desktop Auto-Update Preference"), buttons: [t("确定", "OK")] }); }
           if (!quitting) installMenu();
         } }), ...(projectUpdate.enabled ? [{
@@ -234,6 +261,7 @@ function installMenu() {
       { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     { label: t("窗口", "Window"), submenu: [
       { label: t("显示主窗口", "Show Main Window"), click: showWindow },
+      { label: t("显示/隐藏桌面浮窗", "Toggle Desktop Companion Overlay"), click: () => { void desktopOverlay?.toggle(); } },
       { label: t("重新加载界面", "Reload Interface"), accelerator: "CmdOrCtrl+R", click: () => { window?.webContents.reload(); } },
       { role: "togglefullscreen" },
       { label: t("在浏览器中打开", "Open in Browser"), click: () => { if (backendUrl) void localFileLaunchUrl(backendUrl).then(openInBrowser); } },
@@ -257,7 +285,10 @@ else {
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
   app.on("before-quit", event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });
-  app.on("will-quit", () => projectUpdate?.commitQuit());
+  app.on("will-quit", () => {
+    desktopOverlay?.destroy();
+    if (!updatesPaused) projectUpdate?.commitQuit();
+  });
   app.on("window-all-closed", () => { if (!startup && !quitting) void requestQuit(); });
   // Let the ESM entry finish evaluating before Electron emits ready.
   void app.whenReady().then(async () => {
@@ -267,13 +298,36 @@ else {
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
   installWindowStateIpc({ ipcMain, getWindow: () => window,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl });
+  desktopOverlay = new DesktopOverlayController({
+    BrowserWindow,
+    screen,
+    globalShortcut,
+    preloadPath: fileURLToPath(new URL("../src/preview/web-preview-preload.cjs", import.meta.url)),
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
+    statePath: join(app.getPath("userData"), "desktop-overlay-state.json"),
+  });
+  updatesPaused = readUpdatePause(app.getPath("userData"));
+  installDesktopOverlayIpc({
+    ipcMain,
+    getController: () => desktopOverlay,
+    getMainContents: () => window?.webContents,
+    getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
+    showMainWindow: showWindow,
+  });
   // Packaged macOS uses the bundle's ICNS; development otherwise inherits Electron's Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);
   // Deny by default for untrusted origins; allow safe local loopback clipboard/fullscreen and user-confirmed microphone.
   const localPermissions = createLocalPermissionHandlers({
     getExpectedContents: () => window?.webContents,
+    getOverlayContents: () => desktopOverlay?.contents,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
     showMessageBox: options => quitting ? Promise.resolve({ response: 0 }) : showQuitMessage(options),
+    getSystemMicrophoneStatus: process.platform === "darwin"
+      ? () => systemPreferences.getMediaAccessStatus("microphone")
+      : undefined,
+    requestSystemMicrophoneAccess: process.platform === "darwin"
+      ? () => systemPreferences.askForMediaAccess("microphone")
+      : undefined,
   });
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => localPermissions.requestPermission(contents, permission, callback, details));
   session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => localPermissions.checkPermission(contents, permission, requestingOrigin, details));
@@ -311,6 +365,7 @@ else {
     backend = new DesktopBackend({ agentDir, version: pkg.version, node, npmCli, piCli,
       launcher: join(packageRoot, "bin", "pi-webapp.mjs"), cwd: homedir(),
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir,
+        ...(updatesPaused ? { PI_WEBAPP_PAUSE_PACKAGE_UPDATES: "1" } : {}),
         PI_WEBAPP_DESKTOP_VERSION: app.getVersion(), PI_WEBAPP_DESKTOP_BUILD: String(release.buildNumber) } });
     const connectOptions = {
       showMessageBox: options => dialog.showMessageBox(options), openExternal: url => shell.openExternal(url),
@@ -336,12 +391,19 @@ else {
     if (!state) { if (!quitting) { startup = false; quitting = true; app.exit(0); } return; }
     backendUrl = localAddress(state.url).href;
     startup = false;
+    void desktopOverlay?.restore();
+    powerMonitor.on("on-battery", () => desktopOverlay?.setPowerState({ onBattery: true }));
+    powerMonitor.on("on-ac", () => desktopOverlay?.setPowerState({ onBattery: false }));
+    powerMonitor.on("suspend", () => desktopOverlay?.setPowerState({ sleeping: true }));
+    powerMonitor.on("lock-screen", () => desktopOverlay?.setPowerState({ sleeping: true }));
+    powerMonitor.on("unlock-screen", () => desktopOverlay?.setPowerState({ sleeping: false }));
     powerMonitor.on("resume", () => {
+      desktopOverlay?.setPowerState({ sleeping: false });
       if (!quitting && !startup && backend) void backend.refresh().catch(() => {});
     });
     installMenu();
     showWindow();
-    if (process.env.PI_WEBAPP_DESKTOP_UPDATE_CHECK !== "manual") {
+    if (!updatesPaused && process.env.PI_WEBAPP_DESKTOP_UPDATE_CHECK !== "manual") {
       if (projectUpdate.enabled) void projectUpdate.run();
       else void updater.run({ silent: true });
     }

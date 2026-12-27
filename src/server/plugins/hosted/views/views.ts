@@ -41,7 +41,7 @@ export class HostedViewCoordinator {
     : this.switching ? view.frozen && !view.dirty && !view.busy
     : view.frozen || (!view.busy && (this.immediate || !["editor", "workspace"].includes(view.kind))));
   /** True when nothing but in-flight work blocks a switch: a busy (saving) view or a running controller action. */
-  private blockedOnlyByWork = () => [...this.views.values()].every(view => view.kind === "controller" || view.frozen || this.immediate || !["editor", "workspace"].includes(view.kind));
+  private blockedOnlyByWork = () => [...this.views.values()].every(view => view.kind === "controller" || view.kind === "overlay" || view.frozen || this.immediate || !["editor", "workspace"].includes(view.kind));
   private authoringViews() { return [...this.views.values()].filter(view => view.kind !== "controller"); }
   /** True when any open hosted editor/workspace, dirty/busy view, or active controller action exists. */
   hasActiveViews(): boolean {
@@ -115,7 +115,7 @@ export class HostedViewCoordinator {
     if (!input || input.pluginId !== this.pluginId || input.sessionId !== scope.sessionId || !scope.ownerId || !scope.workspaceId || typeof input.mountId !== "string" || input.mountId.length > 200 || !input.mountId) throw fail("Invalid authenticated view scope");
     if (input.operation === "register") {
       if (this.switching || input.generation !== this.generation) throw fail("Generation is switching; reconnect");
-      if (!["controller", "workspace", "editor", "tool"].includes(input.kind)) throw fail("Invalid mount kind");
+      if (!["controller", "workspace", "editor", "tool", "overlay"].includes(input.kind)) throw fail("Invalid mount kind");
       if (input.viewToken !== undefined && (typeof input.viewToken !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.viewToken))) throw fail("Invalid registration capability");
       const token = input.viewToken ?? randomUUID();
       if (this.cancelledRegistrations.has(token) || this.recoveries.has(token)) throw fail("View initialization was cancelled; register a new document identity");
@@ -126,7 +126,8 @@ export class HostedViewCoordinator {
       }
       if ([...this.views.values()].some(view => view.scope.ownerId === scope.ownerId && view.identity.mountId === input.mountId)) throw fail("Duplicate mount");
       // Unknown until initialized and changed/flush is acknowledged; conservative initial dirty state.
-      this.views.set(token, { identity: { pluginId: input.pluginId, sessionId: input.sessionId, generation: input.generation, mountId: input.mountId }, scope: { ...scope }, token, kind: input.kind, initialized: false, dirty: input.kind !== "controller", busy: input.kind !== "controller", frozen: false, commands: [], seenAt: Date.now() });
+      const nonAuthoring = input.kind === "controller" || input.kind === "overlay";
+      this.views.set(token, { identity: { pluginId: input.pluginId, sessionId: input.sessionId, generation: input.generation, mountId: input.mountId }, scope: { ...scope }, token, kind: input.kind, initialized: false, dirty: !nonAuthoring, busy: !nonAuthoring, frozen: false, commands: [], seenAt: Date.now() });
       return { viewToken: token, commands: [] };
     }
     if (typeof input.viewToken !== "string" || !input.viewToken || input.viewToken.length > 200) throw fail("Invalid view capability");
@@ -231,7 +232,7 @@ export class HostedViewCoordinator {
   freeze = async () => {
     if (this.switching) throw fail("A view barrier is already active");
     if (!this.canSwitch()) {
-      const blocked = [...this.views.values()].filter(view => view.activeActions || view.kind !== "controller" && !view.frozen && (view.busy || !this.immediate && ["editor", "workspace"].includes(view.kind)));
+      const blocked = [...this.views.values()].filter(view => view.activeActions || (view.kind !== "controller" && view.kind !== "overlay") && !view.frozen && (view.busy || !this.immediate && ["editor", "workspace"].includes(view.kind)));
       const error = fail(`Close editors before updating; old version retained. Pending views: ${blocked.map(view => `${view.kind}:${view.identity.mountId}${view.activeActions ? ` (action in flight x${view.activeActions})` : view.busy ? " (busy)" : ""}`).join(", ")}`);
       // Only in-flight work (a view mid-save, a running action) is in the way: it clears within a request, so a
       // caller that retries on its own (the dev source watcher) may try again instead of reporting a failure.

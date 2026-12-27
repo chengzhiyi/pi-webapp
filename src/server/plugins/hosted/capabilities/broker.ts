@@ -15,6 +15,9 @@ import { pluginSessions, type SessionsHost } from "./sessions.ts";
 import type { HostedJobRunner } from "./jobs.ts";
 import type { WorkspaceAssetService } from "#server/assets/workspace-asset-service.ts";
 import { isWorkflowJobId, type WorkflowJobService } from "#server/assets/workflow-job-service.ts";
+import type { HostedSessionActivityQuery } from "#contracts/voice-companion.ts";
+import type { SessionActivityBus } from "./session-activity.ts";
+import type { VoiceBrokerService } from "./voice.ts";
 
 export interface CapabilityBrokerOptions extends NetworkDeps {
   sessions?: SessionsHost;
@@ -27,10 +30,16 @@ export interface CapabilityBrokerOptions extends NetworkDeps {
   workflowJobs?: WorkflowJobService;
   /** Optional open loopback Peer Adapter client (inert when unconfigured). */
   peerAdapter?: import("#contracts/workspace-assets.ts").PeerAdapterContract;
+  /** Host-mediated voice broker (`voice.broker`). */
+  voice?: VoiceBrokerService;
+  /** Read-only sanitized session activity stream (`session.events`). */
+  sessionActivity?: SessionActivityBus;
 }
 const METHODS = new Set(["network.fetch", "sessions.create", "sessions.send", "sessions.abort", "sessions.release", "sessions.events"]);
 const ASSET_METHODS = new Set(["assets.list", "assets.stat", "assets.reportPoster", "assets.snapshot", "assets.rollback"]);
 const WORKFLOW_METHODS = new Set(["jobs.dispatch", "peers.list"]);
+const VOICE_METHODS = new Set(["voice.capabilities", "voice.mintRealtimeSession", "voice.synthesize", "voice.transcribe"]);
+const ACTIVITY_METHODS = new Set(["session.activity"]);
 /** Extension point for the state broker: declared-capability methods only. Secrets have no read method by design. */
 export class CapabilityBroker {
   private readonly options: CapabilityBrokerOptions;
@@ -39,6 +48,8 @@ export class CapabilityBroker {
     return METHODS.has(method)
       || ASSET_METHODS.has(method)
       || WORKFLOW_METHODS.has(method)
+      || VOICE_METHODS.has(method)
+      || ACTIVITY_METHODS.has(method)
       || !!this.options.jobs?.handles(method)
       || (!!this.options.workflowJobs && (method === "jobs.status" || method === "jobs.cancel"));
   }
@@ -52,6 +63,21 @@ export class CapabilityBroker {
   ): Promise<unknown> {
     const declared = parseDeclarations(manifest);
     const body = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+    if (VOICE_METHODS.has(method)) {
+      if (!declared.voice) throw new HostedPluginError("capability_denied", "Plugin did not declare voice.broker", { status: 403 });
+      if (!this.options.voice) throw new HostedPluginError("hosted_unavailable", "Voice broker service is unavailable", { status: 503 });
+      switch (method) {
+        case "voice.capabilities": return this.options.voice.capabilities();
+        case "voice.mintRealtimeSession": return this.options.voice.mintRealtimeSession(input);
+        case "voice.synthesize": return this.options.voice.synthesize(input);
+        case "voice.transcribe": return this.options.voice.transcribe(input);
+      }
+    }
+    if (ACTIVITY_METHODS.has(method)) {
+      if (!declared.sessionEvents) throw new HostedPluginError("capability_denied", "Plugin did not declare session.events", { status: 403 });
+      if (!this.options.sessionActivity) throw new HostedPluginError("hosted_unavailable", "Session activity stream is unavailable", { status: 503 });
+      return this.options.sessionActivity.query(invocation.scope.sessionId, body as HostedSessionActivityQuery);
+    }
     if (ASSET_METHODS.has(method)) {
       if (!declared.workspaceAssets) throw new HostedPluginError("capability_denied", "Plugin did not declare workspace.assets", { status: 403 });
       if (!this.options.assets) throw new HostedPluginError("hosted_unavailable", "Workspace assets service is unavailable", { status: 503 });

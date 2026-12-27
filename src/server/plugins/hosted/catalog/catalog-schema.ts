@@ -80,11 +80,12 @@ function fileHandlers(r: Reader, value: unknown, path: string, panels: readonly 
 
 function contribution(r: Reader, value: unknown, path: string): HostedContribution {
   const c = r.object(value, path, ["entry", "panels", "artifactTools", "toolViews", "panelAlias", "fileHandlers"], ["entry", "panels", "artifactTools", "toolViews", "panelAlias"]);
-  const entry = r.object(c.entry, `${path}.entry`, ["label", "description", "kind", "category", "requiresWorkspace", "multiple"], ["label", "description", "kind"]);
+  const entry = r.object(c.entry, `${path}.entry`, ["label", "description", "kind", "category", "requiresWorkspace", "multiple", "hidden"], ["label", "description", "kind"]);
   const category = entry.category;
   if (category !== undefined && !isWorkbenchEntryCategory(category)) r.fail(`${path}.entry.category`, 'must be "workspace" or "design"');
   if (entry.requiresWorkspace !== undefined && typeof entry.requiresWorkspace !== "boolean") r.fail(`${path}.entry.requiresWorkspace`, "must be a boolean");
   if (entry.multiple !== undefined && typeof entry.multiple !== "boolean") r.fail(`${path}.entry.multiple`, "must be a boolean");
+  if (entry.hidden !== undefined && typeof entry.hidden !== "boolean") r.fail(`${path}.entry.hidden`, "must be a boolean");
   const alias = r.object(c.panelAlias, `${path}.panelAlias`, ["prefix", "kind", "title"]);
   const panels = r.strings(c.panels, `${path}.panels`, ACTION, 16);
   const handlers = c.fileHandlers !== undefined ? fileHandlers(r, c.fileHandlers, `${path}.fileHandlers`, panels) : undefined;
@@ -96,6 +97,7 @@ function contribution(r: Reader, value: unknown, path: string): HostedContributi
       ...(category !== undefined ? { category } : {}),
       ...(entry.requiresWorkspace !== undefined ? { requiresWorkspace: entry.requiresWorkspace } : {}),
       ...(entry.multiple !== undefined ? { multiple: entry.multiple } : {}),
+      ...(entry.hidden !== undefined ? { hidden: entry.hidden } : {}),
     },
     panels, artifactTools: r.strings(c.artifactTools, `${path}.artifactTools`, TOOL, 128), toolViews: r.strings(c.toolViews, `${path}.toolViews`, TOOL, 128),
     panelAlias: { prefix: r.string(alias.prefix, `${path}.panelAlias.prefix`, 32, /^[a-z][a-z0-9-]{0,30}:$/), kind: r.string(alias.kind, `${path}.panelAlias.kind`, 32, ACTION), title: r.string(alias.title, `${path}.panelAlias.title`, 64) },

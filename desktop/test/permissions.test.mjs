@@ -127,3 +127,62 @@ test("audio-only microphone requests require explicit user confirmation and cach
   h.setMainUrl(`http://127.0.0.1:4568/#${"b".repeat(32)}`);
   assert.equal(h.handlers.checkPermission(h.contents, "media", studioOrigin, details), false);
 });
+
+test("trusted desktop companion overlay window shares strict loopback audio-only microphone permission flow", async () => {
+  const overlayUrl = "http://127.0.0.1:4567/?desktopOverlay=1";
+  const overlayContents = { isDestroyed: () => false, getURL: () => overlayUrl };
+  const h = createHarness({ getOverlayContents: () => overlayContents });
+  const audioDetails = { requestingUrl: overlayUrl, mediaTypes: ["audio"] };
+  const videoDetails = { requestingUrl: overlayUrl, mediaTypes: ["video"] };
+
+  // Video stays denied even on trusted overlay window.
+  assert.equal(await h.request("media", videoDetails, overlayContents), false);
+  assert.equal(h.prompts.length, 0);
+
+  // Audio requires explicit Allow confirmation and caches for that loopback origin.
+  h.setPromptResponse(1);
+  assert.equal(await h.request("media", audioDetails, overlayContents), true);
+  assert.equal(h.prompts.length, 1);
+  assert.equal(h.handlers.checkPermission(overlayContents, "microphone", "http://127.0.0.1:4567", { requestingUrl: overlayUrl }), true);
+});
+
+test("microphone requests require OS-level media access grant and do not cache OS denial", async () => {
+  let osStatus = "not-determined";
+  let osGranted = false;
+  let osAskCalls = 0;
+  const h = createHarness({
+    getSystemMicrophoneStatus: () => osStatus,
+    requestSystemMicrophoneAccess: async () => {
+      osAskCalls++;
+      if (osGranted) osStatus = "granted";
+      else osStatus = "denied";
+      return osGranted;
+    },
+  });
+  const details = { requestingUrl: `${studioOrigin}/studio`, mediaTypes: ["audio"] };
+
+  // User denying the app dialog must not trigger OS microphone prompt.
+  h.setPromptResponse(0);
+  assert.equal(await h.request("media", details), false);
+  assert.equal(osAskCalls, 0);
+
+  // User allowing while OS denies must reject and not cache the grant.
+  h.setPromptResponse(1);
+  osGranted = false;
+  assert.equal(await h.request("media", details), false);
+  assert.equal(osAskCalls, 1);
+  assert.equal(h.handlers.checkPermission(h.contents, "media", studioOrigin, details), false);
+
+  // When OS grants access, request succeeds and caches while OS remains granted.
+  osGranted = true;
+  assert.equal(await h.request("media", details), true);
+  assert.equal(osAskCalls, 2);
+  assert.equal(h.handlers.checkPermission(h.contents, "media", studioOrigin, details), true);
+
+  // If OS permission is later revoked, checkPermission stops reporting granted and request re-verifies OS access.
+  osStatus = "denied";
+  osGranted = false;
+  assert.equal(h.handlers.checkPermission(h.contents, "media", studioOrigin, details), false);
+  assert.equal(await h.request("microphone", { requestingUrl: `${studioOrigin}/other` }), false);
+  assert.equal(osAskCalls, 3);
+});
