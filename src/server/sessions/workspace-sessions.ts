@@ -540,10 +540,27 @@ export class WorkspaceSessions {
         if (delegated && !this.disposed && !runtime.closing) this.onSessionsChanged();
       });
       let lastStreamAt = 0;
+      let lastActivityTextLen = 0;
+      const emitAssistantActivity = (fullText: string) => {
+        if (!fullText || fullText.length <= lastActivityTextLen) return;
+        const sid = session.sessionManager.getSessionId();
+        // Emit overlapping 200-char sliding windows (max step 160) so downstream
+        // clause splitters never drop characters on bursts > 200 chars while
+        // captions still receive a readable recent preview.
+        while (lastActivityTextLen < fullText.length) {
+          const nextEnd = Math.min(fullText.length, lastActivityTextLen + 160);
+          const preview = fullText.slice(Math.max(0, nextEnd - 200), nextEnd);
+          lastActivityTextLen = nextEnd;
+          if (preview) this.onSessionActivity?.(sid, { type: "assistant_delta", textPreview: preview });
+        }
+      };
       const offChanged = bus.on(PLUGIN_CHANGED, () => publish({ type: "snapshot", session: this.snapshotOf(runtime) }));
       const offEvents = session.subscribe(event => {
         if (event.type === "turn_start") runtime.timings.onTurnStart();
-        if (event.type === "message_start" && event.message.role === "assistant") runtime.timings.onAssistantStart();
+        if (event.type === "message_start" && event.message.role === "assistant") {
+          lastActivityTextLen = 0;
+          runtime.timings.onAssistantStart();
+        }
         if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "toolResult")) runtime.timings.onUserOrToolMessageEnd();
         if (event.type === "message_end" && event.message.role === "assistant") runtime.timings.onAssistantEnd(event.message);
         if (event.type === "agent_settled") runtime.timings.onSettled();
@@ -624,6 +641,10 @@ export class WorkspaceSessions {
             publish({ type: "error", message: event.message.errorMessage ?? "Agent response failed", errorCode: "unexpected_error", errorId, inTranscript: true, ...runtime.operation });
             this.onSessionActivity?.(sid, { type: "error", errorCode: "agent_failed" });
           }
+          if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason !== "error") {
+            const fullText = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ");
+            emitAssistantActivity(fullText);
+          }
           if (event.type === "message_end" && event.message.role === "toolResult") tools.message(event.message, context);
           if (event.type === "agent_settled") {
             this.telemetry.breadcrumb("agent_end", context);
@@ -645,8 +666,8 @@ export class WorkspaceSessions {
           if (Date.now() - lastStreamAt >= 60) {
             lastStreamAt = Date.now();
             publish({ type: "stream", message: runtime.streaming });
-            const preview = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ").slice(-200);
-            if (preview) this.onSessionActivity?.(session.sessionManager.getSessionId(), { type: "assistant_delta", textPreview: preview });
+            const fullText = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ");
+            emitAssistantActivity(fullText);
           }
         }
         if (event.type === "agent_settled") this.scheduleQueued(runtime);
