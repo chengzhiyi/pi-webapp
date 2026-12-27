@@ -6,7 +6,7 @@ An open-source, local-first personal Agent workbench built on Pi. Add interactiv
 
 [简体中文](README.zh-CN.md) · [Get started](#get-started) · [Interactive plugins](#shape-your-workbench-with-interactive-plugins) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](website/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
 
-**Desktop test build 22:** [macOS Apple Silicon DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-arm64.dmg) · [Intel, Windows & Linux downloads](#desktop-downloads) · [SHA-256 checksums](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/SHA256SUMS). These are unsigned/unnotarized test packages. See [safe installation](docs/desktop-testing.md).
+**Desktop test build 24:** [Direct download page](https://pi.emath.top/desktop) · [macOS Apple Silicon DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) · [Intel, Windows & Linux downloads](#desktop-downloads) · [SHA-256 checksums](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS). These are unsigned/unnotarized test packages. See [safe installation](docs/desktop-testing.md).
 
 [![Pi workbench with project sessions, an agent conversation, and a highlighted file preview](assets/readme/workbench.png)](assets/readme/workbench.png)
 
@@ -110,6 +110,16 @@ Most Agent extensions only add headless tools behind a chat box. In **pi-webapp*
 
 **Optional plugin:** install and enable `@chengzhiyi/pi-docs` (**Docs**) in **Plugins → Official plugins**. Built on BlockNote/Tiptap; all assets bundle offline, not bundled or auto-installed, single-user local workspace tool. [Setup & workflow](website/en/docs.md).
 
+### 3D Companion: swappable local 3D voice companion overlay
+
+**Bring your own `.vrm`/`.glb` avatar → float transparently on desktop or in-page → talk with low-latency BYOK voice → watch live emotion & lip-sync.** Powered by MIT Three.js and generic host capabilities (`ui.overlay`, `session.events`, `voice.broker`), `@chengzhiyi/pi-companion` integrates cleanly with zero host special-casing:
+
+- **Zero-chrome floating overlay:** transparent click-through desktop companion window with global wake shortcut (`Alt+Space`), hover micro-dock, and compact popover for avatar import/switching and mini/compact/standard sizing (plus draggable in-page web overlay).
+- **Resilient dual-track voice:** connects via the host's zero-key loopback WebSocket relay for realtime voice (with `sessionResumption`/`goAway` auto-reconnect, mute, `< 10 ms` barge-in, response watchdog, and `dispatch_to_agent` background handoff), with streaming STT/TTS and local speech fallback.
+- **Explicit permissions & local credentials:** reuses BYOK model keys configured in `pi-webapp` strictly server-side; microphone capture begins only after explicit user action and permission grant.
+
+**Optional plugin:** discover and install compatible hosted v2 plugins (including `@chengzhiyi/pi-companion`) on demand from **Plugins → Discover**. Not bundled or auto-installed.
+
 ## Built-in workspace tools for engineering
 
 Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files**, **Terminal**, and **Git** panels (plus multi-tab **Web Preview** in the desktop app) for software engineering workflows—so inspecting files, reviewing diffs, and running tests stay right beside your conversation.
@@ -126,7 +136,7 @@ Alongside visual and creative plugins, **pi-webapp** ships with built-in **Files
 | Capability | What you can do |
 | --- | --- |
 | **Live personal Agent** | Send messages and image/file attachments; pause, steer, and continue tasks; switch models, thinking levels, and project folders before the first message; run Pi extension `/` commands and skills. Render Markdown, code, math, reasoning, and tool results in context. |
-| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, and install optional interactive plugins (**Excalidraw** diagrams, **OpenPencil** UI design, **Video** via OpenFilm, **Sheets** spreadsheets, **Docs** collaborative Markdown, **3D Stage** interactive Three.js scenes, and compatible third-party Web plugins). |
+| **Models, skills, and interactive plugins** | Configure BYOK providers and models, manage Pi packages/extensions/skills, toggle built-in Files, Terminal, and Git panels, install optional official plugins (**Excalidraw**, **OpenPencil**, **Video**, **Sheets**, **Docs**, **3D Stage**), or browse and install compatible npm hosted v2 plugins (such as **3D Companion**) via **Plugins → Discover**. |
 | **Session trees & multi-project workspaces** | Discover saved Pi sessions, nest subagent task histories, switch between independently running chats, and explore alternatives with native **`/tree` branch navigation** (bookmark labels, filters, rewind-and-edit, and docked Markdown preview). |
 | **Flexible co-creation layout** | Work in a unified 44px shell with a `Chat / Trajectory` switcher, split or fullscreen plugin canvases, a draggable floating message box in fullscreen, and multi-tab **Web Preview** in the desktop app. |
 | **Local files beside the conversation** | Browse the workspace, search by name or content (`?`), follow file links from chat, **edit and save Markdown/text/code directly** (with disk-conflict protection), preview images, and open items with system apps on macOS/Windows. |
@@ -175,16 +185,18 @@ Enter **`/web`** inside Pi. The browser stays synchronized with that terminal se
 
 ## Desktop downloads
 
-**Latest desktop test release: [pi 0.1.68 · build 22](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.68-b22).** Download the installer for your operating system and CPU:
+**Latest desktop test release: [pi 0.1.73 · build 24](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.73-b24)** (direct mirror: [pi.emath.top/desktop](https://pi.emath.top/desktop)). Download the installer for your operating system and CPU:
 
 | Platform | Download |
 | --- | --- |
-| **macOS · Apple Silicon (arm64)** | [Download DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-arm64.dmg) |
-| **macOS · Intel (x64)** | [Download DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-x64.dmg) |
-| **Windows · x64** | [Download EXE installer](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-win-x64.exe) |
-| **Linux · x64** | [Download AppImage](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-linux-x86_64.AppImage) |
+| **macOS · Apple Silicon (arm64)** | [Download DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) |
+| **macOS · Intel (x64)** | [Download DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-x64.dmg) |
+| **Windows · x64** | [Download EXE installer](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-win-x64.exe) |
+| **Linux · x64** | [Download AppImage](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-linux-x86_64.AppImage) |
 
-[All releases](https://github.com/chengzhiyi/pi-webapp/releases) · [SHA256SUMS](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/SHA256SUMS) · [Build/runtime metadata](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/desktop-release.json)
+[All releases](https://github.com/chengzhiyi/pi-webapp/releases) · [SHA256SUMS](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS) · [Build/runtime metadata](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/desktop-release.json)
+
+**Build 24 (bundles pi-webapp 0.1.73) highlights:** adds generic transparent desktop overlays (`ui.overlay`) with global wake shortcut and macOS audio-input permissions, zero-key loopback realtime voice relay (`voice.broker`), live `session.events` activity streaming, and unified npm plugin discovery. See the full [Changelog](website/en/changelog.md).
 
 **Build 12 fixes desktop quit responsiveness.** Quit confirmations focus the main window, closing a loading window no longer opens a blocking error alert, and a failed backend stop offers a desktop-only exit. Existing background services remain available.
 
@@ -197,7 +209,7 @@ Enter **`/web`** inside Pi. The browser stays synchronized with that terminal se
 The **pi** desktop app bundles Node and Pi—no separate runtime installation needed. It can reuse a compatible Web service, open the same service in your browser, and let you choose whether background tasks continue after closing the app. Bring your own model credentials, Git/SSH setup, and project toolchains.
 
 - **Install:** macOS: drag **pi.app** from the DMG into Applications. Windows: run the EXE installer. Linux: make the AppImage executable and run it; see the release notes for the FUSE alternative.
-- **Verify:** compare the installer with `SHA256SUMS` from the same release. Confirm **build 22** in **pi → 关于 pi (About pi)**. Quit the old desktop before replacing it; do not delete `~/.pi`.
+- **Verify:** compare the installer with `SHA256SUMS` from the same release. Confirm **build 24** in **pi → 关于 pi (About pi)**. Quit the old desktop before replacing it; do not delete `~/.pi`.
 - **Test-release limits:** these are opt-in prereleases, not publisher-signed stable distributions. macOS uses ad-hoc signatures without Apple notarization and may be blocked by Gatekeeper; follow the [macOS test installation guide](docs/desktop-testing.md) and stop if verification fails. Windows/Linux packages are unsigned. Never disable system security globally. Desktop shell updates require manual installation; business-package updates use the app's Settings. Windows ARM and Linux ARM are not included.
 
 ## Architecture highlights

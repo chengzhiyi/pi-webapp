@@ -4,6 +4,27 @@ What's new in each release, newest first. Check **Pi Settings → General** for 
 
 pi-webapp ships two ways. The npm package (the web launcher, and the service inside the desktop app) is published on every release, and **Update and restart** installs it in both; see [Updates](./updates). The desktop app gets a new installer build less often. Each entry below is either a desktop build or an npm release with notable changes, and lists everything since the entry before it. **Unreleased** is what the [preview channel](./updates#channels) has that no stable release has yet.
 
+## Unreleased {#unreleased}
+
+Ready on the `alpha` preview channel and queued for the next stable release:
+
+- **Desktop overlay autoplay & floating microphone prompt (`#271`).** Enabled non-gesture audio playback in the desktop shell and ensured overlay microphone permission dialogs stay visible even when the main window is in the background.
+- **Realtime voice relay keepalive & silence hallucination guard (`#271`).** Added RFC 6455 Ping/Pong keepalive and `setNoDelay` to the loopback WebSocket voice relay, plus a server-side PCM16 WAV near-silence gate and stricter anti-hallucination instructions for Gemini STT.
+- **Telemetry & test reliability fixes (`#269`, `#270`).** Classified `stopReason=error` as warning, filtered expected no-active-session noise, and fixed workspace asset test teardown races.
+
+## pi 0.1.73 · desktop build 24 · 2026-12-27 {#v0-1-73}
+
+Stable npm release and desktop test build 24. Install the service update with **Update and restart** in the web launcher or desktop app, or download build 24 on [Desktop app](./desktop).
+
+### Highlights
+
+- **Generic transparent overlays & realtime voice host foundation (`#255`, `#266`).** Added zero-intrusion Hosted v2 capabilities `ui.overlay` (transparent click-through desktop companion window with global wake shortcut and in-page web overlay), `session.events` (live sanitized session activity stream), and `voice.broker` (zero-key loopback WebSocket realtime relay with provider failover and streaming STT/TTS) powering plugins such as `@chengzhiyi/pi-companion`.
+- **Unified npm plugin discovery (`#265`, `#268`).** Refreshed Plugins into a minimalist two-tab Installed / Discover experience to search, inspect, and install compatible hosted v2 npm plugins on demand.
+
+### Improvements and fixes
+
+- **macOS microphone permissions & non-blocking overlay lifecycle.** Added macOS audio-input entitlement and OS permission checks, treated overlay mounts as non-authoring views so hot-reload and shutdown never hit `view_barrier`, and added a pause-updates guard for local desktop builds.
+
 ## pi 0.1.71 · 2026-12-26 {#v0-1-71}
 
 Stable npm release (with updated desktop installers when shell inputs change). Install it with **Update and restart** in the web launcher or desktop app, or download the latest desktop build on [Desktop app](./desktop).
