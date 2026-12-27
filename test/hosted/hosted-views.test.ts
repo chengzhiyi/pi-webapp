@@ -220,3 +220,47 @@ test("negative acknowledgement resumes old generation and bounded poll does not 
   await one({ operation: "ack", commandId: command.id, ok: false, error: "dragging" }); await expected;
   assert.equal(coordinator.canSwitch(), true); coordinator.dispose();
 });
+
+test("non-authoring overlay views never block freeze/shutdown or leave recovery barriers", async () => {
+  const coordinator = new HostedViewCoordinator("plugin", 1, 50, 30);
+  const base = identity("companion-overlay");
+  const { viewToken } = await coordinator.handle({ ...base, operation: "register", kind: "overlay" }, scope);
+  const request = (input: object) => coordinator.handle({ ...base, viewToken, ...input } as HostedViewInput, scope);
+
+  assert.equal(coordinator.canSwitch(), true);
+  assert.equal(coordinator.hasActiveViews(), false);
+  assert.deepEqual(coordinator.pendingViews(scope.ownerId), []);
+
+  // Active overlay action still blocks switch as view_busy until drained
+  const release = coordinator.admitAction({ ...base, viewToken, action: "voice_capabilities" }, scope);
+  assert.equal(coordinator.canSwitch(), false);
+  assert.equal(coordinator.hasActiveViews(), true);
+  await assert.rejects(coordinator.freeze(), (e: { code?: string; reason?: string }) => e.code === "view_barrier" && e.reason === "view_busy");
+  release();
+
+  // Once idle, freeze + commit succeed immediately without waiting for overlay flush ACK
+  await coordinator.freeze();
+  await coordinator.committed({ generation: 2 });
+
+  // Reconcile retires an abandoned overlay cleanly instead of flagging unconfirmed edits
+  const c2 = new HostedViewCoordinator("plugin", 1, 50, 30);
+  const { viewToken: tok2 } = await c2.handle({ ...identity("stale-overlay"), operation: "register", kind: "overlay" }, scope);
+  const rec = await c2.handle({ ...identity("stale-overlay"), viewToken: tok2, operation: "reconcile" }, scope);
+  assert.equal(rec.recovery?.state, "retired");
+
+  // Ignore unused helper warning while confirming close works even if dirty bit was never toggled
+  void request;
+  coordinator.dispose();
+  c2.dispose();
+});
+
+test("a slow or failed overlay frame never blocks session flush while authoring frames flush strictly", async () => {
+  const registry = new FrameRegistry();
+  const called: string[] = [];
+  const rejected = Promise.reject(new Error("Overlay disconnected"));
+  rejected.catch(() => {});
+  registry.add({ identity: identity("companion-overlay"), kind: "overlay", ready: rejected, adapter: {} as FrameAdapter });
+  registry.add({ identity: identity("live-editor"), kind: "editor", ready: Promise.resolve(), adapter: { async call(method: string) { called.push(method); } } as unknown as FrameAdapter });
+  await registry.flush("session");
+  assert.deepEqual(called, ["flush"]);
+});

@@ -36,17 +36,20 @@ export class HostedViewCoordinator {
   }
   /** Use only after the host's explicit undo-reset warning has been accepted. */
   allowImmediateReopen(accepted: boolean) { this.immediate = accepted; }
-  canSwitch = () => [...this.views.values()].every(view => view.kind === "controller"
+  private isNonAuthoring(kind: HostedMount["kind"]): boolean {
+    return kind === "controller" || kind === "overlay";
+  }
+  canSwitch = () => [...this.views.values()].every(view => this.isNonAuthoring(view.kind)
     ? !view.activeActions
     : this.switching ? view.frozen && !view.dirty && !view.busy
     : view.frozen || (!view.busy && (this.immediate || !["editor", "workspace"].includes(view.kind))));
-  /** True when nothing but in-flight work blocks a switch: a busy (saving) view or a running controller action. */
-  private blockedOnlyByWork = () => [...this.views.values()].every(view => view.kind === "controller" || view.kind === "overlay" || view.frozen || this.immediate || !["editor", "workspace"].includes(view.kind));
-  private authoringViews() { return [...this.views.values()].filter(view => view.kind !== "controller"); }
-  /** True when any open hosted editor/workspace, dirty/busy view, or active controller action exists. */
+  /** True when nothing but in-flight work blocks a switch: a busy (saving) view or a running non-authoring action. */
+  private blockedOnlyByWork = () => [...this.views.values()].every(view => this.isNonAuthoring(view.kind) || view.frozen || this.immediate || !["editor", "workspace"].includes(view.kind));
+  private authoringViews() { return [...this.views.values()].filter(view => !this.isNonAuthoring(view.kind)); }
+  /** True when any open hosted editor/workspace, dirty/busy view, or active non-authoring action exists. */
   hasActiveViews(): boolean {
     for (const view of this.views.values()) {
-      if (view.kind === "controller") {
+      if (this.isNonAuthoring(view.kind)) {
         if ((view.activeActions ?? 0) > 0) return true;
       } else if (view.dirty || view.busy || (view.activeActions ?? 0) > 0 || ["editor", "workspace"].includes(view.kind)) {
         return true;
@@ -98,7 +101,7 @@ export class HostedViewCoordinator {
     if (input.viewToken === undefined && input.mountId === undefined) return () => {}; // v1 trusted host actions
     const view = input.viewToken ? this.views.get(input.viewToken) : undefined;
     if (!view || view.identity.generation !== this.generation || input.generation !== view.identity.generation || input.mountId !== view.identity.mountId || input.sessionId !== view.identity.sessionId || scope.ownerId !== view.scope.ownerId || scope.workspaceId !== view.scope.workspaceId || scope.sessionId !== view.identity.sessionId) throw fail("Unknown or stale view action capability");
-    if (this.switching && view.kind === "controller") throw fail("Controller admission paused during plugin switching");
+    if (this.switching && this.isNonAuthoring(view.kind)) throw fail("Non-authoring view admission paused during plugin switching");
     view.initialized = true;
     view.activeActions = (view.activeActions ?? 0) + 1;
     return () => { view.activeActions!--; };
@@ -157,9 +160,9 @@ export class HostedViewCoordinator {
         return { viewToken: input.viewToken, commands: [], recovery: { state: "absent" } };
       }
       if (this.switching || view.activeActions) return { viewToken: view.token, commands: [], recovery: this.recovery(view, "active") };
-      if (view.kind === "controller") {
-        // A reviewed controller is a control plane with no user-editable local draft.
-        // Its server-side actions have drained; no save/flush ACK is manufactured.
+      if (this.isNonAuthoring(view.kind)) {
+        // Non-authoring planes (controllers and floating overlays) hold no user-editable local draft.
+        // Their server-side actions have drained; no save/flush ACK is manufactured.
         view.waiter?.(); this.views.delete(view.token); this.cancelledRegistrations.add(view.token);
         return { viewToken: view.token, commands: [], recovery: this.recovery(view, "retired") };
       }
@@ -211,7 +214,7 @@ export class HostedViewCoordinator {
         this.retire(view); break;
       case "close":
         if (view.activeActions) throw fail("View action still in flight");
-        if (view.kind !== "controller" && (view.dirty || view.busy) && !view.frozen) throw fail("Dirty view cannot close without a successful flush");
+        if (!this.isNonAuthoring(view.kind) && (view.dirty || view.busy) && !view.frozen) throw fail("Dirty view cannot close without a successful flush");
         if (this.barrier?.pending.has(view.token)) throw fail("View must acknowledge freeze before closing");
         this.retire(view); break;
       case "poll": {
