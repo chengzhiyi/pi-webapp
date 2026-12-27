@@ -43,8 +43,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
   const observedGeneration = useRef(generation);
   const alive = useRef(true);
   const refresh = async (explicit = true) => {
-    if (mutating.current || (explicit && locked.current)) { pendingRead.current = true; return; }
-    if (locked.current) return;
+    if (mutating.current || locked.current) { pendingRead.current = true; return; }
     locked.current = true;
     if (explicit) { setLoading(true); setError(""); setHostedReload(value => value + 1); }
     try { const next = await getPluginManagement(); if (alive.current && !mutating.current) setView(next); }
