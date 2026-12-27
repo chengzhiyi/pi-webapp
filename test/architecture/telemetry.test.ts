@@ -391,6 +391,7 @@ test("expected provider/session user validation errors are not captured as diagn
     },
   });
   const expectedValidationMessages = [
+    "没有活动会话",
     "该提供方没有已保存的认证",
     "请先切换当前使用的模型",
     "当前项目尚未受信任，无法修改项目设置",

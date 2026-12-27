@@ -551,3 +551,93 @@ test("session_shutdown drains pending workspace registration and clears the regi
     await rm(rootTwo, { recursive: true, force: true });
   }
 });
+
+test("TUI assistant stopReason=error reports warning-level telemetry and marks published error as reported", async () => {
+  const shared = (globalThis as Record<symbol, {
+    bridge: Bridge | null;
+    selected: "tui" | "sdk";
+    current: unknown;
+    tuiAgentError: boolean;
+    operation?: { requestId?: string; operationId?: string };
+  }>)[Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`)];
+
+  const handlers = new ExtensionHandlers();
+  piWeb({
+    events: createEventBus(),
+    registerTool() {},
+    on(event: string, handler: (event: unknown, ctx: unknown) => void) { return handlers.set(event, handler); },
+    getActiveTools: () => [],
+    setActiveTools() {},
+    getAllTools: () => [],
+    getCommands: () => [],
+    registerCommand() {},
+    getSessionName: () => undefined,
+    sendUserMessage() {},
+  } as unknown as ExtensionAPI, async () => true);
+
+  const reported: Array<{ cause: unknown; context?: Record<string, unknown> }> = [];
+  const published: Array<Record<string, unknown>> = [];
+  const prevBridge = shared.bridge;
+  const prevSelected = shared.selected;
+  const prevCurrent = shared.current;
+  const prevOp = shared.operation;
+  const prevTuiAgentError = shared.tuiAgentError;
+
+  const ctx = {
+    cwd: process.cwd(),
+    model: { provider: "google-vertex", id: "gemini-3.8-flash" },
+    thinkingLevel: "medium",
+    sessionManager: {
+      getSessionId: () => "tui-error-session",
+      getSessionName: () => undefined,
+      getBranch: () => [],
+    },
+    isIdle: () => true,
+    isProjectTrusted: () => true,
+    getContextUsage: () => undefined,
+    ui: { notify() {}, setStatus() {} },
+  } as unknown as ExtensionCommandContext;
+
+  try {
+    shared.selected = "tui";
+    shared.current = ctx;
+    shared.operation = { requestId: "req-1", operationId: "op-1" };
+    shared.tuiAgentError = false;
+    shared.bridge = {
+      url: "http://127.0.0.1:0",
+      publish(event: Record<string, unknown>) { published.push(event); },
+      breadcrumb() {},
+      reportError(cause: unknown, context?: Record<string, unknown>) {
+        reported.push({ cause, context });
+        return undefined;
+      },
+      async close() {},
+    } as unknown as Bridge;
+
+    await handlers.get("message_end")?.({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "Provider rate limit exceeded",
+        content: [],
+        timestamp: Date.now(),
+      },
+    }, ctx);
+
+    assert.equal(shared.tuiAgentError, true);
+    assert.equal(reported.length, 1);
+    assert.equal(reported[0]?.context?.level, "warning");
+    assert.equal(reported[0]?.context?.code, "agent_failed");
+    const errEvent = published.find((e) => e.type === "error");
+    assert.ok(errEvent, "expected published TUI error event");
+    assert.equal(errEvent?.errorReported, true);
+    assert.equal(errEvent?.inTranscript, true);
+  } finally {
+    shared.bridge = prevBridge;
+    shared.selected = prevSelected;
+    shared.current = prevCurrent;
+    shared.operation = prevOp;
+    shared.tuiAgentError = prevTuiAgentError;
+  }
+});

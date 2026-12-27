@@ -636,9 +636,9 @@ export class WorkspaceSessions {
           if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "error") {
             runtime.agentErrorReported = true;
             const network = runtime.networkDiagnostic;
-            const errorId = this.reportError(new Error("Agent response failed"), { ...runtime.operation, stage: "agent", code: "agent_failed", piVersion: VERSION,
+            const errorId = this.reportError(new Error("Agent response failed"), { ...runtime.operation, stage: "agent", code: "agent_failed", level: "warning", piVersion: VERSION,
               ...(network ? { networkKind: network.kind, networkStage: network.stage, causeCodes: network.causes.flatMap(cause => cause.code ? [cause.code] : []).join(","), requestId: network.requestId } : {}) }) ?? network?.errorId;
-            publish({ type: "error", message: event.message.errorMessage ?? "Agent response failed", errorCode: "unexpected_error", errorId, inTranscript: true, ...runtime.operation });
+            publish({ type: "error", message: event.message.errorMessage ?? "Agent response failed", errorCode: "unexpected_error", errorId, errorReported: true, inTranscript: true, ...runtime.operation });
             this.onSessionActivity?.(sid, { type: "error", errorCode: "agent_failed" });
           }
           if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason !== "error") {
