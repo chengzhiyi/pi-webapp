@@ -6,7 +6,7 @@
 
 [English](README.md) · [快速开始](#快速开始) · [交互式插件](#用交互式插件组装你的工作台) · [下载桌面端](#桌面端下载) · [项目架构](#技术架构亮点) · [使用指南](website/zh/getting-started.md) · [npm](https://www.npmjs.com/package/pi-webapp)
 
-**桌面测试版 build 22：** [macOS Apple 芯片 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-arm64.dmg) · [Intel、Windows 与 Linux 下载](#桌面端下载) · [SHA-256 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/SHA256SUMS)。测试包未签名或未公证，详见[安全安装说明](docs/desktop-testing.md)。
+**桌面测试版 build 24：** [官方直连下载页](https://pi.emath.top/zh/desktop) · [macOS Apple 芯片 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) · [Intel、Windows 与 Linux 下载](#桌面端下载) · [SHA-256 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS)。测试包未签名或未公证，详见[安全安装说明](docs/desktop-testing.md)。
 
 [![Pi 工作台：左侧项目会话，中间 Agent 对话，右侧本地文件预览](assets/readme/workbench.png)](assets/readme/workbench.png)
 
@@ -110,6 +110,16 @@ npx pi-webapp
 
 **可选插件：** 在「**插件 → 官方插件**」中安装并启用 `@chengzhiyi/pi-docs`（**Docs**）。基于 BlockNote/Tiptap 构建，资源完全离线随包打包；不随宿主内置或自动安装，单人本地工作区工具。[安装与使用指南](website/zh/docs.md)。
 
+### 3D Companion：可换形象的本地 3D 悬浮语音搭档
+
+**支持 `.vrm`/`.glb` 自定义形象 → 桌面透明悬浮窗或页内浮窗 → 复用已有模型凭据低延迟语音对讲 → 随 Agent 状态驱动情绪与口型。** 基于 MIT Three.js 与通用宿主能力（`ui.overlay`、`session.events`、`voice.broker`）构建（`@chengzhiyi/pi-companion`），不修改宿主核心、零特判接入：
+
+- **零打扰悬浮交互：** 桌面端支持透明点击穿透浮窗、`Alt+Space` 全局唤起、悬停微工具栏与快捷弹窗（更换形象、小/中/大尺寸切换）；浏览器端支持可拖拽页内浮窗。
+- **双轨语音与容错自愈：** 优先通过本机零密钥 Loopback WebSocket 中继连接实时语音（支持 `sessionResumption`/`goAway` 断线自动重连、静音、`<10ms` 打断与 `dispatch_to_agent` 派发后台任务），并在不支持实时通道时自动降级为流式识别/合成与系统语音回退。
+- **按需授权与隐私边界：** 复用 `pi-webapp` 已配置的自备模型凭据（BYOK），原始 API Key 始终留在本地宿主不暴露给插件；仅在你主动发起语音并授权麦克风后采集音频。
+
+**可选插件：** 在「**插件 → 发现**」中可按包名发现并按需安装托管 v2 社区/官方插件（含 `@chengzhiyi/pi-companion`）。不随宿主内置或自动安装。
+
 ## 内置软件工程工作流
 
 除了交互式创作插件，**pi-webapp** 也内置了 **文件**、**终端** 与 **Git** 面板（桌面端另有内置多标签 **网页预览**），覆盖软件研发闭环——看文件、审差异、跑测试都可以直接留在对话旁边完成。
@@ -126,7 +136,7 @@ npx pi-webapp
 | 能力 | 你可以做什么 |
 | --- | --- |
 | **实时个人 Agent 对话** | 发送消息与图片/文件附件，暂停、插话引导（Steer）与继续任务；在首条消息前切换工作区目录、模型及思考级别，使用 Pi 扩展 `/` 命令与技能；在上下文中阅读 Markdown、代码、数学公式、推理和工具结果。 |
-| **模型、技能与交互式插件** | 配置自备模型（BYOK）与提供方，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；按需安装官方交互式插件（**Excalidraw** 图表、**OpenPencil** UI 设计、**Video** OpenFilm 视频、**Sheets** 电子表格、**Docs** 协作文档、**3D Stage** 交互式 Three.js 3D 舞台），兼容的第三方 Web 插件也可贡献完整界面。 |
+| **模型、技能与交互式插件** | 配置自备模型（BYOK）与提供方，管理 Pi 软件包/扩展/技能，启停内置文件、终端与 Git；按需安装官方交互式插件（**Excalidraw** 图表、**OpenPencil** UI 设计、**Video** OpenFilm 视频、**Sheets** 电子表格、**Docs** 协作文档、**3D Stage** 交互式 Three.js 3D 舞台）或在「**插件 → 发现**」检索安装兼容的 npm 托管 v2 插件（如 **3D Companion** 悬浮语音搭档）。 |
 | **会话树与多项目工作区** | 发现已有 Pi 会话、嵌套展示子代理任务历史、在独立运行的聊天之间切换，并用原生的 **`/tree` 会话分支树**探索不同创意路径（带书签标签、过滤、回溯编辑和停靠式 Markdown 预览）。 |
 | **灵活的共创工作台布局** | 统一的 44px 无边框外壳与 `对话 / 轨迹` 切换控件，支持分栏、全屏画布与可拖拽悬浮输入框；桌面端内置多标签 **网页预览**，全屏专注时也能随时唤出对话。 |
 | **对话旁的本地文件浏览与编辑** | 浏览工作区目录、按文件名或 `?` 全文搜索、点击聊天路径直达文件，**直接编辑并保存 Markdown/文本/代码**（含磁盘冲突保护）、预览图片，并在 macOS/Windows 上用系统应用打开。 |
@@ -175,16 +185,18 @@ pi
 
 ## 桌面端下载
 
-**最新桌面测试版：[pi 0.1.68 · build 22](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.68-b22)。** 请按系统与芯片选择安装包：
+**最新桌面测试版：[pi 0.1.73 · build 24](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.73-b24)**（国内推荐通过[官方直连下载页](https://pi.emath.top/zh/desktop)下载）。请按系统与芯片选择安装包：
 
 | 平台 | 下载 |
 | --- | --- |
-| **macOS · Apple 芯片（arm64）** | [下载 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-arm64.dmg) |
-| **macOS · Intel（x64）** | [下载 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-mac-x64.dmg) |
-| **Windows · x64** | [下载 EXE 安装包](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-win-x64.exe) |
-| **Linux · x64** | [下载 AppImage](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/pi-0.1.68-desktop.22-linux-x86_64.AppImage) |
+| **macOS · Apple 芯片（arm64）** | [下载 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) |
+| **macOS · Intel（x64）** | [下载 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-x64.dmg) |
+| **Windows · x64** | [下载 EXE 安装包](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-win-x64.exe) |
+| **Linux · x64** | [下载 AppImage](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-linux-x86_64.AppImage) |
 
-[全部版本](https://github.com/chengzhiyi/pi-webapp/releases) · [SHA256SUMS 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/SHA256SUMS) · [构建与运行时信息](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.68-b22/desktop-release.json)
+[全部版本](https://github.com/chengzhiyi/pi-webapp/releases) · [SHA256SUMS 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS) · [构建与运行时信息](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/desktop-release.json)
+
+**build 24（内置 pi-webapp 0.1.73）亮点：** 新增通用桌面透明悬浮窗（`ui.overlay`）、全局唤醒快捷键与 macOS 音频输入权限支持，配套零密钥 Loopback 实时语音中继（`voice.broker`）、实时会话活动事件流（`session.events`）以及统一 npm 插件发现卡片界面。完整版本变更见 [更新日志](website/zh/changelog.md)。
 
 **build 12 修复桌面退出无响应。** 退出确认会显示在主窗口前方；加载中关闭不再弹出阻塞警告；后台停止失败时可以选择“仅退出桌面”。已有后台服务和任务可继续运行。
 
@@ -197,7 +209,7 @@ pi
 桌面应用名为 **pi**，自带 Node 和 Pi，无需另装运行时。支持复用兼容的 Web 服务、在浏览器中打开同一服务，以及退出时选择是否保留后台任务。模型凭据、Git/SSH 配置和项目工具链仍需自行准备。
 
 - **安装：** macOS 从 DMG 将 **pi.app** 拖入“应用程序”；Windows 运行 EXE；Linux 为 AppImage 添加执行权限后运行，不支持 FUSE 时可参考该版本发布说明中的替代方式。
-- **核对：** 对照同一 Release 的 `SHA256SUMS` 校验安装包，在「pi → 关于 pi」确认 **build 22**。替换前先退出旧桌面，不要删除 `~/.pi`。
+- **核对：** 对照同一 Release 的 `SHA256SUMS` 校验安装包，在「pi → 关于 pi」确认 **build 24**。替换前先退出旧桌面，不要删除 `~/.pi`。
 - **测试版边界：** 当前为自愿参与的预发布测试包，不是具有发布者签名的稳定发行版。macOS 使用 ad-hoc 临时签名、未经过 Apple 公证，可能被 Gatekeeper 拦截；请按 [macOS 测试安装说明](docs/desktop-testing.md)核验，失败就停止。Windows/Linux 安装包未签名。不要全局关闭系统安全保护。桌面外壳更新仍需手动安装，业务包更新在应用设置中进行；暂不包含 Windows ARM 和 Linux ARM。
 
 ## 技术架构亮点

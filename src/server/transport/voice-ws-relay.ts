@@ -15,10 +15,13 @@ export interface VoiceWsRelayOptions {
   consumeTicket(ticket: string): VoiceRelayTarget | null;
   /** Optional factory for tests (defaults to Node built-in global WebSocket). */
   createUpstreamWs?(url: string): WebSocket;
+  /** Periodic RFC 6455 Ping interval (ms) to detect dead/half-open loopback clients; 0 disables. Defaults to 25s. */
+  keepaliveIntervalMs?: number;
 }
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 25_000;
 export const VOICE_REALTIME_WS_PATH = "/api/hosted-voice/realtime";
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
@@ -84,6 +87,9 @@ export function installVoiceWsRelay(server: Server, options: VoiceWsRelayOptions
     }
 
     const accept = createHash("sha1").update(wsKey + WS_GUID).digest("base64");
+    if ("setNoDelay" in socket && typeof (socket as { setNoDelay?: (v: boolean) => void }).setNoDelay === "function") {
+      (socket as { setNoDelay: (v: boolean) => void }).setNoDelay(true);
+    }
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
@@ -94,10 +100,17 @@ export function installVoiceWsRelay(server: Server, options: VoiceWsRelayOptions
       : createEnvironmentWebSocket(target.upstreamUrl);
 
     const pendingToUpstream: Array<string | ArrayBuffer> = [];
+    const keepaliveMs = options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS;
+    let missedPongs = 0;
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
     let closed = false;
     const teardown = (code?: number, reason?: string) => {
       if (closed) return;
       closed = true;
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
       activeSockets.delete(socket);
       try {
         if (!socket.destroyed && code !== undefined) {
@@ -111,6 +124,23 @@ export function installVoiceWsRelay(server: Server, options: VoiceWsRelayOptions
       try { socket.destroy(); } catch { /* ignore */ }
       try { if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) upstream.close(); } catch { /* ignore */ }
     };
+
+    if (keepaliveMs > 0) {
+      keepaliveTimer = setInterval(() => {
+        if (closed || socket.destroyed) { teardown(); return; }
+        if (missedPongs >= 2) {
+          teardown(1001, "Client keepalive timeout");
+          return;
+        }
+        missedPongs++;
+        try {
+          socket.write(encodeWsFrame(0x9, Buffer.alloc(0)));
+        } catch {
+          teardown(1011, "Keepalive ping error");
+        }
+      }, keepaliveMs);
+      keepaliveTimer.unref?.();
+    }
 
     upstream.addEventListener("open", () => {
       while (pendingToUpstream.length && !closed) {
@@ -190,6 +220,7 @@ export function installVoiceWsRelay(server: Server, options: VoiceWsRelayOptions
     };
 
     socket.on("data", (chunk: Buffer) => {
+      missedPongs = 0;
       rxBuf = rxBuf.length ? Buffer.concat([rxBuf, chunk]) : chunk;
       pumpClientFrames();
     });

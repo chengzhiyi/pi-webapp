@@ -93,6 +93,7 @@ export function createLocalPermissionHandlers({
     if (LOCAL_AUTO_PERMISSIONS.has(permission)) { callback(true); return; }
     if (!isAudioOnlyMediaRequest(permission, details) || !showMessageBox) { callback(false); return; }
     const origin = new URL(candidate).origin;
+    const isOverlay = Boolean(getOverlayContents?.() && contents === getOverlayContents());
     if (grantedAudioOrigins.has(origin)) {
       if (hasSystemMicrophoneAccess()) { callback(true); return; }
       grantedAudioOrigins.delete(origin);
@@ -108,7 +109,7 @@ export function createLocalPermissionHandlers({
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-      })).then(async answer => {
+      }, { isOverlay })).then(async answer => {
         if (answer?.response !== 1 || getBackendUrl() !== backendUrl) return false;
         const osAllowed = requestSystemMicrophoneAccess
           ? Boolean(await requestSystemMicrophoneAccess())

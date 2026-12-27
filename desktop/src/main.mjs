@@ -31,6 +31,8 @@ if (!app.commandLine.hasSwitch("user-data-dir")) {
   app.setPath("userData", profile);
 }
 app.setName(appName);
+// Allow desktop companion overlay (woken by global shortcut or tap debounce) to resume AudioContext without hanging.
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 const locked = app.requestSingleInstanceLock();
 let window;
 let webPreview;
@@ -321,7 +323,7 @@ else {
     getExpectedContents: () => window?.webContents,
     getOverlayContents: () => desktopOverlay?.contents,
     getBackendUrl: () => quitting || handingOff || resetting ? undefined : backendUrl,
-    showMessageBox: options => quitting ? Promise.resolve({ response: 0 }) : showQuitMessage(options),
+    showMessageBox: (options, context) => quitting ? Promise.resolve({ response: 0 }) : (context?.isOverlay ? dialog.showMessageBox(options) : showQuitMessage(options)),
     getSystemMicrophoneStatus: process.platform === "darwin"
       ? () => systemPreferences.getMediaAccessStatus("microphone")
       : undefined,

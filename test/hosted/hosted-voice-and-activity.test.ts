@@ -481,3 +481,162 @@ test("VoiceBrokerService mintRealtimeSession falls back across ready realtime pr
   assert.equal(ticket.provider, "openai");
   assert.equal(ticket.token, "ek_backup_openai");
 });
+
+test("VoiceBrokerService Google STT passes language/anti-hallucination instructions and normalizes silence placeholders to empty", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const replies = ["[silence]", "(inaudible)", "  ", "打开今天的会议纪要"];
+  let idx = 0;
+
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { google: "AIza-GOOGLE-STT-KEY" } }),
+    resolveGcloudAdc: async () => null,
+    fetch: async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      const text = replies[idx++] ?? "";
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), { status: 200 });
+    },
+  });
+
+  const payload = { audioBase64: Buffer.from("RIFF").toString("base64"), mimeType: "audio/wav", language: "zh" };
+  assert.equal((await voice.transcribe(payload)).text, "");
+  assert.equal((await voice.transcribe(payload)).text, "");
+  assert.equal((await voice.transcribe(payload)).text, "");
+  assert.equal((await voice.transcribe(payload)).text, "打开今天的会议纪要");
+
+  const firstBody = bodies[0] as {
+    contents?: Array<{ parts?: Array<{ text?: string }> }>;
+    generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+  };
+  const promptText = firstBody.contents?.[0]?.parts?.[0]?.text ?? "";
+  assert.match(promptText, /NO_SPEECH|empty/i, "prompt must instruct empty/sentinel output on silence/noise");
+  assert.match(promptText, /\bzh\b/i, "prompt must include expected language hint");
+  assert.equal(firstBody.generationConfig?.thinkingConfig?.thinkingBudget, 0, "STT should disable thinking budget");
+});
+
+test("VoiceBrokerService short-circuits near-silent PCM16 WAV without calling upstream STT to prevent hallucinations", async () => {
+  let fetchCalled = 0;
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { google: "AIza-GOOGLE-STT-KEY" } }),
+    resolveGcloudAdc: async () => null,
+    fetch: async () => {
+      fetchCalled++;
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "I'm sorry." }] } }] }), { status: 200 });
+    },
+  });
+
+  // Build 1s 16kHz mono PCM16 WAV containing only low background noise (peak ~0.003)
+  const dataBytes = 32000;
+  const silentWav = Buffer.alloc(44 + dataBytes);
+  silentWav.write("RIFF", 0);
+  silentWav.writeUInt32LE(36 + dataBytes, 4);
+  silentWav.write("WAVEfmt ", 8);
+  silentWav.writeUInt32LE(16, 16);
+  silentWav.writeUInt16LE(1, 20);
+  silentWav.writeUInt16LE(1, 22);
+  silentWav.writeUInt32LE(16000, 24);
+  silentWav.writeUInt32LE(32000, 28);
+  silentWav.writeUInt16LE(2, 32);
+  silentWav.writeUInt16LE(16, 34);
+  silentWav.write("data", 36);
+  silentWav.writeUInt32LE(dataBytes, 40);
+  for (let i = 44; i < silentWav.length; i += 2) {
+    silentWav.writeInt16LE(40 * ((i % 4 === 0) ? 1 : -1), i);
+  }
+
+  const res = await voice.transcribe({ audioBase64: silentWav.toString("base64"), mimeType: "audio/wav", language: "zh" });
+  assert.equal(res.text, "", "near-silent WAV must return empty transcript");
+  assert.equal(fetchCalled, 0, "near-silent WAV must not hit upstream STT model");
+
+  // Build WAV with real speech-level signal (amplitude ~3500 => ~0.107): MUST call upstream STT
+  const speechWav = Buffer.from(silentWav);
+  for (let i = 44; i < speechWav.length; i += 2) {
+    speechWav.writeInt16LE(Math.round(Math.sin(i * 0.08) * 3500), i);
+  }
+  const speechRes = await voice.transcribe({ audioBase64: speechWav.toString("base64"), mimeType: "audio/wav", language: "zh" });
+  assert.equal(fetchCalled, 1, "speech-level WAV must reach upstream STT");
+  assert.equal(speechRes.text, "I'm sorry.");
+});
+
+test("installVoiceWsRelay sends keepalive pings and tears down dead clients that stop answering pongs", async () => {
+  const server = createServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const origin = `http://127.0.0.1:${port}`;
+
+  const voice = new VoiceBrokerService({
+    getModelRuntime: async () => makeFakeModelRuntime({ keys: { google: "AIza-KEEPALIVE-KEY" } }),
+    resolveGcloudAdc: async () => null,
+    getLoopbackOrigin: () => origin,
+  });
+
+  let upstreamClosed = false;
+  const disposeRelay = installVoiceWsRelay(server, {
+    getExpectedOrigin: () => origin,
+    consumeTicket: ticket => voice.consumeRelayTicket(ticket),
+    keepaliveIntervalMs: 30,
+    createUpstreamWs: () => {
+      const listeners = new Map<string, Set<(ev: unknown) => void>>();
+      const emit = (type: string, ev: unknown) => { for (const fn of listeners.get(type) ?? []) fn(ev); };
+      const fake = {
+        readyState: WebSocket.CONNECTING as number,
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          let set = listeners.get(type);
+          if (!set) { set = new Set(); listeners.set(type, set); }
+          set.add(fn);
+        },
+        send() {},
+        close() {
+          upstreamClosed = true;
+          fake.readyState = WebSocket.CLOSED;
+          emit("close", { code: 1000, reason: "" });
+        },
+      };
+      setImmediate(() => { fake.readyState = WebSocket.OPEN; emit("open", {}); });
+      return fake as unknown as WebSocket;
+    },
+  });
+
+  try {
+    const session = await voice.mintRealtimeSession({ provider: "google" });
+    // Connect raw TCP WebSocket client that intentionally never answers Ping frames
+    const raw = connect(port, "127.0.0.1");
+    await once(raw, "connect");
+    const wsKey = Buffer.from("0123456789abcdef").toString("base64");
+    raw.write(
+      `GET /api/hosted-voice/realtime?ticket=${encodeURIComponent(session.token)} HTTP/1.1\r\n` +
+      `Host: 127.0.0.1:${port}\r\n` +
+      `Origin: ${origin}\r\n` +
+      `Upgrade: websocket\r\n` +
+      `Connection: Upgrade\r\n` +
+      `Sec-WebSocket-Key: ${wsKey}\r\n` +
+      `Sec-WebSocket-Version: 13\r\n\r\n`,
+    );
+
+    let sawPing = false;
+    let headersDone = false;
+    let buf = Buffer.alloc(0);
+    const closedPromise = once(raw, "close");
+    raw.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!headersDone) {
+        const idx = buf.indexOf("\r\n\r\n");
+        if (idx < 0) return;
+        headersDone = true;
+        buf = buf.subarray(idx + 4);
+      }
+      if (buf.length >= 2 && (buf[0]! & 0x0f) === 0x9) {
+        sawPing = true;
+      }
+    });
+
+    await Promise.race([
+      closedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("dead client was not torn down by keepalive")), 1000)),
+    ]);
+    assert.equal(sawPing, true, "relay must send WebSocket ping frames");
+    assert.equal(upstreamClosed, true, "relay must close upstream WS when dead client misses pongs");
+  } finally {
+    disposeRelay();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

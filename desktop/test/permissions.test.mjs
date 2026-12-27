@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createLocalPermissionHandlers, isTrustedLocalLoopback } from "../src/app/permissions.mjs";
 
 const backendUrl = `http://127.0.0.1:4567/#${"a".repeat(32)}`;
@@ -10,6 +11,7 @@ function createHarness(overrides = {}) {
   let destroyed = false;
   let mainUrl = backendUrl;
   const prompts = [];
+  const promptContexts = [];
   let promptResponse = 0;
   const contents = {
     isDestroyed: () => destroyed,
@@ -18,8 +20,9 @@ function createHarness(overrides = {}) {
   const handlers = createLocalPermissionHandlers({
     getExpectedContents: () => contents,
     getBackendUrl: () => currentBackendUrl,
-    showMessageBox: async options => {
+    showMessageBox: async (options, context) => {
       prompts.push(options);
+      promptContexts.push(context);
       return { response: promptResponse };
     },
     ...overrides,
@@ -30,6 +33,7 @@ function createHarness(overrides = {}) {
     contents,
     handlers,
     prompts,
+    promptContexts,
     request,
     setBackendUrl: value => { currentBackendUrl = value; },
     setDestroyed: value => { destroyed = value; },
@@ -143,6 +147,7 @@ test("trusted desktop companion overlay window shares strict loopback audio-only
   h.setPromptResponse(1);
   assert.equal(await h.request("media", audioDetails, overlayContents), true);
   assert.equal(h.prompts.length, 1);
+  assert.deepEqual(h.promptContexts[0], { isOverlay: true });
   assert.equal(h.handlers.checkPermission(overlayContents, "microphone", "http://127.0.0.1:4567", { requestingUrl: overlayUrl }), true);
 });
 
@@ -185,4 +190,10 @@ test("microphone requests require OS-level media access grant and do not cache O
   assert.equal(h.handlers.checkPermission(h.contents, "media", studioOrigin, details), false);
   assert.equal(await h.request("microphone", { requestingUrl: `${studioOrigin}/other` }), false);
   assert.equal(osAskCalls, 3);
+});
+
+test("desktop main enables non-gesture audio playback and avoids hiding overlay mic prompts on background main window", async () => {
+  const mainSource = await readFile(new URL("../src/main.mjs", import.meta.url), "utf8");
+  assert.match(mainSource, /appendSwitch\(["']autoplay-policy["'],\s*["']no-user-gesture-required["']\)/);
+  assert.match(mainSource, /context\?\.isOverlay\s*\?\s*dialog\.showMessageBox\(options\)/);
 });
