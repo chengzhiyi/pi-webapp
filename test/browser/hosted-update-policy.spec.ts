@@ -25,7 +25,7 @@ test("independent plugin check/update and compatible host synchronization preser
     await page.goto(bridge.url);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]"); await expect(panel).toBeVisible();
-    await panel.getByRole("button", { name: "Excalidraw (Official)", exact: true }).click();
+    await panel.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(panel).toContainText("Compatible plugins update independently");
     await expect(panel.getByRole("combobox")).toHaveCount(0);
     await panel.getByRole("button", { name: "Check updates", exact: true }).click();
