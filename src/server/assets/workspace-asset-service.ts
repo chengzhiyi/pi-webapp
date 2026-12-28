@@ -141,12 +141,18 @@ export class WorkspaceAssetService {
   private readonly maxIndexFileBytes: number;
   private readonly remoteCasRoot?: string;
   private peerAdapter?: PeerAdapterContract;
+  private readonly fileHashCache = new Map<string, { ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; sha256: string }>();
+  private scanStats = { hashHits: 0, hashMisses: 0 };
 
   constructor(options: WorkspaceAssetServiceOptions = {}) {
     this.maxCasBytes = options.maxCasBytes ?? DEFAULT_MAX_CAS_BYTES;
     this.maxIndexFileBytes = options.maxIndexFileBytes ?? DEFAULT_MAX_INDEX_FILE_BYTES;
     this.remoteCasRoot = options.remoteCasRoot;
     this.peerAdapter = options.peerAdapter;
+  }
+
+  getScanStats(): { hashHits: number; hashMisses: number; cacheSize: number } {
+    return { ...this.scanStats, cacheSize: this.fileHashCache.size };
   }
 
   get hasRemoteCas(): boolean {
@@ -473,14 +479,15 @@ export class WorkspaceAssetService {
       for (const name of names) {
         if (name.startsWith(".") || SKIP_DIRS.has(name)) continue;
         const full = join(dir, name);
-        const info = await lstat(full).catch(() => null);
+        const info = await lstat(full, { bigint: true }).catch(() => null);
         if (!info || info.isSymbolicLink()) continue;
         if (info.isDirectory()) {
           if (depth < MAX_SCAN_DEPTH) queue.push({ dir: full, depth: depth + 1 });
           else truncated = true;
           continue;
         }
-        if (!info.isFile() || info.size > this.maxIndexFileBytes) continue;
+        const fileSize = Number(info.size);
+        if (!info.isFile() || fileSize > this.maxIndexFileBytes) continue;
         const rel = relative(root, full).split(sep).join("/");
         if (rel === MANIFEST_REL_PATH) continue;
         if (discovered.size >= MAX_SCAN_ENTRIES) {
@@ -489,12 +496,39 @@ export class WorkspaceAssetService {
         }
         discovered.add(rel);
         const prev = existingByPath.get(rel);
-        const hashed = await this.hashFileContentUnlocked(full, info.size).catch(() => null);
+        const cached = this.fileHashCache.get(full);
+        let hashed: { sha256: string; bytes: number } | null;
+        if (
+          cached
+          && cached.ino === info.ino
+          && cached.size === info.size
+          && cached.mtimeNs === info.mtimeNs
+          && cached.ctimeNs === info.ctimeNs
+        ) {
+          this.scanStats.hashHits++;
+          hashed = { sha256: cached.sha256, bytes: fileSize };
+        } else {
+          this.scanStats.hashMisses++;
+          hashed = await this.hashFileContentUnlocked(full, fileSize).catch(() => null);
+          if (hashed) {
+            if (this.fileHashCache.size >= 10_000) {
+              const oldestKey = this.fileHashCache.keys().next().value;
+              if (oldestKey !== undefined) this.fileHashCache.delete(oldestKey);
+            }
+            this.fileHashCache.set(full, {
+              ino: info.ino,
+              size: info.size,
+              mtimeNs: info.mtimeNs,
+              ctimeNs: info.ctimeNs,
+              sha256: hashed.sha256,
+            });
+          }
+        }
         if (!hashed) continue;
         if (prev && prev.origin.kind === "local" && prev.bytes === hashed.bytes && prev.sha256 === hashed.sha256) {
           continue;
         }
-        const mtimeMs = Math.round(info.mtimeMs);
+        const mtimeMs = Math.round(Number(info.mtimeNs / 1_000_000n));
         const ext = extname(rel).toLowerCase();
         const entry: WorkspaceAssetEntry = {
           assetId: prev?.assetId ?? deriveAssetId(rel),

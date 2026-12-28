@@ -17,6 +17,9 @@ export interface UnconfirmedView extends HostedViewIdentity {
 const key = "pi:hosted:unconfirmed-views:v1";
 const recordPrefix = "pi:hosted:unconfirmed-view:v1:";
 const retiredPrefix = "pi:hosted:retired-view:v1:";
+/** Keep recent retired tombstones to fence concurrent cross-window writers, while preventing unbounded localStorage growth. */
+const MAX_RETIRED_RECORDS = 64;
+const RETIRED_TTL_MS = 24 * 60 * 60 * 1000;
 let problem = "";
 const unreadable = () => { problem = "View recovery journal could not be read. Its original data has been retained."; };
 const unstored = () => { problem = "View recovery journal could not be stored. Keep this page open and download local drafts."; };
@@ -67,23 +70,69 @@ const sessionRecords = loadSession();
 // Only tokens belonging to this top-level browsing session may be automatically
 // cancelled before initialization. Never adopt foreign tokens on the next reload.
 const ownTokens = new Set(sessionRecords.map(record => record.viewToken));
+function pruneRetiredRecords(preserveToken?: string): void {
+  if (typeof localStorage === "undefined") return;
+  const retired: Array<{ token: string; createdAt: number }> = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const storedKey = localStorage.key(index);
+    if (!storedKey?.startsWith(retiredPrefix)) continue;
+    const token = storedKey.slice(retiredPrefix.length);
+    if (!token) continue;
+    let createdAt = 0;
+    const raw = localStorage.getItem(recordPrefix + token);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { createdAt?: unknown };
+        if (typeof parsed?.createdAt === "number" && Number.isFinite(parsed.createdAt)) {
+          createdAt = parsed.createdAt;
+        }
+      } catch {
+        // Leave malformed records untouched so corrupt data is never silently discarded.
+        continue;
+      }
+    }
+    retired.push({ token, createdAt });
+  }
+  const now = Date.now();
+  const expired = retired.filter(item => item.token !== preserveToken && item.createdAt > 0 && now - item.createdAt > RETIRED_TTL_MS);
+  const expiredTokens = new Set(expired.map(item => item.token));
+  for (const item of expired) {
+    localStorage.removeItem(recordPrefix + item.token);
+    localStorage.removeItem(retiredPrefix + item.token);
+  }
+  const remaining = retired.filter(item => !expiredTokens.has(item.token));
+  if (remaining.length <= MAX_RETIRED_RECORDS) return;
+  remaining.sort((a, b) => a.createdAt - b.createdAt);
+  let toDrop = remaining.length - MAX_RETIRED_RECORDS;
+  for (const item of remaining) {
+    if (toDrop <= 0) break;
+    if (item.token === preserveToken) continue;
+    localStorage.removeItem(recordPrefix + item.token);
+    localStorage.removeItem(retiredPrefix + item.token);
+    toDrop--;
+  }
+}
+
 function loadDurable(): UnconfirmedView[] {
   const combined = new Map(sessionRecords.map(record => [record.viewToken, record]));
   try {
-    if (typeof localStorage !== "undefined") for (let index = 0; index < localStorage.length; index++) {
-      const storedKey = localStorage.key(index);
-      const prefix = storedKey?.startsWith(recordPrefix) ? recordPrefix : storedKey?.startsWith(retiredPrefix) ? retiredPrefix : undefined;
-      if (!prefix) continue;
-      const token = storedKey!.slice(prefix.length);
-      try {
-        const record = durableRecord(token);
-        if (record === "retired") combined.delete(token);
-        else if (record) {
-          const legacy = combined.get(token);
-          if (legacy && !sameIdentity(legacy, record)) throw new Error("Conflicting view recovery identity");
-          combined.set(token, { ...record, discovered: !ownTokens.has(token) });
-        }
-      } catch { unreadable(); }
+    if (typeof localStorage !== "undefined") {
+      pruneRetiredRecords();
+      for (let index = 0; index < localStorage.length; index++) {
+        const storedKey = localStorage.key(index);
+        const prefix = storedKey?.startsWith(recordPrefix) ? recordPrefix : storedKey?.startsWith(retiredPrefix) ? retiredPrefix : undefined;
+        if (!prefix) continue;
+        const token = storedKey!.slice(prefix.length);
+        try {
+          const record = durableRecord(token);
+          if (record === "retired") combined.delete(token);
+          else if (record) {
+            const legacy = combined.get(token);
+            if (legacy && !sameIdentity(legacy, record)) throw new Error("Conflicting view recovery identity");
+            combined.set(token, { ...record, discovered: !ownTokens.has(token) });
+          }
+        } catch { unreadable(); }
+      }
     }
   } catch { unreadable(); }
   return [...combined.values()];
@@ -151,6 +200,7 @@ export function forgetView(viewToken: string) {
       const copies = `${recoveryPrefix}${viewToken}:`, stale: string[] = [];
       for (let index = 0; index < localStorage.length; index++) { const storedKey = localStorage.key(index); if (storedKey?.startsWith(copies)) stale.push(storedKey); }
       for (const storedKey of stale) { localStorage.removeItem(storedKey); recoveryCopies.delete(storedKey); }
+      pruneRetiredRecords(viewToken);
     }
   } catch { unreadable(); }
   saveSession();

@@ -9,6 +9,7 @@ import {
 import { accessToken } from "../../bridge/access-token.ts";
 import { buildId, release } from "../../../contracts/build-info.ts";
 import { randomUUID } from "../../bridge/random-uuid.ts";
+import { installBrowserPerfObserver } from "./perf-observer.ts";
 
 let reporter: ErrorReporter | undefined;
 let pending = true;
@@ -105,6 +106,7 @@ export function installBrowserTelemetry(): void {
     true,
   );
   window.addEventListener("unhandledrejection", (event) => reportError(event.reason, { stage: "unhandled_rejection" }));
+  installBrowserPerfObserver({ report: (error, context) => reportError(error, context) });
   void initialize();
 }
 

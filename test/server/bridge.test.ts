@@ -914,7 +914,8 @@ test("plugin review decisions require authentication, origin and matching sessio
     assert.equal(grammar.status, 200);
     assert.match(grammar.headers.get("content-type") ?? "", /javascript/);
     assert.equal(grammar.headers.get("cache-control"), "private, max-age=31536000, immutable");
-    assert.equal(grammar.headers.get("vary"), "Origin");
+    assert.equal(grammar.headers.get("vary"), "Origin, Accept-Encoding");
+    assert.equal(grammar.headers.get("content-encoding"), "gzip");
     assert.equal((await fetch(`${url.origin}/assets/unknown-secret.js`)).status, 404);
     assert.equal((await fetch(`${url.origin}/assets/style.css`)).status, 404);
     const bootstrapCss = await fetch(`${url.origin}/assets/bootstrap.css`);

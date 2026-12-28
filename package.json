@@ -110,6 +110,7 @@
     "prepack": "npm run build",
     "prepublishOnly": "npm run check && npm run build && npm run test",
     "verify:package": "node scripts/verify/verify-package-release.mjs --package-only",
+    "verify:perf-budget": "node scripts/verify/check-perf-budget.mjs",
     "test:browser": "playwright test",
     "docs:dev": "npm --prefix website run dev",
     "docs:build": "npm --prefix website run build",

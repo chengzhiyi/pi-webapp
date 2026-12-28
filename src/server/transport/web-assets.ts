@@ -1,11 +1,22 @@
 import type { BigIntStats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 export interface WebAssetEntry {
   path: string;
   type: string;
 }
+
+export interface LoadedWebAsset {
+  asset: WebAssetEntry;
+  bytes: Buffer;
+  gzip?: Buffer;
+}
+
+const COMPRESSIBLE_MIME_RE = /^(?:text\/|application\/(?:json|javascript)|image\/svg\+xml)/i;
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 
 const BASE_WEB_ASSETS: ReadonlyArray<readonly [string, WebAssetEntry]> = [
   ["/", { path: "index.html", type: "text/html; charset=utf-8" }],
@@ -106,6 +117,8 @@ async function buildAssetInventory(root: string): Promise<Map<string, WebAssetEn
 export class WebAssetStore {
   private readonly webRoot: string;
   private inventory: Map<string, WebAssetEntry>;
+  private contentCache = new Map<string, { bytes: Buffer; gzip?: Buffer }>();
+  private contentCacheBytes = 0;
   private signature: string | null;
   private refreshing: Promise<void> | null = null;
 
@@ -113,6 +126,30 @@ export class WebAssetStore {
     this.webRoot = webRoot;
     this.inventory = inventory;
     this.signature = signature;
+  }
+
+  private clearContentCache(): void {
+    this.contentCache.clear();
+    this.contentCacheBytes = 0;
+  }
+
+  private cacheAsset(path: string, asset: WebAssetEntry, bytes: Buffer): LoadedWebAsset {
+    const gzip = bytes.length >= MIN_COMPRESS_BYTES && COMPRESSIBLE_MIME_RE.test(asset.type)
+      ? gzipSync(bytes, { level: 6 })
+      : undefined;
+    const entrySize = bytes.length + (gzip?.length ?? 0);
+    if (entrySize <= MAX_CACHE_BYTES / 2) {
+      while (this.contentCacheBytes + entrySize > MAX_CACHE_BYTES && this.contentCache.size > 0) {
+        const oldest = this.contentCache.keys().next().value;
+        if (oldest === undefined) break;
+        const dropped = this.contentCache.get(oldest);
+        this.contentCache.delete(oldest);
+        if (dropped) this.contentCacheBytes -= dropped.bytes.length + (dropped.gzip?.length ?? 0);
+      }
+      this.contentCache.set(path, { bytes, gzip });
+      this.contentCacheBytes += entrySize;
+    }
+    return { asset, bytes, gzip };
   }
 
   static async create(webRoot: string): Promise<WebAssetStore> {
@@ -145,10 +182,12 @@ export class WebAssetStore {
       nextInventory = await buildAssetInventory(this.webRoot);
       const finalSig = await readWebRootSignature(this.webRoot);
       this.inventory = nextInventory;
+      this.clearContentCache();
       this.signature = finalSig === settledSig ? settledSig : null;
       return;
     }
     this.inventory = nextInventory;
+    this.clearContentCache();
     this.signature = postSig === sig ? sig : null;
   }
 
@@ -166,7 +205,7 @@ export class WebAssetStore {
     }
   }
 
-  async read(path: string): Promise<{ asset: WebAssetEntry; bytes: Buffer } | null> {
+  async read(path: string): Promise<LoadedWebAsset | null> {
     let asset = this.inventory.get(path);
     if (!asset) {
       if (!DYNAMIC_ASSET_REQUEST.test(path) || hasDotSegment(path)) return null;
@@ -174,15 +213,21 @@ export class WebAssetStore {
       asset = this.inventory.get(path);
       if (!asset) return null;
     }
+    const cached = path === "/" ? undefined : this.contentCache.get(path);
+    if (cached) {
+      return { asset, bytes: cached.bytes, gzip: cached.gzip };
+    }
     try {
-      return { asset, bytes: await readFile(join(this.webRoot, asset.path)) };
+      const bytes = await readFile(join(this.webRoot, asset.path));
+      return path === "/" ? { asset, bytes } : this.cacheAsset(path, asset, bytes);
     } catch (cause) {
       if (!isEnoent(cause)) throw cause;
       // Either webRoot was transiently absent mid-swap or a rebuild removed this old-hash asset.
       await this.refresh(true);
       const refreshed = this.inventory.get(path);
       if (!refreshed) return null;
-      return { asset: refreshed, bytes: await readFile(join(this.webRoot, refreshed.path)) };
+      const bytes = await readFile(join(this.webRoot, refreshed.path));
+      return path === "/" ? { asset: refreshed, bytes } : this.cacheAsset(path, refreshed, bytes);
     }
   }
 }

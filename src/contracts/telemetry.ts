@@ -140,6 +140,15 @@ const fields = new Set([
   "networkKind",
   "networkStage",
   "causeCodes",
+  "perfKind",
+  "longTaskMs",
+  "tbtMs",
+  "eventLoopLagMs",
+  "heapMb",
+  "rssMb",
+  "payloadBytes",
+  "storageKeys",
+  "bootMs",
 ]);
 
 const routes = new Set([
@@ -164,6 +173,7 @@ const routes = new Set([
   "/api/update/version",
   "/api/update/channel",
   "/api/runtime/activity",
+  "/api/runtime/perf",
   "/api/provider/models",
   "/api/provider/logout",
   "/api/provider/login/active",
