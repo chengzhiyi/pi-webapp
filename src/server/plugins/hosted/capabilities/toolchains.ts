@@ -20,6 +20,8 @@ export interface ToolchainCommand {
   /** Optional custom line parser for progress updates shown while a job runs. */
   progress?(line: string): string | null;
   outputs?(output: string): CommandOutputs;
+  /** Optional workspace-relative ephemeral files to unlink strictly inside workspace root once the job terminates (after outputs are read). */
+  cleanup?(input: Record<string, unknown>): string[];
 }
 /** A long-running process the host keeps alive and whose loopback origin a reviewed frame may embed. One per host. */
 export interface ToolchainService {

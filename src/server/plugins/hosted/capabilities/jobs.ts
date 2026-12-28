@@ -80,7 +80,9 @@ export interface ToolchainStatus {
 interface Job {
   id: string; pluginId: string; root: string; folder: string; command: string; state: JobState; exitCode: number | null;
   output: string; started: number; ended: number | null; lastActivityAt: number; child: ChildProcess | null; done: Promise<void>; finish(): void;
+  cleanupPaths?: string[];
   view?: JobView;
+  viewPromise?: Promise<JobView>;
 }
 interface Install { state: ToolchainStatus["state"]; progress: ToolchainStatus["progress"]; error: ToolchainStatus["error"]; ready?: Promise<string> }
 interface Service { origin: string | null; port: number | null; pluginId?: string; timer?: ReturnType<typeof setInterval>; last?: { pluginId: string; scope: HostedScope; folder: string } }
@@ -671,6 +673,7 @@ export class HostedJobRunner {
       },
     };
     const argv = spec.argv(args, cmdCtx);
+    const cleanupPaths = spec.cleanup?.(args) ?? [];
     const running = [...this.jobs.values()].filter(j => j.pluginId === pluginId && j.command === command && j.state === "running").length;
     if (running >= spec.concurrency) throw new HostedPluginError("job_busy", `A ${command} job is already running`, { status: 409 });
     const { executable, prefixArgs, env } = await this.environment(def);
@@ -679,7 +682,7 @@ export class HostedJobRunner {
     let finish!: () => void;
     const done = new Promise<void>(r => { finish = r; });
     const started = Date.now();
-    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started, ended: null, lastActivityAt: started, child: null, done, finish };
+    const job: Job = { id: randomUUID(), pluginId, root: scope.cwd, folder, command, state: "running", exitCode: null, output: "", started, ended: null, lastActivityAt: started, child: null, done, finish, cleanupPaths };
     this.jobs.set(job.id, job);
     const child = spawn(executable, [...prefixArgs, ...argv], { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
     job.child = child;
@@ -699,8 +702,11 @@ export class HostedJobRunner {
     };
     child.once("exit", code => end(code));
     child.once("error", error => { append(Buffer.from(`\n${error.message}\n`)); end(null); });
-    // Finished jobs are forgotten after an hour.
-    void done.then(() => setTimeout(() => this.jobs.delete(job.id), 60 * 60_000).unref());
+    // Finalize outputs & ephemeral cleanup once terminated; forget finished jobs after an hour.
+    void done.then(() => {
+      void this.finishJob(job).catch(() => {});
+      setTimeout(() => this.jobs.delete(job.id), 60 * 60_000).unref();
+    });
     return job;
   }
   private stop(job: Job, state: JobState) {
@@ -714,10 +720,19 @@ export class HostedJobRunner {
     const ms = typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS) : 0;
     if (job.state === "running" && ms) await Promise.race([job.done, new Promise(r => setTimeout(r, ms))]);
     if (job.state !== "running" && job.ended !== null) {
-      if (!job.view) job.view = await this.finished(job);
-      return job.view;
+      return this.finishJob(job);
     }
     return this.snapshot(job);
+  }
+  private finishJob(job: Job): Promise<JobView> {
+    if (job.view) return Promise.resolve(job.view);
+    if (!job.viewPromise) {
+      job.viewPromise = this.finished(job).then(view => {
+        job.view = view;
+        return view;
+      });
+    }
+    return job.viewPromise;
   }
   private snapshot(job: Job): JobView {
     const lines = job.output.split(/\r?\n|\r/).map(l => l.trim()).filter(Boolean);
@@ -740,23 +755,38 @@ export class HostedJobRunner {
     const view = this.snapshot(job);
     const def = this.toolchains.get(this.options.policy(job.pluginId)?.toolchain ?? "");
     const outputs = def?.commands[job.command]?.outputs?.(job.output);
-    if (!def || !outputs || job.state !== "done") return view;
     const inside = async (path: string) => {
       try { const real = await realpath(resolve(job.folder, path)); return real.startsWith(job.root + sep) ? real : null; } catch { return null; }
     };
-    view.images = [];
-    for (const path of outputs.images.slice(-MAX_IMAGES)) {
-      const real = await inside(path);
-      if (!real) continue;
-      let bytes: Buffer = await readFile(real), mimeType = "image/png";
-      if (bytes.length > MAX_IMAGE_BYTES) {
-        const shrunk = await this.smaller(def, real).catch(() => null);
-        if (shrunk) { bytes = shrunk; mimeType = "image/jpeg"; }
-      }
-      if (bytes.length <= MAX_IMAGE_BYTES) view.images.push({ path: relative(job.root, real), mimeType, data: bytes.toString("base64") });
+    const cleanupSet = new Set<string>();
+    for (const rel of job.cleanupPaths ?? []) {
+      const real = await inside(rel);
+      if (real) cleanupSet.add(real);
     }
-    view.files = [];
-    for (const path of outputs.files) { const real = await inside(path); if (real) view.files.push(relative(job.root, real)); }
+    try {
+      if (def && outputs && job.state === "done") {
+        view.images = [];
+        for (const path of outputs.images.slice(-MAX_IMAGES)) {
+          const real = await inside(path);
+          if (!real) continue;
+          let bytes: Buffer = await readFile(real), mimeType = "image/png";
+          if (bytes.length > MAX_IMAGE_BYTES) {
+            const shrunk = await this.smaller(def, real).catch(() => null);
+            if (shrunk) { bytes = shrunk; mimeType = "image/jpeg"; }
+          }
+          if (bytes.length <= MAX_IMAGE_BYTES) view.images.push({ path: relative(job.root, real), mimeType, data: bytes.toString("base64") });
+        }
+        view.files = [];
+        for (const path of outputs.files) {
+          const real = await inside(path);
+          if (real && !cleanupSet.has(real)) view.files.push(relative(job.root, real));
+        }
+      }
+    } finally {
+      for (const target of cleanupSet) {
+        await rm(target, { force: true }).catch(() => {});
+      }
+    }
     return view;
   }
   private async smaller(def: ToolchainDefinition, file: string): Promise<Buffer> {
