@@ -28,9 +28,9 @@ The drawing appears in the reply as a card labelled **create view**, with **View
 
 ![An architecture diagram card generated into the chat, with an Edit button](/images/diagram-card.webp)
 
-You can keep asking for changes in the conversation ("add a cache between Pi and the provider", "use left-to-right layout"). New drawings need no approval step.
+You can keep asking for changes in the conversation ("add a cache between Pi and the provider", "use left-to-right layout"). Both new drawings and follow-up edits **apply directly to the canvas** without an extra Apply step; if you don't like a change, click **Undo edits** in the canvas bar or chat card (or press native `Cmd/Ctrl + Z`) to restore the previous version anytime.
 
-When you ask Pi to change a drawing that you have also edited by hand, the proposal arrives as a candidate that you accept with **Apply edits** or reject with **Keep original**, so Pi's change can't silently overwrite yours. If you edit by hand after a candidate was proposed, the old candidate is dropped rather than applied over your edit.
+If you edit the canvas by hand while Pi is generating a change, the stale AI edit is never applied over your work—your manual edits are preserved and surfaced as a conflict you can dismiss with **Keep original**.
 
 ## 3. Edit by hand
 
