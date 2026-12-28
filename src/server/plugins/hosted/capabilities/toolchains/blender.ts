@@ -44,6 +44,19 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[], what: st
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const ENGINES = ["cycles", "eevee"] as const;
 const DEVICES = ["auto", "metal", "cuda", "optix", "hip", "cpu"] as const;
+const EPHEMERAL_JOB_PAYLOAD = /^(?:[^/]+\/)*_pi3d_render_job_[a-zA-Z0-9_-]+\.json$/;
+const EPHEMERAL_LOOK_IMAGE = /^(?:[^/]+\/)*_pi3d_look_[a-zA-Z0-9_-]+\.png$/;
+
+function ephemeralCleanupPaths(i: Record<string, unknown>, includeLookOutput: boolean): string[] {
+  const paths: string[] = [];
+  if (typeof i.scene === "string" && EPHEMERAL_JOB_PAYLOAD.test(i.scene)) {
+    paths.push(i.scene);
+  }
+  if (includeLookOutput && typeof i.output === "string" && EPHEMERAL_LOOK_IMAGE.test(i.output)) {
+    paths.push(i.output);
+  }
+  return paths;
+}
 
 function parseMarkedPaths(output: string, prefix: "PI3D_OUTPUT_IMAGE" | "PI3D_OUTPUT_FILE"): string[] {
   const re = new RegExp(`^${prefix}\\s+(.+)$`);
@@ -188,6 +201,7 @@ export const BLENDER: ToolchainDefinition = {
         images: parseMarkedPaths(output, "PI3D_OUTPUT_IMAGE").filter(p => /\.png$/i.test(p)),
         files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.png$/i.test(p)),
       }),
+      cleanup: i => ephemeralCleanupPaths(i, true),
     },
     render_sequence: {
       argv: (i, ctx) => {
@@ -259,6 +273,49 @@ export const BLENDER: ToolchainDefinition = {
         images: parseMarkedPaths(output, "PI3D_OUTPUT_IMAGE").filter(p => /\.png$/i.test(p)),
         files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.(mp4|png|json)$/i.test(p)),
       }),
+      cleanup: i => ephemeralCleanupPaths(i, false),
+    },
+    export_blend: {
+      argv: (i, ctx) => {
+        if (!ctx) return bad("Host script context is required");
+        const scriptPath = ctx.script("render");
+        const scene = relPath(i.scene, "scene", /\.(pi3d|json)$/i);
+        const output = relPath(i.output, "output", /\.blend$/i);
+        const time = i.time === undefined ? 0 : num(i.time, 0, 3600, "time");
+        const packResources = i.packResources !== false;
+        const argv = [
+          "--background",
+          "--factory-startup",
+          "--disable-autoexec",
+          "--python-exit-code",
+          "1",
+          "--python",
+          scriptPath,
+          "--",
+          "--mode",
+          "export_blend",
+          "--scene",
+          scene,
+          "--output",
+          output,
+          "--time",
+          String(time),
+          "--pack-resources",
+          packResources ? "1" : "0",
+        ];
+        if (i.sceneBaseDir !== undefined && i.sceneBaseDir !== "" && i.sceneBaseDir !== ".") {
+          argv.push("--scene-base-dir", relPath(i.sceneBaseDir, "sceneBaseDir"));
+        }
+        return argv;
+      },
+      maxRunMs: 5 * 60_000,
+      concurrency: 2,
+      progress: parseBlenderProgress,
+      outputs: output => ({
+        images: [],
+        files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.blend$/i.test(p)),
+      }),
+      cleanup: i => ephemeralCleanupPaths(i, false),
     },
   },
   services: {},
