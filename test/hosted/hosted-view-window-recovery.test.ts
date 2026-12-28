@@ -339,3 +339,54 @@ test("a retained record clears once its copy matches the saved drawing and other
   assert.equal((await reopened.settleView(reopened.priorViews()[0], identity.generation))?.state, "retired");
   assert.deepEqual(reopened.priorViews(), []);
 });
+
+test("non-authoring overlay views settle and retire like controllers without capturing drafts or blocking after restart", async t => {
+  const backupKey = `pi-hosted-draft:${pluginId}:${identity.sessionId}:companion`;
+  const local = storage({ [backupKey]: JSON.stringify({ note: "unrelated-draft" }) });
+  browserStorage(t, local);
+  const coordinator = new HostedViewCoordinator(pluginId, identity.generation, 50, 20, 30);
+  t.after(() => coordinator.dispose());
+
+  const first = await newWindow("overlay-origin");
+  const liveOverlay = "8d2f3a4b-5c6d-4e7f-9a01-1234567890a1";
+  const staleOverlay = "8d2f3a4b-5c6d-4e7f-9a01-1234567890a2";
+  const absentOverlay = "8d2f3a4b-5c6d-4e7f-9a01-1234567890a3";
+  const absentUnstartedOwnOverlay = "8d2f3a4b-5c6d-4e7f-9a01-1234567890a4";
+
+  for (const [token, mountId] of [[liveOverlay, "live-overlay"], [staleOverlay, "stale-overlay"]] as const) {
+    await coordinator.handle({ ...identity, mountId, operation: "register", kind: "overlay", viewToken: token }, scope);
+    first.rememberView({ ...identity, mountId }, token, { ...mount, kind: "overlay", contentId: undefined });
+    first.markViewConnecting(token);
+  }
+  first.rememberView({ ...identity, mountId: "absent-overlay" }, absentOverlay, { ...mount, kind: "overlay", contentId: undefined });
+  first.markViewConnecting(absentOverlay);
+
+  await new Promise(resolve => setTimeout(resolve, 60));
+  await coordinator.handle({ ...identity, mountId: "live-overlay", viewToken: liveOverlay, operation: "poll", after: 0, immediate: true }, scope);
+
+  const writes: string[] = [];
+  t.mock.method(hostedApi, "view", async (input: HostedViewInput) => {
+    writes.push(`${input.operation}:${input.mountId}`);
+    return coordinator.handle(input, scope);
+  });
+
+  const reopened = await newWindow("overlay-reopened");
+  const find = (token: string) => reopened.priorViews().find(item => item.viewToken === token)!;
+  assert.deepEqual(find(absentOverlay).backups ?? [], [], "non-authoring overlays must not capture authoring recovery copies");
+  assert.equal(await reopened.reconcileView(find(liveOverlay)), undefined, "another window's live overlay must not be auto-reconciled");
+  assert.equal((await reopened.settleView(find(liveOverlay), identity.generation))?.stale, false);
+  assert.equal((await reopened.settleView(find(staleOverlay), identity.generation))?.state, "retired");
+  assert.equal((await reopened.settleView(find(absentOverlay), identity.generation))?.state, "retired");
+  assert.deepEqual(reopened.priorViews().map(item => item.viewToken), [liveOverlay]);
+  assert.deepEqual(writes.filter(write => !write.startsWith("status:")), ["reconcile:stale-overlay"]);
+
+  // Also verify an own-session unstarted overlay whose server restarted (`absent`) retires cleanly.
+  const ownSession = storage();
+  const ownFirst = await newWindow("overlay-own-origin", ownSession);
+  ownFirst.rememberView({ ...identity, mountId: "absent-own-overlay" }, absentUnstartedOwnOverlay, { ...mount, kind: "overlay", contentId: undefined });
+  const ownReloaded = await newWindow("overlay-own-reloaded", ownSession);
+  const ownItem = ownReloaded.priorViews().find(item => item.viewToken === absentUnstartedOwnOverlay)!;
+  assert.ok(ownItem);
+  assert.equal((await ownReloaded.settleView(ownItem, identity.generation))?.state, "absent");
+  assert.equal(ownReloaded.priorViews().some(item => item.viewToken === absentUnstartedOwnOverlay), false, "absent non-authoring overlay must be forgotten");
+});

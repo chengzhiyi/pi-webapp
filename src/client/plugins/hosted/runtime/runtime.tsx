@@ -427,7 +427,7 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       retire: () => client.close(),
     });
     void work.catch(cause => {
-      if (mount.kind === "controller") remove();
+      if (mount.kind === "controller" || mount.kind === "overlay") remove();
       report(cause);
     });
     return () => {
