@@ -4,7 +4,7 @@
 
 开源、本地优先的个人可定制 Agent 工作台。以 Pi 为执行内核，通过交互式专业插件把你的想法、画布与本地文件连成一体——无论构思画图、界面设计、视频制作还是软件工程，组装真正属于你自己的 Agent。
 
-[English](README.md) · [快速开始](#快速开始) · [交互式插件](#用交互式插件组装你的工作台) · [下载桌面端](#桌面端下载) · [项目架构](#技术架构亮点) · [使用指南](website/zh/getting-started.md) · [npm](https://www.npmjs.com/package/pi-webapp)
+[English](README.md) · [官网](https://pi.emath.top/zh/) · [快速开始](#快速开始) · [交互式插件](#用交互式插件组装你的工作台) · [下载桌面端](#桌面端下载) · [项目架构](#技术架构亮点) · [使用指南](https://pi.emath.top/zh/getting-started) · [npm](https://www.npmjs.com/package/pi-webapp)
 
 **桌面测试版 build 24：** [官方直连下载页](https://pi.emath.top/zh/desktop) · [macOS Apple 芯片 DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) · [Intel、Windows 与 Linux 下载](#桌面端下载) · [SHA-256 校验文件](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS)。测试包未签名或未公证，详见[安全安装说明](docs/desktop-testing.md)。
 

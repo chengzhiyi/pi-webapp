@@ -1,6 +1,7 @@
 ---
 layout: home
 title: pi-webapp — Personal Customizable Agent Workbench
+titleTemplate: false
 
 release:
   label: Desktop build 22

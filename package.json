@@ -28,6 +28,7 @@
     ]
   },
   "description": "Local-first personal Agent workbench for Pi: live chat, files, terminals, Git diff, and /tree side by side, plus optional interactive plugins for 3D Stage, Video, OpenPencil UI, Sheets, Excalidraw, and Docs — Web or desktop.",
+  "homepage": "https://pi.emath.top",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-webapp.git"
