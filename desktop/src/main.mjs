@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allowMainWindowRedirect, allowSubframeNavigation, DesktopBackend, externalAddress, localAddress, sameDocument } from "./app/backend.mjs";
+import { allowMainWindowRedirect, allowSubframeNavigation, DesktopBackend, externalAddress, localAddress, resolveSystemProxyEnv, sameDocument } from "./app/backend.mjs";
 import { confirmStartupReset, connectBackend } from "./app/connect.mjs";
 import { resetUpgradeState } from "./updater/reset-upgrade.mjs";
 import { DesktopUpdater } from "./updater/updater.mjs";
@@ -87,6 +87,7 @@ function showWindow() {
   window.webContents.on("context-menu", (_event, params) => showContextMenu(params, { Menu, clipboard, window }));
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (url === "pi-desktop://launcher-handoff") { void requestLauncherHandoff(); return { action: "deny" }; }
+    if (url === "pi-desktop://resume-updates") { void requestResumeUpdates(); return { action: "deny" }; }
     void openExternal(url);
     return { action: "deny" };
   });
@@ -168,6 +169,28 @@ async function requestQuit() {
     app.quit();
   } catch (error) { dialog.showErrorBox(t("尚未退出", "Could Not Quit"), error.message); }
   finally { askingQuit = false; }
+}
+
+async function requestResumeUpdates() {
+  if (startup || quitting || askingQuit || handingOff || resetting) return;
+  updatesPaused = false;
+  writeUpdatePause(app.getPath("userData"), false);
+  installMenu();
+  if (process.env.PI_WEBAPP_DESKTOP_UPDATE_CHECK !== "manual") {
+    if (projectUpdate?.enabled) void projectUpdate.run();
+    else void updater?.run({ silent: true });
+  }
+  const answer = await showQuitMessage({
+    type: "info",
+    title: t("已恢复自动更新", "Automatic Updates Resumed"),
+    message: t("桌面自动更新已恢复。", "Automatic desktop updates have been resumed."),
+    detail: t("如果当前后台在暂停期间启动，可以通过安全切换启动器或重启应用让在线业务包更新立即生效。", "If the running backend started while updates were paused, hand off the launcher or restart the app so online package updates take effect immediately."),
+    buttons: backend ? [t("好", "OK"), t("安全切换后台…", "Hand Off Backend…")] : [t("好", "OK")],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (answer.response === 1 && backend) void requestLauncherHandoff();
 }
 
 async function requestLauncherHandoff() {
@@ -364,9 +387,10 @@ else {
     const piCli = join(packageRoot, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
     await Promise.all([node, npmCli, piCli, join(packageRoot, "dist", "extension.js")].map(path => access(path)));
     const agentDir = resolve((process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent")).replace(/^~(?=$|[\\/])/, homedir()));
+    const inheritedProxyEnv = await resolveSystemProxyEnv(process.env, url => session.defaultSession.resolveProxy(url));
     backend = new DesktopBackend({ agentDir, version: pkg.version, node, npmCli, piCli,
       launcher: join(packageRoot, "bin", "pi-webapp.mjs"), cwd: homedir(),
-      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir,
+      env: { ...process.env, ...inheritedProxyEnv, PI_CODING_AGENT_DIR: agentDir,
         ...(updatesPaused ? { PI_WEBAPP_PAUSE_PACKAGE_UPDATES: "1" } : {}),
         PI_WEBAPP_DESKTOP_VERSION: app.getVersion(), PI_WEBAPP_DESKTOP_BUILD: String(release.buildNumber) } });
     const connectOptions = {

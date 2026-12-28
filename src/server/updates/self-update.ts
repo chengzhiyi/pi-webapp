@@ -280,7 +280,7 @@ export class SelfUpdater {
     const transaction = await this.transaction();
     if (transaction && !terminal(transaction.phase)) status.recovery = { version: transaction.version, phase: transaction.phase, canCancel: transaction.phase !== "restart-requested" };
     else if (transaction?.phase === "failed" && transaction.message) status.lastFailure = { version: transaction.version, message: transaction.message };
-    if (this.desktopManaged && this.packageUpdatesPaused) return { ...status, available: false, canRestart: false,
+    if (this.desktopManaged && this.packageUpdatesPaused) return { ...status, updatesPaused: true, available: false, canRestart: false,
       reason: "已在桌面菜单中暂停自动更新，当前保留本地内置业务包。" };
     if (this.desktopManaged && !this.desktopPackageUpdates) return { ...status, canRestart: false, requiresDesktopUpgrade: true,
       reason: "当前桌面外壳尚不支持业务包在线更新，请先安装新版桌面应用。" };
