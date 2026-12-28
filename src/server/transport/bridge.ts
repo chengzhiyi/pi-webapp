@@ -1912,6 +1912,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       else { telemetry.capture(cause, { ...correlation, route: path, stage: "http_stream" }); res.end(); }
     }
   });
+  // Exceed Node's default 5s idle keep-alive timeout to avoid constant server-side FINs
+  // racing Chromium/Electron's pooled HTTP/1.1 sockets on loopback.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
   const restartPort = Number(process.env.PI_WEBAPP_RESTART_PORT);
   const requestedPort = fixedPort ?? (fixedToken === tokenText && validPort(restartPort) ? restartPort : 0);
   let port: number;

@@ -37,7 +37,7 @@ export class ServerPluginRegistry {
   }
   async toggle(id: string, enabled: boolean, expected: string, guard: () => void) {
     if (!this.plugins.some(plugin => plugin.metadata.id === id)) throw new PluginManagementError("此插件需要通过 Pi 软件包管理", 400);
-    if (this.changing || [...this.running.values()].some(count => count > 0)) throw new PluginManagementError("插件操作正在进行，请等待完成");
+    if (this.changing || (this.running.get(id) ?? 0) > 0 || (this.running.get("@host/start") ?? 0) > 0) throw new PluginManagementError("插件操作正在进行，请等待完成");
     this.changing = true;
     try {
       await this.preferences.set(id, enabled, expected, guard);

@@ -100,9 +100,12 @@ function SecretsSection({ card, t, onCatalog, disabled }: { card: HostedPluginCa
   </section>;
 }
 
+const HOSTED_CATALOG_TIMEOUT_MS = 15_000;
+
 interface Props {
   locale: "zh" | "en";
   tab: "installed" | "discover";
+  initialCards?: readonly HostedPluginCard[];
   generation?: number;
   reload?: number;
   query?: string;
@@ -120,6 +123,7 @@ interface Props {
 export function HostedPluginManagement({
   locale,
   tab,
+  initialCards,
   generation = 0,
   reload = 0,
   query = "",
@@ -133,8 +137,11 @@ export function HostedPluginManagement({
   onOpenDiscover,
 }: Props) {
   const t = (zh: string, en: string) => locale === "zh" ? zh : en;
-  const [catalog, setCatalog] = useState<HostedPluginCatalog>({ plugins: [OFFICIAL_HOSTED_PLUGIN], offline: true });
-  const [known, setKnown] = useState(false);
+  const seeded = Boolean(initialCards && initialCards.length > 0);
+  const [catalog, setCatalog] = useState<HostedPluginCatalog>(() =>
+    seeded ? { plugins: [...initialCards!] } : { plugins: [OFFICIAL_HOSTED_PLUGIN], offline: true }
+  );
+  const [known, setKnown] = useState(seeded);
   const [reading, setReading] = useState(true);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
@@ -154,13 +161,26 @@ export function HostedPluginManagement({
     if (locked.current) return;
     const epoch = ++readEpoch.current;
     const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, HOSTED_CATALOG_TIMEOUT_MS);
     setReading(true); setOperationError(null);
     void hostedApi.catalog(abort.signal).then(value => {
       if (epoch === readEpoch.current) { setCatalog(value); setKnown(true); setError(null); }
     }).catch(cause => {
-      if (!abort.signal.aborted && epoch === readEpoch.current) { setError(problem(cause)); setCatalog(previous => ({ ...previous, offline: true })); }
-    }).finally(() => { if (epoch === readEpoch.current) setReading(false); });
-    return () => { abort.abort(); };
+      if ((!abort.signal.aborted || timedOut) && epoch === readEpoch.current) {
+        setError(timedOut
+          ? { code: "catalog_timeout", message: `Reading hosted plugin catalog timed out after ${HOSTED_CATALOG_TIMEOUT_MS}ms` }
+          : problem(cause));
+        setCatalog(previous => ({ ...previous, offline: true }));
+      }
+    }).finally(() => {
+      clearTimeout(timer);
+      if (epoch === readEpoch.current) setReading(false);
+    });
+    return () => { clearTimeout(timer); abort.abort(); };
   }, [generation, reload, retryRead]);
   const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false, targetVersion?: string) => {
     if (locked.current || disabled || reading) return;

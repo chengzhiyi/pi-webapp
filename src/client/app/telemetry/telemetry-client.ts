@@ -18,6 +18,8 @@ export function createBrowserReporter(config: TelemetryConfig, token: string): E
       credentials: "omit",
       referrerPolicy: "no-referrer",
       signal: AbortSignal.timeout(3000),
+    }).then(response => {
+      void response.body?.cancel().catch(() => {});
     }).catch(() => {
       /* Lossy by design: diagnostics never interrupt the workbench UI. */
     });
