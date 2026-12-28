@@ -58,11 +58,63 @@ export function alive(pid) {
   catch (error) { return error.code === "EPERM"; }
 }
 
+export function parseSystemProxyRule(proxyRules) {
+  if (typeof proxyRules !== "string" || !proxyRules.trim()) return null;
+  for (const part of proxyRules.split(";")) {
+    const entry = part.trim();
+    if (!entry || /^DIRECT$/i.test(entry)) continue;
+    const match = /^(PROXY|HTTPS)\s+([^\s;]+)$/i.exec(entry);
+    if (!match) continue;
+    const scheme = match[1].toUpperCase() === "HTTPS" ? "https" : "http";
+    try {
+      const url = new URL(`${scheme}://${match[2]}`);
+      if ((url.protocol === "http:" || url.protocol === "https:") && url.hostname && !url.username && !url.password && (url.pathname === "/" || url.pathname === "")) {
+        return url.origin;
+      }
+    } catch { /* Ignore malformed proxy entry. */ }
+  }
+  return null;
+}
+
+const proxyEnvKeys = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+const noProxyEnvKeys = ["NO_PROXY", "no_proxy"];
+
+/** Fill HTTP(S)_PROXY from the OS/Electron proxy resolver when a GUI launch
+ * (e.g. macOS Finder/LaunchServices) has no explicit proxy env vars.
+ * Never overrides user-supplied proxy environment variables and never blocks startup. */
+export async function resolveSystemProxyEnv(baseEnv, resolveProxy, { timeoutMs = 1500, probeUrl = "https://registry.npmjs.org" } = {}) {
+  if (!resolveProxy || typeof resolveProxy !== "function") return {};
+  if (proxyEnvKeys.some(key => typeof baseEnv?.[key] === "string" && baseEnv[key].trim().length > 0)) return {};
+  let timer;
+  try {
+    const rule = await Promise.race([
+      Promise.resolve().then(() => resolveProxy(probeUrl)),
+      new Promise(resolveTimeout => {
+        timer = setTimeout(() => resolveTimeout(null), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    const proxyUrl = parseSystemProxyRule(rule);
+    if (!proxyUrl) return {};
+    const hasNoProxy = noProxyEnvKeys.some(key => typeof baseEnv?.[key] === "string" && baseEnv[key].trim().length > 0);
+    return {
+      HTTP_PROXY: proxyUrl,
+      HTTPS_PROXY: proxyUrl,
+      ...(hasNoProxy ? {} : { NO_PROXY: "localhost,127.0.0.1,::1" }),
+    };
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function runtimeEnvironment(base, { node, npmCli, piCli }) {
-  // Never inherit a dev launcher/restart request or Electron's special Node mode.
+  // Never inherit a dev launcher/restart request, parent IPC channel or Electron's special Node mode.
   const env = { ...base };
-  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH", "PI_WEBAPP_RESTART_PORT", "PI_WEBAPP_RESTART_TOKEN",
-    "PI_WEBAPP_LAUNCHER_NONCE", "PI_WEBAPP_PLUGIN_DEV_ROOTS", "PI_WEBAPP_WATCHDOG_RESTART_HISTORY"]) delete env[key];
+  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH", "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE",
+    "PI_WEBAPP_RESTART_PORT", "PI_WEBAPP_RESTART_TOKEN", "PI_WEBAPP_LAUNCHER_NONCE", "PI_WEBAPP_PLUGIN_DEV_ROOTS",
+    "PI_WEBAPP_WATCHDOG_RESTART_HISTORY"]) delete env[key];
   const pathKey = Object.keys(env).find(key => key.toLowerCase() === "path") ?? "PATH";
   env[pathKey] = `${dirname(node)}${delimiter}${env[pathKey] ?? ""}`;
   return { ...env, PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_RUNTIME: "desktop", PI_WEBAPP_DESKTOP_PACKAGE_UPDATES: "1", PI_WEBAPP_DESKTOP_RELEASE_CHANNELS: "1", PI_WEBAPP_PI_CLI: piCli,

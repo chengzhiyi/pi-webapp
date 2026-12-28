@@ -65,7 +65,10 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
       <ul>{status.pluginWarnings.map(warning => <li key={warning.pluginId}>{warning.pluginId}: {warning.message}</li>)}</ul>
     </div>}
     {status?.lastFailure && !installing && !targetVersion && <p className={css.note}>{t(`上次升级到 ${status.lastFailure.version} 未完成，已保留当前版本：`, `The last update to ${status.lastFailure.version} did not complete; the current version was kept: `)}{status.lastFailure.message}</p>}
-    {status?.reason && <p className={css.note}>{status.reason}</p>}
+    {status?.reason && <p className={css.note}>
+      {status.reason}
+      {status.updatesPaused && client && <>{" "}<a href="pi-desktop://resume-updates" target="_blank" rel="noreferrer">{t("恢复自动更新…", "Resume automatic updates…")}</a></>}
+    </p>}
     {status?.requiresDesktopUpgrade && <p className={css.note}>
       <a href="https://github.com/chengzhiyi/pi-webapp/releases" target="_blank" rel="noreferrer">{t("下载新版桌面应用", "Download desktop update")}</a>
       {t("。安装支持更新通道的桌面版本后，可在此选择体验版并在线升级。", ". Install a desktop release with update-channel support, then return here to select preview and update online.")}

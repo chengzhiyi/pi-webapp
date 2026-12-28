@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, runtimeEnvironment, sameDocument } from "../src/app/backend.mjs";
+import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, parseSystemProxyRule, resolveSystemProxyEnv, runtimeEnvironment, sameDocument } from "../src/app/backend.mjs";
 import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const token = "a".repeat(32);
@@ -420,4 +420,86 @@ test("checkIdleForQuit returns true only for owned backends reporting idle with 
   backend.owned = false;
   backend.fetchRequest = async () => { throw new Error("must not probe unowned backend"); };
   assert.equal(await backend.checkIdleForQuit(), false);
+});
+
+test("parseSystemProxyRule and resolveSystemProxyEnv adopt OS HTTP(S) proxy only when env vars are absent", async () => {
+  assert.equal(parseSystemProxyRule("DIRECT"), null);
+  assert.equal(parseSystemProxyRule("SOCKS5 127.0.0.1:1080; DIRECT"), null);
+  assert.equal(parseSystemProxyRule("PROXY 127.0.0.1:8088; DIRECT"), "http://127.0.0.1:8088");
+  assert.equal(parseSystemProxyRule("SOCKS5 127.0.0.1:1080; HTTPS proxy.corp.internal:443"), "https://proxy.corp.internal");
+
+  // Respects user-explicit proxy env vars without calling resolver.
+  let called = false;
+  assert.deepEqual(
+    await resolveSystemProxyEnv({ HTTPS_PROXY: "http://127.0.0.1:9999" }, async () => { called = true; return "PROXY 127.0.0.1:8088"; }),
+    {},
+  );
+  assert.equal(called, false);
+
+  // Injects HTTP_PROXY, HTTPS_PROXY, and default NO_PROXY when absent.
+  assert.deepEqual(
+    await resolveSystemProxyEnv({}, async () => "PROXY 127.0.0.1:8088; DIRECT"),
+    { HTTP_PROXY: "http://127.0.0.1:8088", HTTPS_PROXY: "http://127.0.0.1:8088", NO_PROXY: "localhost,127.0.0.1,::1" },
+  );
+
+  // Preserves existing NO_PROXY if present.
+  assert.deepEqual(
+    await resolveSystemProxyEnv({ NO_PROXY: "127.0.0.1,.internal" }, async () => "PROXY 127.0.0.1:8088"),
+    { HTTP_PROXY: "http://127.0.0.1:8088", HTTPS_PROXY: "http://127.0.0.1:8088" },
+  );
+
+  // Gracefully returns empty on timeout or resolver error.
+  assert.deepEqual(await resolveSystemProxyEnv({}, async () => { throw new Error("boom"); }), {});
+  assert.deepEqual(await resolveSystemProxyEnv({}, () => new Promise(() => {}), { timeoutMs: 25 }), {});
+
+  // runtimeEnvironment strips inherited IPC channel variables.
+  const stripped = runtimeEnvironment(
+    { PATH: "p", NODE_CHANNEL_FD: "3", NODE_CHANNEL_SERIALIZATION_MODE: "json" },
+    { node: "/runtime/bin/node", npmCli: "/runtime/npm-cli.js", piCli: "/runtime/pi-cli.js" },
+  );
+  assert.equal(stripped.NODE_CHANNEL_FD, undefined);
+  assert.equal(stripped.NODE_CHANNEL_SERIALIZATION_MODE, undefined);
+});
+
+test("launcher logs startup failure stage and sanitized stderr tail without inheriting NODE_CHANNEL_FD", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-startup-diag-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fakePi = join(dir, "fake-pi.mjs");
+  await writeFile(
+    fakePi,
+    [
+      'console.error("leaked_channel=" + String(process.env.NODE_CHANNEL_FD ?? "none"));',
+      'console.error("failing URL http://127.0.0.1:9999/#secretToken12345678901234567890");',
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  const launcher = fileURLToPath(new URL("../../bin/pi-webapp.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [launcher, "__serve", process.execPath],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PI_CODING_AGENT_DIR: dir,
+        PI_WEBAPP_PI_CLI: fakePi,
+        NODE_CHANNEL_FD: "3",
+        NODE_CHANNEL_SERIALIZATION_MODE: "json",
+      },
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  assert.notEqual(result.status, 0);
+  const events = result.stderr
+    .split(/\r?\n/)
+    .map(line => { try { return JSON.parse(line); } catch { return null; } })
+    .filter(Boolean);
+  const failedEvent = events.find(ev => ev.event === "launcher_startup_failed");
+  assert.ok(failedEvent, `expected launcher_startup_failed event in stderr:\n${result.stderr}`);
+  assert.equal(failedEvent.stage, "waiting-command-list");
+  assert.equal(failedEvent.sawStdout, false);
+  assert.match(failedEvent.stderrTail, /leaked_channel=none/);
+  assert.doesNotMatch(failedEvent.stderrTail, /secretToken/);
+  assert.match(failedEvent.stderrTail, /\[URL\]/);
 });

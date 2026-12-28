@@ -173,8 +173,17 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
 
   const pluginRoots = (process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS ?? "").split(delimiter).filter(Boolean).map((root) => resolve(root));
   const piPrefix = piCli ? [resolve(piCli)] : [];
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_CHANNEL_FD;
+  delete childEnv.NODE_CHANNEL_SERIALIZATION_MODE;
   const child = spawn(pi, [...piPrefix, "--mode", "rpc", "-e", extension, ...pluginRoots.flatMap((root) => ["-e", root]), ...piArgs], {
-    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...process.env, UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || "16", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+    cwd: process.cwd(), detached: foreground, windowsHide: foreground, env: { ...childEnv, UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || "16", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(new URL("./lib/model-network-bootstrap.mjs", import.meta.url).href)}`.trim(), PI_WEBAPP_AUTO_OPEN: "0", PI_WEBAPP_FOREGROUND: foreground ? "1" : "0", PI_WEBAPP_LISTEN_HOST: host, PI_WEBAPP_LISTEN_PORT: port === undefined ? "" : String(port), PI_WEBAPP_LAUNCHER_NONCE: nonce, PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL: "1", PI_WEBAPP_LAUNCHER_VERSION: packageVersion }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  let startupStderrTail = "";
+  child.stderr?.on("data", (chunk) => {
+    if (ready) return;
+    const sanitized = chunk.toString("utf8").replace(/https?:\/\/[^\s"'<>]+/g, "[URL]").replace(/#[A-Za-z0-9_-]{16,}/g, "#[TOKEN]");
+    startupStderrTail = `${startupStderrTail}${sanitized}`.slice(-600);
   });
   child.stderr?.pipe(process.stderr, { end: false });
   let ready = false;
@@ -208,8 +217,12 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
         instanceId, pid: process.pid, piPid: child.pid, uptimeMs: Math.round(performance.now() - startedAt), ...fields }));
     } catch { /* Diagnostics must not interrupt process supervision. */ }
   };
-  // Opt-in fixture diagnostics: fixed milestones only, never RPC content or URLs.
-  const startupStage = stage => { if (process.env.PI_WEBAPP_STARTUP_TRACE === "1") lifecycle("launcher_startup_stage", { stage }); };
+  // Track the latest startup milestone so timeout/startup failures always leave an actionable trail.
+  let lastStartupStage = "spawning";
+  const startupStage = stage => {
+    lastStartupStage = stage;
+    if (process.env.PI_WEBAPP_STARTUP_TRACE === "1") lifecycle("launcher_startup_stage", { stage });
+  };
   let sawStdout = false;
   const devWatchers = [];
   let devReloadTimer;
@@ -357,6 +370,8 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
   const fail = (message) => {
     if (failed || ready) return;
     failed = true;
+    const stderrSummary = startupStderrTail.trim();
+    lifecycle("launcher_startup_failed", { stage: lastStartupStage, sawStdout, ...(stderrSummary ? { stderrTail: stderrSummary } : {}) });
     report({ type: "error", message });
     shutdown("startup_failure");
   };
