@@ -1,6 +1,7 @@
 import type { HostedMount, HostedViewIdentity, HostedViewRecovery } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "../runtime/api.ts";
 
+export const isNonAuthoringView = (kind: HostedMount["kind"]): boolean => kind === "controller" || kind === "overlay";
 export interface UnconfirmedView extends HostedViewIdentity {
   viewToken: string; kind: HostedMount["kind"]; contentId?: string;
   /** Retained for recovery is deliberately different from acknowledged/saved. */
@@ -206,16 +207,16 @@ export function forgetView(viewToken: string) {
   saveSession();
 }
 export async function reconcileView(item: UnconfirmedView): Promise<HostedViewRecovery | undefined> {
-  // Even RECONCILE can retire a controller or fence a not-yet-arrived REGISTER.
+  // Even RECONCILE can retire a non-authoring view or fence a not-yet-arrived REGISTER.
   // Another window must explicitly choose recovery for these uncertain records.
-  if (item.discovered && (item.kind === "controller" || item.frameStarted !== true)) return undefined;
+  if (item.discovered && (isNonAuthoringView(item.kind) || item.frameStarted !== true)) return undefined;
   const result = await hostedApi.view({ ...item, operation: "reconcile" });
   let state = result.recovery;
   if (state?.state === "unconfirmed" && item.frameStarted === false && ownTokens.has(item.viewToken)) {
     await hostedApi.view({ ...item, operation: "cancel-initialization" });
     forgetView(item.viewToken); state = { ...state, state: "retired" };
   }
-  if (state?.state === "retired" || state?.state === "absent" && item.kind === "controller") forgetView(item.viewToken);
+  if (state?.state === "retired" || state?.state === "absent" && isNonAuthoringView(item.kind)) forgetView(item.viewToken);
   return state;
 }
 /** A REGISTER request cannot still be in flight this long after its record was written. */
@@ -250,7 +251,7 @@ function fingerprint(elements: unknown) {
 }
 /** True only when every local copy this record protects equals the drawing the host already saved. */
 async function backupsSaved(item: UnconfirmedView, generation: number | undefined) {
-  if (item.kind === "controller") return true;
+  if (isNonAuthoringView(item.kind)) return true;
   const drafts = recoveryDrafts(item);
   if (!drafts.length) return true;
   if (item.pluginId !== officialDrawing || generation === undefined) return false;
@@ -300,8 +301,8 @@ async function probeView(item: UnconfirmedView, generation: number | undefined, 
     return settled || item.discovered ? state : reconcileView(item);
   }
   if (state?.state === "unconfirmed" && state.stale) {
-    // Its document is gone. Controllers hold no authoring data; a clean view may close normally.
-    if (item.kind === "controller") return reconcileView({ ...item, discovered: false });
+    // Its document is gone. Non-authoring views hold no authoring data; a clean view may close normally.
+    if (isNonAuthoringView(item.kind)) return reconcileView({ ...item, discovered: false });
     if (!state.dirty && !state.busy && await backupsSaved(item, generation)) {
       try { await hostedApi.view({ ...item, operation: "close" }); forgetView(item.viewToken); return { state: "retired" }; }
       catch { return state; }
@@ -375,7 +376,7 @@ export function recoveryDrafts(item: UnconfirmedView, spec?: RecoveryDraftSpec):
 // Capture prior-document backups synchronously, before React mounts a new editor.
 // The plugin's shared backup key may change as that editor adopts server state.
 for (const item of prior) {
-  if (item.kind === "controller") continue;
+  if (isNonAuthoringView(item.kind)) continue;
   const drafts = recoveryDrafts(item);
   if (!drafts.length) continue;
   item.backups = drafts.map(draft => {

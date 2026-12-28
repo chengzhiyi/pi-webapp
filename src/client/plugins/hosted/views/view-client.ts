@@ -1,6 +1,6 @@
 import type { HostedMount, HostedViewIdentity, HostedViewInput, HostedViewReply } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "../runtime/api.ts";
-import { rememberView, forgetView, markViewConnecting } from "./view-journal.ts";
+import { rememberView, forgetView, markViewConnecting, isNonAuthoringView } from "./view-journal.ts";
 import { FrameAdapter } from "../runtime/frame-adapter.ts";
 import { hostedViewPoller, HostedViewPoller } from "./view-poller.ts";
 
@@ -23,13 +23,14 @@ export class HostedViewClient {
   private pageHideBound = false;
   private readonly onPageHide = () => {
     if (this.closed || this.stopped || !this.token) return;
-    if (this.mount.kind !== "controller" && !this.frameStarted) {
+    const nonAuthoring = isNonAuthoringView(this.mount.kind);
+    if (!nonAuthoring && !this.frameStarted) {
       hostedApi.closeViewKeepalive({ ...this.identity, viewToken: this.token, operation: "cancel-initialization" });
       return;
     }
     // Only retire provably clean, idle views on abrupt window close/reload;
     // dirty/busy views intentionally stay registered for explicit recovery.
-    if (this.mount.kind === "controller" || (!this.dirty && !this.busy)) {
+    if (nonAuthoring || (!this.dirty && !this.busy)) {
       hostedApi.closeViewKeepalive({ ...this.identity, viewToken: this.token, operation: "close" });
     }
   };
@@ -45,7 +46,7 @@ export class HostedViewClient {
   }
   connecting() {
     const recorded = markViewConnecting(this.token);
-    if (!recorded && this.mount.kind !== "controller") throw new Error("Cannot protect the editor recovery journal; download local drafts before opening another editor");
+    if (!recorded && !isNonAuthoringView(this.mount.kind)) throw new Error("Cannot protect the editor recovery journal; download local drafts before opening another editor");
     this.frameStarted = true;
   }
   async flushed() { await this.changed({ dirty: false, busy: false }); }
@@ -57,8 +58,9 @@ export class HostedViewClient {
   private poller: HostedViewPoller;
   constructor(identity: HostedViewIdentity, adapter: FrameAdapter, mount: HostedMount, reconnect: () => void, failed: (error: unknown) => void, poller: HostedViewPoller = hostedViewPoller) {
     this.poller = poller; this.identity = identity; this.adapter = adapter; this.mount = mount; this.reconnect = reconnect; this.failed = failed;
-    this.dirty = mount.kind !== "controller";
-    this.busy = mount.kind !== "controller";
+    const authoring = !isNonAuthoringView(mount.kind);
+    this.dirty = authoring;
+    this.busy = authoring;
   }
   async start() {
     this.token = crypto.randomUUID();
@@ -124,7 +126,8 @@ export class HostedViewClient {
     this.stopped = true; this.unlisten?.(); this.unlisten = undefined;
     this.closing = (async () => {
       if (!this.token) return;
-      if (this.mount.kind !== "controller" && this.frameStarted && !this.frozen) {
+      const nonAuthoring = isNonAuthoringView(this.mount.kind);
+      if (!nonAuthoring && this.frameStarted && !this.frozen) {
         // Freeze can report dirty/busy status while checkpointing. Keep those writes alive;
         // if no checkpoint was made, the retained realm must still receive lifecycle commands.
         try { this.snapshot = await this.adapter.call("freeze"); }
@@ -139,7 +142,7 @@ export class HostedViewClient {
       // Use independent requests after aborting in-flight status updates. A frozen view is
       // already checkpointed. Its old-generation capability may CLOSE, but not CHANGE.
       try {
-        if (this.mount.kind !== "controller" && !this.frameStarted) {
+        if (!nonAuthoring && !this.frameStarted) {
           await hostedApi.view({ ...this.identity, viewToken: this.token, operation: "cancel-initialization" });
         } else {
           if (this.localCloseCheckpoint) {
