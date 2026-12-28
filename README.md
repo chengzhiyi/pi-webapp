@@ -4,7 +4,7 @@
 
 An open-source, local-first personal Agent workbench built on Pi. Add interactive plugins for the way you create—from diagrams, UI design, and video to software engineering—while your files, models, and edits stay in your hands.
 
-[简体中文](README.zh-CN.md) · [Get started](#get-started) · [Interactive plugins](#shape-your-workbench-with-interactive-plugins) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](website/en/introduction.md) · [npm](https://www.npmjs.com/package/pi-webapp)
+[简体中文](README.zh-CN.md) · [Website](https://pi.emath.top) · [Get started](#get-started) · [Interactive plugins](#shape-your-workbench-with-interactive-plugins) · [Download desktop](#desktop-downloads) · [Architecture](#architecture-highlights) · [User guide](https://pi.emath.top/introduction) · [npm](https://www.npmjs.com/package/pi-webapp)
 
 **Desktop test build 24:** [Direct download page](https://pi.emath.top/desktop) · [macOS Apple Silicon DMG](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/pi-0.1.73-desktop.24-mac-arm64.dmg) · [Intel, Windows & Linux downloads](#desktop-downloads) · [SHA-256 checksums](https://github.com/chengzhiyi/pi-webapp/releases/download/desktop-v0.1.73-b24/SHA256SUMS). These are unsigned/unnotarized test packages. See [safe installation](docs/desktop-testing.md).
 

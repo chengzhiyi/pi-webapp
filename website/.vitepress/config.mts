@@ -1,10 +1,119 @@
-import { defineConfig } from 'vitepress';
+import { defineConfig, type HeadConfig } from 'vitepress';
 
 const repo = 'https://github.com/chengzhiyi/pi-webapp';
+const npmUrl = 'https://www.npmjs.com/package/pi-webapp';
+const piDevUrl = 'https://pi.dev/packages/pi-webapp';
 // The site is served from the root of its own domain. For the project URL
 // (https://chengzhiyi.github.io/pi-webapp/) build with DOCS_BASE=/pi-webapp/.
 const base = process.env.DOCS_BASE ?? '/';
 const siteUrl = 'https://pi.emath.top';
+const ogImageUrl = `${siteUrl}/og-cover.jpg`;
+const enDefaultDescription = 'User guide for pi-webapp: an open-source, local-first personal customizable Agent workbench with interactive plugins.';
+const zhDefaultDescription = 'pi-webapp 使用指南：开源、本地优先的个人可定制 Agent 工作台——你负责创意，Agent 负责落地。';
+const enKeywords = 'pi-webapp,Pi Coding Agent,open-source AI agent workbench,local-first agent UI,interactive plugins,Three.js 3D Stage,OpenPencil,Excalidraw,AI developer workbench';
+const zhKeywords = 'pi-webapp,Pi Coding Agent,开源AI工作台,本地优先Agent,个人AI工作台,交互式插件,3D Stage,OpenPencil,Excalidraw,AI编程工具';
+
+function toCleanPath(relativePath: string): string {
+  const normalized = relativePath.replace(/\\/g, '/');
+  if (normalized === 'index.md') return '/';
+  if (normalized.endsWith('/index.md')) return `/${normalized.slice(0, -'index.md'.length)}`;
+  return `/${normalized.replace(/\.md$/, '')}`;
+}
+
+function buildSeoHead(pageData: { relativePath: string; filePath: string; title: string; description: string; frontmatter: Record<string, unknown> }): HeadConfig[] {
+  const rel = pageData.relativePath.replace(/\\/g, '/');
+  const head: HeadConfig[] = [];
+
+  if (rel === 'index.md' || pageData.filePath === 'en/index.md') {
+    head.push(['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/stage-3d.webp`, fetchpriority: 'high' }]);
+  } else if (rel === 'zh/index.md') {
+    head.push(['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/zh/stage-3d.webp`, fetchpriority: 'high' }]);
+  }
+
+  if (rel === '404.md' || rel.endsWith('/404.md')) {
+    head.push(['meta', { name: 'robots', content: 'noindex,follow' }]);
+    return head;
+  }
+
+  const isZh = rel === 'zh' || rel.startsWith('zh/');
+  const isHome = rel === 'index.md' || rel === 'zh/index.md';
+  const enRel = isZh ? rel.slice(3) : rel;
+  const zhRel = isZh ? rel : `zh/${rel}`;
+
+  const canonicalUrl = `${siteUrl}${toCleanPath(rel)}`;
+  const enUrl = `${siteUrl}${toCleanPath(enRel)}`;
+  const zhUrl = `${siteUrl}${toCleanPath(zhRel)}`;
+
+  const rawTitle = (pageData.title || '').trim();
+  const fullTitle = rawTitle
+    ? (rawTitle.toLowerCase().includes('pi-webapp') ? rawTitle : `${rawTitle} | pi-webapp`)
+    : 'pi-webapp';
+  const description = (pageData.description || '').trim() || (isZh ? zhDefaultDescription : enDefaultDescription);
+  const ogImageAlt = isZh
+    ? 'pi-webapp — 开源、本地优先的个人可定制 Agent 工作台与六大官方交互式插件'
+    : 'pi-webapp — Open-source, local-first personal customizable Agent workbench with six official interactive plugins';
+
+  head.push(
+    ['meta', { name: 'robots', content: 'index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1' }],
+    ['meta', { name: 'applicable-device', content: 'pc,mobile' }],
+    ['meta', { name: 'keywords', content: isZh ? zhKeywords : enKeywords }],
+    ['link', { rel: 'canonical', href: canonicalUrl }],
+    ['link', { rel: 'alternate', hreflang: 'en', href: enUrl }],
+    ['link', { rel: 'alternate', hreflang: 'zh-CN', href: zhUrl }],
+    ['link', { rel: 'alternate', hreflang: 'x-default', href: enUrl }],
+    ['meta', { property: 'og:type', content: isHome ? 'website' : 'article' }],
+    ['meta', { property: 'og:site_name', content: 'pi-webapp' }],
+    ['meta', { property: 'og:locale', content: isZh ? 'zh_CN' : 'en_US' }],
+    ['meta', { property: 'og:locale:alternate', content: isZh ? 'en_US' : 'zh_CN' }],
+    ['meta', { property: 'og:title', content: fullTitle }],
+    ['meta', { property: 'og:description', content: description }],
+    ['meta', { property: 'og:url', content: canonicalUrl }],
+    ['meta', { property: 'og:image', content: ogImageUrl }],
+    ['meta', { property: 'og:image:alt', content: ogImageAlt }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:title', content: fullTitle }],
+    ['meta', { name: 'twitter:description', content: description }],
+    ['meta', { name: 'twitter:image', content: ogImageUrl }],
+  );
+
+  if (isHome) {
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'WebSite',
+          name: 'pi-webapp',
+          alternateName: ['Pi Webapp', 'pi-webapp Workbench'],
+          url: canonicalUrl,
+          inLanguage: isZh ? 'zh-CN' : 'en',
+          description,
+        },
+        {
+          '@type': 'SoftwareApplication',
+          name: 'pi-webapp',
+          applicationCategory: 'DeveloperApplication',
+          operatingSystem: 'macOS, Windows, Linux, Web',
+          url: canonicalUrl,
+          downloadUrl: isZh ? `${siteUrl}/zh/desktop` : `${siteUrl}/desktop`,
+          softwareHelp: isZh ? `${siteUrl}/zh/introduction` : `${siteUrl}/introduction`,
+          image: ogImageUrl,
+          license: 'https://opensource.org/licenses/MIT',
+          isAccessibleForFree: true,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'USD',
+          },
+          sameAs: [repo, npmUrl, piDevUrl],
+          description,
+        },
+      ],
+    };
+    head.push(['script', { type: 'application/ld+json' }, JSON.stringify(jsonLd)]);
+  }
+
+  return head;
+}
 
 // The English guide lives in website/en/ and is published at the site root; the
 // Chinese translation lives in website/zh/ and is published under /zh/.
@@ -96,13 +205,7 @@ export default defineConfig({
   sitemap: { hostname: siteUrl },
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
   transformHead({ pageData }) {
-    if (pageData.relativePath === 'index.md' || pageData.filePath === 'en/index.md') {
-      return [['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/stage-3d.webp`, fetchpriority: 'high' }]];
-    }
-    if (pageData.relativePath === 'zh/index.md') {
-      return [['link', { rel: 'preload', as: 'image', type: 'image/webp', href: `${base}images/zh/stage-3d.webp`, fetchpriority: 'high' }]];
-    }
-    return [];
+    return buildSeoHead(pageData);
   },
 
   // Publish website/en/ at the site root. website/zh/ is already at /zh/.
