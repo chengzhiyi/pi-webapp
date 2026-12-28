@@ -67,6 +67,7 @@ for (const page of pages) {
   assert(html.includes('hreflang="zh-CN"'), `${rel}: missing zh-CN hreflang`);
   assert(html.includes('hreflang="x-default"'), `${rel}: missing x-default hreflang`);
   assert(html.includes('name="applicable-device" content="pc,mobile"'), `${rel}: missing Baidu applicable-device meta`);
+  assert(html.includes('name="baidu-site-verification" content="codeva-RSETQ6JWf5"'), `${rel}: missing Baidu site verification meta`);
   assert(html.includes('property="og:title"'), `${rel}: missing og:title`);
   assert(html.includes('property="og:image" content="https://pi.emath.top/og-cover.jpg"'), `${rel}: missing og:image`);
   if (rel === 'index.html' || rel === 'zh/index.html') {

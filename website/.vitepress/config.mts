@@ -203,7 +203,10 @@ export default defineConfig({
   appearance: 'dark',
   lastUpdated: true,
   sitemap: { hostname: siteUrl },
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }],
+    ['meta', { name: 'baidu-site-verification', content: 'codeva-RSETQ6JWf5' }],
+  ],
   transformHead({ pageData }) {
     return buildSeoHead(pageData);
   },
