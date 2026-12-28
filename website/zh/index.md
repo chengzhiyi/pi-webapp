@@ -1,6 +1,7 @@
 ---
 layout: home
 title: pi-webapp — 开源、本地优先的个人可定制 Agent 工作台
+titleTemplate: false
 
 release:
   label: 桌面构建 22

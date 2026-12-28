@@ -48,4 +48,33 @@ for (const page of pages) {
     links++;
   }
 }
-console.log(`PASS: ${pages.length} HTML pages; ${links} local links, assets and anchors resolve`);
+
+// SEO & crawler invariants (Google, Baidu, Bing, social preview cards).
+const robotsPath = join(dist, 'robots.txt');
+assert(existsSync(robotsPath), 'robots.txt must be emitted to website/.vitepress/dist');
+const robotsTxt = readFileSync(robotsPath, 'utf8');
+assert(robotsTxt.includes('Allow: /'), 'robots.txt must allow crawling');
+assert(robotsTxt.includes('Sitemap: https://pi.emath.top/sitemap.xml'), 'robots.txt must declare sitemap URL');
+assert(existsSync(join(dist, 'sitemap.xml')), 'sitemap.xml must be emitted');
+assert(existsSync(join(dist, 'og-cover.jpg')), 'og-cover.jpg must be emitted');
+
+for (const page of pages) {
+  const rel = relative(dist, page);
+  if (rel === '404.html') continue;
+  const html = readFileSync(page, 'utf8');
+  assert(/<link rel="canonical" href="https:\/\/pi\.emath\.top\/[^"]*">/.test(html), `${rel}: missing canonical link`);
+  assert(html.includes('hreflang="en"'), `${rel}: missing en hreflang`);
+  assert(html.includes('hreflang="zh-CN"'), `${rel}: missing zh-CN hreflang`);
+  assert(html.includes('hreflang="x-default"'), `${rel}: missing x-default hreflang`);
+  assert(html.includes('name="applicable-device" content="pc,mobile"'), `${rel}: missing Baidu applicable-device meta`);
+  assert(html.includes('name="baidu-site-verification" content="codeva-RSETQ6JWf5"'), `${rel}: missing Baidu site verification meta`);
+  assert(html.includes('property="og:title"'), `${rel}: missing og:title`);
+  assert(html.includes('property="og:image" content="https://pi.emath.top/og-cover.jpg"'), `${rel}: missing og:image`);
+  if (rel === 'index.html' || rel === 'zh/index.html') {
+    assert(html.includes('type="application/ld+json"'), `${rel}: missing JSON-LD structured data`);
+    assert(html.includes('SoftwareApplication'), `${rel}: missing SoftwareApplication schema`);
+    assert(!/<title>[^<]*\|\s*pi-webapp\s*<\/title>/.test(html), `${rel}: homepage title should not repeat "| pi-webapp"`);
+  }
+}
+
+console.log(`PASS: ${pages.length} HTML pages; ${links} local links, assets, anchors, and SEO invariants resolve`);
