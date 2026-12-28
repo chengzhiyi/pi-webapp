@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  type HostedViewContribution,
+  type HostedVoiceRealtimeResult,
+  isHostedViewContribution,
+  isHostedVoiceRealtimeInput,
+  isHostedVoiceTranscribeInput,
+} from '@chengzhiyi/pi-web-protocol';
+import {
+  isHostedVoiceRealtimeInput as isHostVoiceRealtimeInput,
+  isHostedVoiceTranscribeInput as isHostVoiceTranscribeInput,
+} from '#contracts/voice-companion.ts';
 
 // The release helper is plain JavaScript so it can run before npm ci.
 // @ts-expect-error No declaration file is needed for this CI-only module.
 import { syncProtocolDependency } from '../../scripts/release/sync-protocol-dependency.mjs';
+
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 test('CI replaces the local protocol link with the exact published version before installation', async t => {
   const root = await mkdtemp(join(tmpdir(), 'pi-protocol-release-'));
@@ -75,4 +89,60 @@ test('unpublished protocol can use a built pinned checkout for verification only
   await assert.rejects(syncProtocolDependency({ root, source, request: async () => new Response('', { status: 503 }) }), /503/);
   await rm(join(source, 'dist/index.d.ts'));
   await assert.rejects(syncProtocolDependency({ root, source, request: async () => new Response('', { status: 404 }) }), /ENOENT/);
+});
+
+test('installed @chengzhiyi/pi-web-protocol matches pinned manifest/lockfile and host 0.3.8 contract surface', async () => {
+  const pkg = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+  const lock = JSON.parse(await readFile(join(repoRoot, 'package-lock.json'), 'utf8'));
+  const installed = JSON.parse(
+    await readFile(join(repoRoot, 'node_modules/@chengzhiyi/pi-web-protocol/package.json'), 'utf8'),
+  );
+  const pinned = pkg.devDependencies?.['@chengzhiyi/pi-web-protocol'];
+  assert.match(pinned, /^\d+\.\d+\.\d+$/, 'protocol dependency must be pinned to an exact published version');
+  assert.equal(lock.packages?.['']?.devDependencies?.['@chengzhiyi/pi-web-protocol'], pinned);
+  assert.equal(lock.packages?.['node_modules/@chengzhiyi/pi-web-protocol']?.version, pinned);
+  assert.equal(installed.version, pinned);
+
+  // Verify 0.3.8 voice broker contract parity with host contracts (google-vertex + authQueryParam)
+  const vertexRealtime = { provider: 'google-vertex' as const };
+  assert.equal(isHostVoiceRealtimeInput(vertexRealtime), true);
+  assert.equal(
+    isHostedVoiceRealtimeInput(vertexRealtime),
+    true,
+    'installed @chengzhiyi/pi-web-protocol must accept google-vertex realtime voice input (0.3.8+)',
+  );
+
+  const vertexTranscribe = { audioBase64: 'AA==', mimeType: 'audio/wav', provider: 'google-vertex' as const };
+  assert.equal(isHostVoiceTranscribeInput(vertexTranscribe), true);
+  assert.equal(
+    isHostedVoiceTranscribeInput(vertexTranscribe),
+    true,
+    'installed @chengzhiyi/pi-web-protocol must accept google-vertex transcribe voice input (0.3.8+)',
+  );
+
+  const authQueryParam: HostedVoiceRealtimeResult['authQueryParam'] = 'ticket';
+  assert.equal(authQueryParam, 'ticket');
+
+  // Verify 0.3.8 HostedViewContribution entry.hidden typing and runtime validation
+  const baseContribution: HostedViewContribution = {
+    entry: {
+      label: 'Ambient Overlay',
+      description: { zh: 'Ambient overlay', en: 'Ambient overlay' },
+      kind: 'overlay',
+      hidden: true,
+    },
+    panels: ['overlay'],
+    artifactTools: [],
+    toolViews: [],
+    panelAlias: { prefix: 'overlay:', kind: 'overlay', title: 'Ambient Overlay' },
+  };
+  assert.equal(isHostedViewContribution(baseContribution), true);
+  assert.equal(
+    isHostedViewContribution({
+      ...baseContribution,
+      entry: { ...baseContribution.entry, hidden: 'yes' },
+    }),
+    false,
+    'installed @chengzhiyi/pi-web-protocol must reject non-boolean entry.hidden (0.3.8+)',
+  );
 });
