@@ -143,7 +143,7 @@ export interface ExternalPluginInspection {
   panels: string[];
   fileHandlers?: HostedFileHandler[];
 }
-export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "retry" | "rollback" | "refresh" | "policy" | "cancel-download" | "register-external" | "remove-external";
+export type HostedManageOperation = "install" | "enable" | "disable" | "update" | "uninstall" | "check" | "check-all" | "retry" | "rollback" | "refresh" | "policy" | "cancel-download" | "register-external" | "remove-external";
 export interface HostedManageInput { pluginId: string; operation: HostedManageOperation; /** Optional npm registry URL for `register-external`. */ registry?: string; /** Exact client nonce; cancellation cannot target another request. */ downloadId?: string; version?: string; /** Optional explicit installed version to roll back to (defaults to previous installed/active version). */ targetVersion?: string; updatePolicy?: "notify" | "automatic" | "pinned"; /** Explicit user-accepted undo-history reset warning. Never set by default. */ reopenEditors?: boolean }
 export interface HostedActionInput {
   sessionId: string; pluginId: string; generation: number; action: string; input?: unknown;

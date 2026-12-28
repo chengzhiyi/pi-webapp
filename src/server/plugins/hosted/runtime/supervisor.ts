@@ -18,6 +18,8 @@ export interface HostedSwitchHooks {
   committed(active: ActiveHostedPlugin): Promise<void>;
   /** Resume the old generation after a failed preparation. */
   resume(): Promise<void>;
+  /** Optional hook invoked when an active worker process exits or errors unexpectedly. */
+  onWorkerCrash?(error: Error): void;
 }
 export type HostedRuntimePhase = "disabled" | "starting" | "active" | "draining" | "switching" | "failed";
 const noViews: HostedSwitchHooks = { canSwitch: () => true, freeze: async () => {}, committed: async () => {}, resume: async () => {} };
@@ -82,7 +84,13 @@ export class HostedPluginSupervisor {
       if (!old) this.phaseValue = "starting";
       let candidate: HostedRuntimeProcess | null = null, committed = false, frozen = false;
       try {
-        candidate = await HostedRuntimeProcess.start(pkg, generation + 1, this.workerEntry, this.callBroker);
+        candidate = await HostedRuntimeProcess.start(pkg, generation + 1, this.workerEntry, this.callBroker, undefined, (error) => {
+          if (this.worker === activeWorker && this.phaseValue === "active") {
+            this.phaseValue = "failed";
+            this.hooks.onWorkerCrash?.(error);
+          }
+        });
+        const activeWorker = candidate;
         this.phaseValue = "draining";
         // Existing calls retain their old generation. New requests cannot start while draining.
         if (old && !await old.waitForIdle(timeoutMs)) throw new HostedPluginError("drain_pending", "Plugin calls are still running; switch deferred without killing them");
@@ -139,7 +147,14 @@ export class HostedPluginSupervisor {
           throw new HostedPluginError("restart_recovery_changed", "Plugin state changed during host handoff; retain data and reconnect to its current owner");
         }
         try {
-          this.worker = await HostedRuntimeProcess.start(old.package, old.generation, this.workerEntry, this.callBroker);
+          let restored: HostedRuntimeProcess | null = null;
+          restored = await HostedRuntimeProcess.start(old.package, old.generation, this.workerEntry, this.callBroker, undefined, (error) => {
+            if (this.worker === restored && this.phaseValue === "active") {
+              this.phaseValue = "failed";
+              this.hooks.onWorkerCrash?.(error);
+            }
+          });
+          this.worker = restored;
           await this.hooks.validateCandidate?.(this.worker.tools);
         } catch (error) {
           await this.worker?.dispose(); this.worker = null; this.phaseValue = "failed";

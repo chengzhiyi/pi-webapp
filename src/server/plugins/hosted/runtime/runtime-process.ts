@@ -44,20 +44,24 @@ export class HostedRuntimeProcess {
   tools: HostedToolDescriptor[] = [];
 
   private readonly broker: BrokerCall;
-  private constructor(pkg: HostedPackage, generation: number, entry: string, broker: BrokerCall) {
-    this.package = pkg; this.generation = generation; this.broker = broker;
+  private readonly onUnexpectedExit?: (error: Error) => void;
+  private constructor(pkg: HostedPackage, generation: number, entry: string, broker: BrokerCall, onUnexpectedExit?: (error: Error) => void) {
+    this.package = pkg; this.generation = generation; this.broker = broker; this.onUnexpectedExit = onUnexpectedExit;
     const env = buildHostedWorkerEnv();
     this.child = fork(entry, [], { env, execArgv: [], cwd: pkg.root, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" });
     this.child.on("message", message => { void this.receive(message); });
     this.child.once("error", error => this.fail(error));
-    this.child.once("exit", () => this.fail(new HostedPluginError("worker_exited", "Plugin process exited")));
+    this.child.once("exit", (code, signal) => {
+      const detail = signal ? `signal ${signal}` : code !== null ? `code ${code}` : "unknown reason";
+      this.fail(new HostedPluginError("worker_exited", `Plugin process exited (${detail})`));
+    });
   }
   get pid(): number | undefined { return this.child.pid; }
   get inFlight(): number { return [...this.pending.values()].filter(p => !!p.invocation).length; }
   get healthy(): boolean { return !this.stopped && !this.unhealthy && !this.closing; }
 
-  static async start(pkg: HostedPackage, generation: number, workerEntry: string, broker: BrokerCall, timeoutMs = 10_000): Promise<HostedRuntimeProcess> {
-    const worker = new HostedRuntimeProcess(pkg, generation, workerEntry, broker);
+  static async start(pkg: HostedPackage, generation: number, workerEntry: string, broker: BrokerCall, timeoutMs = 10_000, onUnexpectedExit?: (error: Error) => void): Promise<HostedRuntimeProcess> {
+    const worker = new HostedRuntimeProcess(pkg, generation, workerEntry, broker, onUnexpectedExit);
     try {
       await worker.request("initialize", { entry: join(pkg.root, pkg.manifest.backend.entry.slice(2)), pluginId: pkg.id, version: pkg.version, generation }, timeoutMs);
       const description = await worker.request("describe", undefined, timeoutMs) as { tools?: HostedToolDescriptor[] };
@@ -75,9 +79,14 @@ export class HostedRuntimeProcess {
     } catch (error) { await worker.dispose(); throw error; }
   }
   private fail(error: Error) {
+    if (this.stopped) return;
     this.stopped = true;
+    const unexpected = !this.closing;
     for (const value of this.pending.values()) { clearTimeout(value.timer); value.reject(error); }
     this.pending.clear(); this.events.emit("idle");
+    if (unexpected) {
+      try { this.onUnexpectedExit?.(error); } catch { /* Diagnostics hooks must never crash host cleanup. */ }
+    }
   }
   private async receive(raw: unknown): Promise<void> {
     if (!raw || typeof raw !== "object" || this.stopped) return;
