@@ -16,9 +16,14 @@ const encode = (event: BridgeEvent) => `${JSON.stringify(event)}\n`;
 export class EventSubscribers {
   private readonly streams = new Set<Stream>();
   private readonly onChange?: (count: number) => void;
+  private readonly onPublish?: (eventType: BridgeEvent["type"], byteLength: number, subscriberCount: number) => void;
 
-  constructor(onChange?: (count: number) => void) {
+  constructor(
+    onChange?: (count: number) => void,
+    onPublish?: (eventType: BridgeEvent["type"], byteLength: number, subscriberCount: number) => void,
+  ) {
     this.onChange = onChange;
+    this.onPublish = onPublish;
   }
 
   get size(): number { return this.streams.size; }
@@ -32,13 +37,16 @@ export class EventSubscribers {
     stream.once("close", () => {
       if (this.streams.delete(stream)) this.notify();
     });
-    stream.write(encode(snapshot));
+    const line = encode(snapshot);
+    stream.write(line);
+    this.onPublish?.(snapshot.type, Buffer.byteLength(line), this.streams.size);
     this.notify();
   }
 
   publish(event: BridgeEvent): void {
     if (!this.streams.size) return;
     const line = encode(event);
+    this.onPublish?.(event.type, Buffer.byteLength(line), this.streams.size);
     for (const stream of this.streams) if (this.canWrite(stream)) stream.write(line);
   }
 

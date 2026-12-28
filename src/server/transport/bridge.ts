@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
@@ -34,6 +35,7 @@ import { isPackageSource } from "#contracts/config-source.ts";
 import type { SelfUpdater } from "../updates/self-update.ts";
 import type { WebPluginCatalogView } from "../plugins/registry/web-plugins.ts";
 import { NodeTelemetry } from "#platform/telemetry/telemetry.ts";
+import { ServerPerfMonitor } from "#platform/telemetry/perf-monitor.ts";
 import { isExpectedError, isContentOperation, opaqueError, type DiagnosticFields, type ErrorCorrelation } from "#contracts/telemetry.ts";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { buildId } from "#contracts/build-info.ts";
@@ -145,13 +147,57 @@ export interface Bridge {
   close(options?: { reconnect?: boolean }): Promise<void>;
 }
 
+const COMPRESSIBLE_CONTENT_TYPE_RE = /^(?:text\/|application\/(?:json|javascript)|image\/svg\+xml)/i;
+const MIN_GZIP_BYTES = 1024;
+const responseContext = new WeakMap<ServerResponse, { req: IncomingMessage; bytes: number }>();
+
+function acceptsGzip(req: IncomingMessage | undefined): boolean {
+  const header = req?.headers["accept-encoding"];
+  if (typeof header !== "string") return false;
+  return /\bgzip\b/i.test(header);
+}
+
+function appendVary(existing: string | undefined, token: string): string {
+  if (!existing) return token;
+  const parts = existing.split(",").map(item => item.trim().toLowerCase());
+  return parts.includes(token.toLowerCase()) ? existing : `${existing}, ${token}`;
+}
+
+function sendPayload(
+  req: IncomingMessage | undefined,
+  res: ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+  body: Buffer,
+  precompressedGzip?: Buffer,
+): void {
+  const contentType = headers["Content-Type"] ?? "";
+  const compressible = COMPRESSIBLE_CONTENT_TYPE_RE.test(contentType);
+  if (compressible) {
+    headers.Vary = appendVary(headers.Vary, "Accept-Encoding");
+  }
+  let out = body;
+  if (compressible && body.length >= MIN_GZIP_BYTES && acceptsGzip(req)) {
+    const compressed = precompressedGzip ?? gzipSync(body, { level: 1 });
+    if (compressed.length < body.length) {
+      out = compressed;
+      headers["Content-Encoding"] = "gzip";
+    }
+  }
+  const ctx = responseContext.get(res);
+  if (ctx) ctx.bytes = out.length;
+  res.writeHead(status, headers);
+  res.end(out);
+}
+
 function json(res: ServerResponse, status: number, body: unknown): void {
   if (typeof body === "object" && body !== null && "error" in body) body = {
     errorCode: status >= 500 ? "server_error" : "validation_error", ...body,
     requestId: res.getHeader("X-Request-ID"), operationId: res.getHeader("X-Operation-ID"),
   };
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-  res.end(JSON.stringify(body));
+  const payload = Buffer.from(JSON.stringify(body), "utf8");
+  const ctx = responseContext.get(res);
+  sendPayload(ctx?.req, res, status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }, payload);
 }
 
 function validPeerIdentifier(value: unknown): string | null {
@@ -452,7 +498,15 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const tokenText = fixedToken && /^[A-Za-z0-9_-]{32}$/.test(fixedToken) ? fixedToken : randomBytes(24).toString("base64url");
   const token = Buffer.from(tokenText);
   const pickerKind = directoryPickerKind();
-  const streams = new EventSubscribers((count) => host.onSubscriberCountChange?.(count));
+  const perfMonitor = new ServerPerfMonitor({
+    onWarning: (cause, fields) => {
+      telemetry.capture(cause, { ...fields, piVersion: VERSION });
+    },
+  });
+  const streams = new EventSubscribers(
+    (count) => host.onSubscriberCountChange?.(count),
+    (eventType, byteLength, subscriberCount) => perfMonitor.recordBroadcast(eventType, byteLength, subscriberCount),
+  );
   const preferences = new PluginPreferences(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json"));
   try { await preferences.load(); } catch (error) { await telemetry.close(); throw error; }
   const selectionRefKeyFile = join(dirname(options.pluginSettingsFile ?? join(getAgentDir(), "pi-web", "plugins.json")), "selection-ref-key");
@@ -538,6 +592,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     if (correlation.operationId) res.setHeader("X-Operation-ID", correlation.operationId);
     let path = "/";
     const started = performance.now();
+    const reqCtx = { req, bytes: 0 };
+    responseContext.set(res, reqCtx);
     const fail = (cause: unknown, status: number, message: string) => {
       const expected = isExpectedError(cause);
       const diagnostic = !expected && isContentOperation(path) ? opaqueError(cause, "Agent or provider operation failed") : cause;
@@ -545,7 +601,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       json(res, status, { error: message, errorId, errorReported: telemetry.enabled, errorCode: isExpectedError(cause) ? "validation_error" : "unexpected_error" });
     };
     res.once("finish", () => {
-      if (!path.startsWith("/api/telemetry/")) telemetry.breadcrumb("request", { ...correlation, route: path, method: req.method, status: res.statusCode, durationMs: Math.round(performance.now() - started) });
+      const durationMs = performance.now() - started;
+      perfMonitor.recordHttp(req.method ?? "GET", path, res.statusCode, durationMs, reqCtx.bytes);
+      if (!path.startsWith("/api/telemetry/")) telemetry.breadcrumb("request", { ...correlation, route: path, method: req.method, status: res.statusCode, durationMs: Math.round(durationMs) });
     });
     try {
       const browserOrigin = listenHost === "0.0.0.0" ? publishedLoopbackOrigin(req.headers.host) : origin;
@@ -569,7 +627,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           return;
         }
         if (loaded) {
-          const { asset, bytes } = loaded;
+          const { asset, bytes, gzip } = loaded;
           // Vite content-hashed static bundles under /assets/ are immutable; HTML (fresh per-request CSP nonce) and unhashed files stay no-store.
           const immutableAsset = /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf)$/.test(path);
           const headers: Record<string, string> = {
@@ -583,8 +641,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             headers.Vary = "Origin";
             if (req.headers.origin === "null") headers["Access-Control-Allow-Origin"] = "null";
           }
-          res.writeHead(200, headers);
-          res.end(path === "/" ? bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`) : bytes);
+          const body = path === "/"
+            ? Buffer.from(bytes.toString("utf8").replace("<head>", `<head><meta name="pi-style-nonce" content="${styleNonce}">`), "utf8")
+            : bytes;
+          sendPayload(req, res, 200, headers, body, path === "/" ? undefined : gzip);
           return;
         }
       }
@@ -617,8 +677,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           res.setHeader("Content-Security-Policy", asset.csp ?? HOSTED_FRAME_CSP);
           const servicePortsHeader = formatServicePortsHeader(asset.servicePorts);
           if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);
-          res.writeHead(200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" });
-          res.end(asset.bytes);
+          sendPayload(req, res, 200, { "Content-Type": asset.mime, "Cache-Control": "private, max-age=31536000, immutable" }, Buffer.from(asset.bytes));
         } catch { json(res, 404, { error: "插件资源不可用" }); }
         return;
       }
@@ -626,8 +685,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         try {
           const pluginAsset = await host.pluginAsset?.(req.url ?? path);
           if (!pluginAsset) { json(res, 404, { error: "插件资源不存在" }); return; }
-          res.writeHead(200, { "Content-Type": pluginAsset.type, "Cache-Control": "no-store" });
-          res.end(pluginAsset.bytes);
+          sendPayload(req, res, 200, { "Content-Type": pluginAsset.type, "Cache-Control": "no-store" }, Buffer.from(pluginAsset.bytes));
         } catch (cause) { fail(cause, 404, "插件资源不可用"); }
         return;
       }
@@ -1250,6 +1308,9 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       }
       if (req.method === "GET" && path === "/api/runtime/activity") {
         json(res, 200, runtimeActivity()); return;
+      }
+      if (req.method === "GET" && path === "/api/runtime/perf") {
+        json(res, 200, perfMonitor.snapshot({ activeSubscribers: streams.size })); return;
       }
       if (req.method === "GET" && path === "/api/update/version") {
         try {
@@ -1949,6 +2010,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       streams.publish(event);
     },
     async close(options) {
+      perfMonitor.dispose();
       disposeVoiceRelay?.();
       logins.close();
       await pluginRegistry.close();

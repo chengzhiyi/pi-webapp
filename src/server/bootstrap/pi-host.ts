@@ -925,17 +925,23 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("agent_start", (_event, ctx) => { shared.tuiAgentError = false; shared.bridge?.breadcrumb?.("agent_start", diagnosticContext(ctx)); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("turn_start", () => { shared.tuiTimings.onTurnStart(); });
   pi.on("message_start", (event) => {
-    if (event.message.role === "assistant") shared.tuiTimings.onAssistantStart();
+    if (event.message.role === "assistant") {
+      shared.lastStreamAt = 0;
+      shared.tuiTimings.onAssistantStart();
+    }
   });
   pi.on("agent_end", (_event, ctx) => publishSnapshot(ctx));
-  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
+  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.lastStreamAt = 0; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("tool_execution_start", (event, ctx) => { shared.tools?.start(event, diagnosticContext(ctx)); });
   pi.on("tool_execution_end", (event, ctx) => { shared.tools?.end(event, diagnosticContext(ctx)); });
   pi.on("model_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("thinking_level_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("message_end", (event, ctx) => {
     if (event.message.role === "user" || event.message.role === "toolResult") shared.tuiTimings.onUserOrToolMessageEnd();
-    if (event.message.role === "assistant") shared.tuiTimings.onAssistantEnd(event.message);
+    if (event.message.role === "assistant") {
+      shared.lastStreamAt = 0;
+      shared.tuiTimings.onAssistantEnd(event.message);
+    }
     if (event.message.role === "assistant" && event.message.stopReason === "error") {
       shared.tuiAgentError = true;
       const errorId = shared.bridge?.reportError?.(new Error("Agent response failed"), { ...shared.operation, stage: "agent", code: "agent_failed", level: "warning", piVersion: VERSION });
@@ -950,6 +956,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
   pi.on("session_tree", (_event, ctx) => {
     shared.tuiStreaming = null;
+    shared.lastStreamAt = 0;
     shared.tuiTimings.onSettled();
     if (shared.selected === "tui") shared.bridge?.publish({ type: "stream", message: null });
     publishSnapshot(ctx);
@@ -958,6 +965,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("message_update", (event, ctx) => {
     shared.current = ctx;
     if (event.message.role !== "assistant") return;
+    const now = Date.now();
+    // Skip redundant O(N) block projection & token estimation between 60ms stream frames,
+    // while always projecting the first delta (lastStreamAt === 0) immediately for accurate TTFT.
+    if (shared.lastStreamAt !== 0 && now - shared.lastStreamAt < 60) return;
     const blocks = contentBlocks(event.message.content);
     const liveTokPerSec = shared.tuiTimings.onAssistantUpdate(blocks);
     shared.tuiStreaming = {
@@ -968,8 +979,6 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
     };
     if (shared.selected !== "tui" || shared.bridge === null) return;
-    const now = Date.now();
-    if (now - shared.lastStreamAt < 60) return;
     shared.lastStreamAt = now;
     shared.bridge.publish({
       type: "stream",

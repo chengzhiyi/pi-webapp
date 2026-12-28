@@ -654,19 +654,22 @@ export class WorkspaceSessions {
           }
         }
         if (event.type === "message_update" && event.message.role === "assistant") {
-          const blocks = contentBlocks(event.message.content);
-          const liveTokPerSec = runtime.timings.onAssistantUpdate(blocks);
-          runtime.streaming = {
-            id: "stream",
-            role: "assistant",
-            timestamp: new Date(event.message.timestamp).toISOString(),
-            blocks,
-            ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
-          };
-          if (Date.now() - lastStreamAt >= 60) {
-            lastStreamAt = Date.now();
+          const now = Date.now();
+          // Skip redundant O(N) block projection & token estimation between 60ms stream frames,
+          // while always projecting the first delta (lastStreamAt === 0) immediately for accurate TTFT.
+          if (lastStreamAt === 0 || now - lastStreamAt >= 60) {
+            const blocks = contentBlocks(event.message.content);
+            const liveTokPerSec = runtime.timings.onAssistantUpdate(blocks);
+            runtime.streaming = {
+              id: "stream",
+              role: "assistant",
+              timestamp: new Date(event.message.timestamp).toISOString(),
+              blocks,
+              ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
+            };
+            lastStreamAt = now;
             publish({ type: "stream", message: runtime.streaming });
-            const fullText = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ");
+            const fullText = blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join(" ");
             emitAssistantActivity(fullText);
           }
         }
@@ -674,6 +677,7 @@ export class WorkspaceSessions {
         if (["message_end", "agent_start", "agent_settled", "session_info_changed", "entry_appended", "queue_update"].includes(event.type)) {
           if ((event.type === "message_end" && event.message.role === "assistant") || event.type === "agent_settled") {
             runtime.streaming = null;
+            lastStreamAt = 0;
             publish({ type: "stream", message: null });
           }
           publish({ type: "snapshot", session: this.snapshotOf(runtime) });

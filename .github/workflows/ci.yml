@@ -194,6 +194,7 @@ jobs:
       - run: npm run lint -- --reporter=github
       - run: npm run check
       - run: npm run build
+      - run: npm run verify:perf-budget
       - run: npm test
       - name: Verify actual bootstrap with an alpha host identity
         run: |

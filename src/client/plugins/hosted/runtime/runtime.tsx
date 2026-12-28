@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
 import type {
   AttachSelectionRefOptions,
@@ -683,14 +683,64 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session
         ? (declarative
           ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} tool={props} open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} renderMarkdown={props.renderMarkdown} />
-          : <HostedFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-            mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} update={{ call: props.call, result: props.result, running: props.running }}
-            open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} />)
+          : <HostedToolFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
+            sessionId={props.session.sessionId} locale={props.locale} call={props.call} result={props.result} running={props.running}
+            panelPrefix={contribution.panelAlias.prefix} openPanel={props.openPanel} sendMessage={props.sendMessage} />)
         : null }] : [],
       resolvePanel: id => id.startsWith(contribution.panelAlias.prefix) ? { kind: panelKind(contribution.panelAlias.kind), contentId: id.slice(contribution.panelAlias.prefix.length), title: contribution.panelAlias.title } : null,
     },
   } };
 }
+const HostedToolFrame = memo(function HostedToolFrame({
+  card,
+  reconnect,
+  abort,
+  sessionId,
+  locale,
+  call,
+  result,
+  running,
+  panelPrefix,
+  openPanel,
+  sendMessage,
+}: {
+  card: HostedPluginCard;
+  reconnect: () => void;
+  abort: () => Promise<void>;
+  sessionId: string;
+  locale: "zh" | "en";
+  call: ToolViewProps["call"];
+  result: ToolViewProps["result"];
+  running: boolean;
+  panelPrefix: string;
+  openPanel: ToolViewProps["openPanel"];
+  sendMessage: ToolViewProps["sendMessage"];
+}) {
+  const mount = useMemo(
+    () => ({ kind: "tool" as const, sessionId, locale, theme: theme() }),
+    [sessionId, locale],
+  );
+  const update = useMemo(
+    () => ({ call, result, running }),
+    [call, result, running],
+  );
+  const handleOpen = useCallback(
+    (_nextKind: string, id: string) => openPanel(`${panelPrefix}${id}`),
+    [openPanel, panelPrefix],
+  );
+  return (
+    <HostedFrame
+      card={card}
+      reconnect={reconnect}
+      abort={abort}
+      mount={mount}
+      update={update}
+      open={handleOpen}
+      sendMessage={sendMessage}
+    />
+  );
+});
+
 /** The v1 runtime is untouched. Hosted frames and declarative views are adapted into existing workbench rendering slots. */
 export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en") {
   const [cards, setCards] = useState<HostedPluginCard[]>([]);

@@ -16,6 +16,9 @@ import type { ViewMessage } from "../../src/client/bridge/pi-bridge.ts";
 import { clearWorkspaceSearchCache, searchWorkspaceFiles } from "../../src/plugins/builtin/files/server/workspace-search.ts";
 import { workspaceGitDiff } from "../../src/plugins/builtin/git/server/workspace-git.ts";
 import { workspaceGitCommitDiff } from "../../src/plugins/builtin/git/server/workspace-git-history.ts";
+import { WorkspaceAssetService } from "../../src/server/assets/workspace-asset-service.ts";
+import { ServerPerfMonitor } from "../../src/platform/telemetry/perf-monitor.ts";
+import { MessageTimingTracker } from "../../src/server/sessions/message-timing.ts";
 import { controlledReply } from "../helpers/controlled-reply.ts";
 
 const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -547,4 +550,184 @@ test("perf: cross-project session switches reuse compiled extension factories in
     else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("perf: WorkspaceAssetService caches file SHA-256 by stat metadata and avoids re-hashing unchanged files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-assets-"));
+  const service = new WorkspaceAssetService();
+  try {
+    await mkdir(join(root, "media"), { recursive: true });
+    await Promise.all(Array.from({ length: 25 }, (_, i) =>
+      writeFile(join(root, "media", `clip-${i}.txt`), `asset content ${i} ${"z".repeat(1024)}`),
+    ));
+
+    const first = await service.list(root, "ws-perf");
+    assert.equal(first.assets.length, 25);
+    const afterFirst = service.getScanStats();
+    assert.equal(afterFirst.hashMisses, 25);
+    assert.equal(afterFirst.hashHits, 0);
+
+    // Second scan on unchanged files must hit cache for every file with zero new hashes.
+    const second = await service.list(root, "ws-perf");
+    assert.equal(second.assets.length, 25);
+    const afterSecond = service.getScanStats();
+    assert.equal(afterSecond.hashMisses, 25, "unchanged scan must not re-hash any file");
+    assert.equal(afterSecond.hashHits, 25);
+
+    // Mutating one file must re-hash only that single file.
+    await writeFile(join(root, "media", "clip-0.txt"), `updated content ${"y".repeat(2048)}`);
+    await service.list(root, "ws-perf");
+    const afterEdit = service.getScanStats();
+    assert.equal(afterEdit.hashMisses, 26, "editing one file must trigger exactly one re-hash");
+    assert.equal(afterEdit.hashHits, 49);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: ServerPerfMonitor records metrics, cooldown-throttles warnings, and bridge serves compressed responses + /api/runtime/perf", async () => {
+  const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+  const monitor = new ServerPerfMonitor({
+    slowRouteMs: 100,
+    warnRouteMs: 250,
+    largeBroadcastBytes: 1024,
+    warningCooldownMs: 60_000,
+    enableTimers: false,
+    onWarning: (err, fields) => warnings.push({ message: err.message, fields }),
+  });
+  try {
+    monitor.recordHttp("GET", "/api/session", 200, 320, 4096);
+    monitor.recordHttp("GET", "/api/session", 200, 350, 4096); // same route within cooldown -> deduplicated
+    monitor.recordBroadcast("snapshot", 2048, 1);
+    monitor.recordBroadcast("snapshot", 2048, 1); // cooldown deduplicated
+    const snap = monitor.snapshot({ activeSubscribers: 1 });
+    assert.equal(snap.http.totalRequests, 2);
+    assert.equal(snap.http.slowRequests, 2);
+    assert.equal(snap.streams.largeBroadcasts, 2);
+    assert.equal(warnings.length, 2, "identical perf warnings must be cooldown-throttled");
+    assert.equal(warnings[0]!.fields.stage, "perf");
+    assert.equal(warnings[0]!.fields.perfKind, "slow_route");
+    assert.equal(warnings[1]!.fields.perfKind, "large_broadcast");
+  } finally {
+    monitor.dispose();
+  }
+
+  // Verify live bridge /api/runtime/perf endpoint and HTTP gzip compression on large JSON & CSS.
+  const largeSession = {
+    schemaVersion: 1 as const,
+    sessionId: "session-gzip",
+    cwd: process.cwd(),
+    name: "Gzip perf session",
+    model: null,
+    thinkingLevel: null,
+    thinkingLevels: [],
+    idle: true,
+    contextUsage: null,
+    messages: Array.from({ length: 20 }, (_, i) => ({
+      id: `m-${i}`,
+      role: "assistant" as const,
+      timestamp: "2026-01-01T00:00:00Z",
+      blocks: [{ kind: "text" as const, text: `Repeated payload line ${i} `.repeat(20) }],
+    })),
+    pluginEntries: [],
+  };
+  const host: BridgeHost = {
+    snapshot: () => largeSession,
+    sessionMeta: () => ({ sessionId: largeSession.sessionId, cwd: largeSession.cwd, idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    workspaces: async () => ({ items: [], activeId: null, sessions: [] }),
+    async addWorkspace() {},
+    async selectWorkspace() {},
+    async newSessionInWorkspace() {},
+    async removeWorkspace() {},
+    async selectSession() {},
+    models: () => [],
+    async setModel() {},
+    async setThinkingLevel() {},
+    config: () => ({ projectTrusted: true, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+    async updateConfig() { return this.config(); },
+  };
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-bridge-gzip-"));
+  const bridge = await startBridge(host, webRoot, undefined, { pluginSettingsFile: join(root, "plugins.json") });
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Accept-Encoding": "gzip" };
+    const sessionRes = await fetch(`${url.origin}/api/session`, { headers });
+    assert.equal(sessionRes.status, 200);
+    assert.equal(sessionRes.headers.get("content-encoding"), "gzip", "large JSON responses must be gzip-compressed");
+    const parsedSession = await sessionRes.json() as { sessionId: string };
+    assert.equal(parsedSession.sessionId, "session-gzip");
+
+    const perfRes = await fetch(`${url.origin}/api/runtime/perf`, { headers });
+    assert.equal(perfRes.status, 200);
+    const perf = await perfRes.json() as {
+      schemaVersion: number;
+      http: { totalRequests: number; topSlowRoutes: Array<{ route: string }> };
+      memory: { rssMb: number; heapUsedMb: number };
+      eventLoop: { p99Ms: number };
+    };
+    assert.equal(perf.schemaVersion, 1);
+    assert.ok(perf.http.totalRequests >= 1);
+    assert.ok(perf.memory.rssMb > 0 && perf.memory.heapUsedMb > 0);
+    assert.ok(typeof perf.eventLoop.p99Ms === "number");
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("perf: MessageTimingTracker estimates large CJK/Latin transcripts without regex allocations", () => {
+  let clock = 0;
+  const tracker = new MessageTimingTracker(() => clock);
+  tracker.onTurnStart();
+  tracker.onAssistantStart();
+  clock = 50;
+  const chunk1 = [{ kind: "text" as const, text: "中文测试内容 ".repeat(500) + "const x = 1;\n".repeat(500) }];
+  assert.equal(tracker.onAssistantUpdate(chunk1), undefined);
+  clock = 1050;
+  const chunk2 = [{ kind: "text" as const, text: chunk1[0]!.text + "新增中文输出 ".repeat(500) }];
+  const tokPerSec = tracker.onAssistantUpdate(chunk2);
+  assert.ok(typeof tokPerSec === "number" && tokPerSec > 1_000, `expected positive live tok/s, got ${tokPerSec}`);
+});
+
+test("perf: view-journal bounds retired localStorage records to prevent unbounded quota growth", async (t) => {
+  const store = new Map<string, string>();
+  const local = {
+    get length() { return store.size; },
+    key: (i: number) => [...store.keys()][i] ?? null,
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  const sessionStore = new Map<string, string>();
+  const sess = {
+    get length() { return sessionStore.size; },
+    key: (i: number) => [...sessionStore.keys()][i] ?? null,
+    getItem: (k: string) => sessionStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { sessionStore.set(k, String(v)); },
+    removeItem: (k: string) => { sessionStore.delete(k); },
+    clear: () => { sessionStore.clear(); },
+  };
+  const prevLocal = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const prevSession = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: local });
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: sess });
+  t.after(() => {
+    if (prevLocal) Object.defineProperty(globalThis, "localStorage", prevLocal);
+    else delete (globalThis as Record<string, unknown>).localStorage;
+    if (prevSession) Object.defineProperty(globalThis, "sessionStorage", prevSession);
+    else delete (globalThis as Record<string, unknown>).sessionStorage;
+  });
+  const journal = await import(`../../src/client/plugins/hosted/views/view-journal.ts?perf=${Date.now()}`);
+  for (let i = 0; i < 110; i++) {
+    const token = `tok-${String(i).padStart(4, "0")}`;
+    journal.rememberView({ sessionId: "s-perf", pluginId: "p-perf", generation: 1, mountId: `m-${i}` }, token, { kind: "tool", sessionId: "s-perf", locale: "en", theme: "light" });
+    journal.forgetView(token);
+  }
+  assert.ok(store.size <= 130, `expected bounded retired journal keys (<= 130), got ${store.size}`);
+  // The most recently retired token must remain fenced.
+  assert.equal(store.get("pi:hosted:retired-view:v1:tok-0109"), "true");
 });

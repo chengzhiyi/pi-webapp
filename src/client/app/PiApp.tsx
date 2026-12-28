@@ -199,11 +199,28 @@ export function PiApp() {
     }
   }, [bridge.connection, bridge.session?.sessionId]);
   // Backend rejects duplicate tool ownership; the compatibility card contains no editor.
-  const activePlugins = [sideChatPlugin, ...v1Plugins, ...(desktopPlugin ? [desktopPlugin] : []), ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
-    existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool))))];
-  const plugins = activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery];
-  const pluginSettingsSections = plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section })));
-  const pluginSidebarFooterItems = plugins.flatMap(plugin => (plugin.definition.workbench?.sidebarFooterItems ?? []).map(item => ({ pluginId: plugin.id, instanceId: plugin.instanceId, item })));
+  const activePlugins = useMemo(
+    () => [
+      sideChatPlugin,
+      ...v1Plugins,
+      ...(desktopPlugin ? [desktopPlugin] : []),
+      ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
+        existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool)))),
+    ],
+    [sideChatPlugin, v1Plugins, desktopPlugin, hosted.plugins],
+  );
+  const plugins = useMemo(
+    () => (activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery]),
+    [activePlugins, recovery],
+  );
+  const pluginSettingsSections = useMemo(
+    () => plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section }))),
+    [plugins],
+  );
+  const pluginSidebarFooterItems = useMemo(
+    () => plugins.flatMap(plugin => (plugin.definition.workbench?.sidebarFooterItems ?? []).map(item => ({ pluginId: plugin.id, instanceId: plugin.instanceId, item }))),
+    [plugins],
+  );
   const inactivePlugins = useMemo(() => [...bridge.disabledPlugins, ...hosted.inactivePlugins], [bridge.disabledPlugins, hosted.inactivePlugins]);
   const peerDelegateToolPlugin = useMemo<LoadedPlugin>(() => ({
     id: BUILTIN_IDS.peers,
