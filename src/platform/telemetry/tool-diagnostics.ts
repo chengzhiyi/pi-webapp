@@ -104,6 +104,7 @@ interface Options {
   capture: (cause: unknown, context: DiagnosticFields) => string | undefined;
   breadcrumb: (category: string, context: DiagnosticFields) => void;
   anonymize: (value: string) => string;
+  resolvePluginId?: (toolName: string) => string | undefined;
   now?: () => number;
 }
 const limit = 256;
@@ -123,9 +124,12 @@ export class ToolDiagnostics {
     this.clear(); return false;
   }
   private identity(event: ToolIdentity): ToolDiagnosticFields {
+    const builtin = builtinToolNames.has(event.toolName);
+    const pluginId = builtin ? undefined : this.options.resolvePluginId?.(event.toolName);
     return {
-      toolName: builtinToolNames.has(event.toolName) ? event.toolName : "custom",
-      ...(builtinToolNames.has(event.toolName) ? {} : { toolId: createHash("sha256").update(event.toolName).digest("hex").slice(0, 16) }),
+      toolName: builtin ? event.toolName : "custom",
+      ...(builtin ? {} : { toolId: createHash("sha256").update(event.toolName).digest("hex").slice(0, 16) }),
+      ...(pluginId ? { pluginId } : {}),
       toolCallId: this.options.anonymize(`tool-call:${event.toolCallId}`),
     };
   }

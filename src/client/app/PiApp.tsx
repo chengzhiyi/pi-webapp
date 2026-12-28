@@ -833,7 +833,16 @@ export function PiApp() {
         return <PluginBoundary key={`${instanceId ?? pluginId}/${item.id}`} id={pluginId}><Component wide={owner.wide} locale={locale} invokePluginAction={bridge.invokePluginAction} openSettings={openSettings} /></PluginBoundary>;
       })}
     </>;
-    if (key === "sidebar.panellist") return <IconExtensionOutlineMedium size={owner.size} />;
+    if (key === "sidebar.panellist") {
+      const hostedUpdateCount = [...hosted.cardsById.values()].filter(
+        card => card.installed && Boolean(card.pendingVersion || (card.availableVersion && card.availableVersion !== card.version)),
+      ).length;
+      if (hostedUpdateCount <= 0) return <IconExtensionOutlineMedium size={owner.size} />;
+      return <span style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }} title={t(`有 ${hostedUpdateCount} 个插件可更新`, `${hostedUpdateCount} plugin update(s) available`)}>
+        <IconExtensionOutlineMedium size={owner.size} />
+        <span data-plugin-updates-dot={hostedUpdateCount} aria-label={t(`有 ${hostedUpdateCount} 个插件可更新`, `${hostedUpdateCount} plugin update(s) available`)} style={{ position: "absolute", top: -1, right: -1, width: 6, height: 6, borderRadius: 999, background: "var(--dsw-alias-state-business-primary)" }} />
+      </span>;
+    }
     if (key === "sidebar.settings") return <div className={`pi-settings-trigger-row pi-settings-trigger-split ${owner.wide ? "" : "pi-settings-trigger-rail"}`}>{!owner.wide && <PiHelpMenu wide={false} />}<button className="pi-settings-sidebar" data-wide={owner.wide} type="button" aria-label={t("Pi 设置", "Pi Settings")} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => openSettings()}>{owner.wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}{owner.wide && <span>{t("Pi 设置", "Pi Settings")}</span>}</button>{owner.wide && <PiHelpMenu wide />}</div>;
     if (key === "sidebar.rail.machines") return <RailMachineStrip
       fleet={bridge.fleet}

@@ -112,6 +112,7 @@ export interface WorkspaceTelemetry {
   enabled(): boolean;
   breadcrumb(category: string, context: DiagnosticFields): void;
   anonymize(value: string): string;
+  resolvePluginId?(toolName: string): string | undefined;
 }
 
 /** Independent SDK runtimes; selection only controls the foreground view. */
@@ -155,6 +156,7 @@ export class WorkspaceSessions {
       enabled: () => { try { return telemetry.enabled(); } catch { return false; } },
       breadcrumb: (category, context) => { try { if (telemetry.enabled()) telemetry.breadcrumb(category, context); } catch { /* Failed instrumentation cannot break a session. */ } },
       anonymize: value => { try { return telemetry.enabled() ? telemetry.anonymize(value) : "unavailable"; } catch { return "unavailable"; } },
+      ...(telemetry.resolvePluginId ? { resolvePluginId: toolName => { try { return telemetry.resolvePluginId?.(toolName); } catch { return undefined; } } } : {}),
     };
   }
   get session(): AgentSession | null { return this.active?.session ?? null; }
@@ -503,7 +505,7 @@ export class WorkspaceSessions {
         ? rawCustomTools.filter(tool => tool.name !== "peer_delegate")
         : rawCustomTools;
       const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: resolvedCustomTools });
-      const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
+      const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value), resolvePluginId: this.telemetry.resolvePluginId });
       const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, timings: new MessageTimingTracker(), streaming: null, prompts: null!,
         detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined,
         delegated: delegatedSpec ? {

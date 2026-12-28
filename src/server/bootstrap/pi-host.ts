@@ -750,6 +750,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       },
       legacy: () => legacyCheckpointLoader(join(getAgentDir(), "pi-web", "diagrams")),
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+      backgroundUpdateCheck: true,
       reportError: (cause, context) => {
         shared.telemetry ??= new NodeTelemetry();
         shared.telemetry.capture(cause, context);
@@ -845,6 +846,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     capture: (cause, context) => shared.bridge?.reportError?.(cause, context),
     breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
     anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
+    resolvePluginId: toolName => shared.hosted?.pluginIdForTool(toolName),
   });
   const diagnosticContext = (ctx: ExtensionContext): Record<string, unknown> => ({ ...shared.operation, session: shared.telemetry?.session(ctx.sessionManager.getSessionId()), piVersion: VERSION, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, thinkingLevel: ctx.thinkingLevel });
   shared.interactions?.dispose();
@@ -1109,6 +1111,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             enabled: () => !!shared.telemetry?.enabled && !!shared.bridge,
             breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
+            resolvePluginId: toolName => shared.hosted?.pluginIdForTool(toolName),
           }, () => { scheduleWorkspacesPublish(120); }, async ({ delegated }) => {
             const peerConfigured = await (shared.peerAdapter?.isConfigured() ?? Promise.resolve(false));
             return builtinAgentTools({

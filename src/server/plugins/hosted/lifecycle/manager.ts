@@ -50,8 +50,15 @@ export interface HostedManagerOptions {
   scheduleTimers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
   /** Optional diagnostics reporter for unexpected startup/storage/lifecycle failures. */
   reportError?(cause: unknown, context: { stage: string; pluginId: string; code?: string }): void;
+  /** Optional background check for newer compatible releases of installed plugins. */
+  backgroundUpdateCheck?: boolean | { initialDelayMs?: number; intervalMs?: number };
+  /** Optional callback when background checks or crashes change visible plugin state. */
+  onBackgroundChange?(): void;
 }
 const REPORTABLE_MANAGE_ERROR_CODES = new Set(["gc_recovery_required", "runtime_owned", "invalid_storage", "storage_missing", "plugin_failed", "restart_recovery_changed"]);
+const REPORTABLE_INVOKE_ERROR_CODES = new Set(["worker_exited", "worker_timeout", "plugin_failed", "invalid_tools"]);
+const DEFAULT_UPDATE_CHECK_DELAY_MS = 15_000;
+const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export interface ManagedHostedPlugin {
   id: string; name: string; description: { zh: string; en: string }; official: boolean; external?: boolean;
   source: "official" | "dev" | "external";
@@ -80,6 +87,10 @@ export class HostedPluginManager {
   private closing = false;
   private readonly capabilities?: CapabilityBroker;
   private readonly scheduler: PluginScheduler;
+  private updateCheckDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  private updateCheckIntervalTimer: ReturnType<typeof setInterval> | null = null;
+  private updateCheckInFlight: Promise<{ checked: number; available: number }> | null = null;
+  private lastBackgroundUpdateCheckAt = 0;
   constructor(options: HostedManagerOptions) {
     this.options = options;
     this.installer = new HostedPluginInstaller({ root: join(options.root, "packages"), hostVersion: options.hostVersion, catalog: options.catalog, fetch: options.fetch });
@@ -115,6 +126,12 @@ export class HostedPluginManager {
       canSwitch: () => hooks.canSwitch(),
       freeze: () => hooks.freeze(),
       resume: () => hooks.resume(),
+      onWorkerCrash: error => {
+        const detail = failure(error);
+        this.errors.set(plugin.id, detail);
+        this.options.reportError?.(error, { stage: "hosted_worker_crash", pluginId: plugin.id, code: detail.code });
+        this.options.onBackgroundChange?.();
+      },
       committed: async active => {
         if (active.enabled) {
           const pendingDiag = this.pendingCommitDiagnostics.get(plugin.id);
@@ -300,6 +317,94 @@ export class HostedPluginManager {
         this.options.reportError?.(error, { stage: "hosted_startup", pluginId: plugin.id, code: detail.code });
       }
     }
+    this.startBackgroundUpdateChecks();
+  }
+  private startBackgroundUpdateChecks(): void {
+    if (!this.options.backgroundUpdateCheck || this.closing) return;
+    this.stopBackgroundUpdateChecks();
+    const cfg = typeof this.options.backgroundUpdateCheck === "object" ? this.options.backgroundUpdateCheck : {};
+    const initialDelayMs = Math.max(0, cfg.initialDelayMs ?? DEFAULT_UPDATE_CHECK_DELAY_MS);
+    const intervalMs = Math.max(60_000, cfg.intervalMs ?? DEFAULT_UPDATE_CHECK_INTERVAL_MS);
+    const run = () => {
+      if (this.closing) return;
+      void this.checkAllUpdates({ force: false, intervalMs }).catch(() => {});
+    };
+    this.updateCheckDelayTimer = setTimeout(() => {
+      this.updateCheckDelayTimer = null;
+      run();
+    }, initialDelayMs);
+    this.updateCheckDelayTimer.unref?.();
+    this.updateCheckIntervalTimer = setInterval(run, intervalMs);
+    this.updateCheckIntervalTimer.unref?.();
+  }
+  private stopBackgroundUpdateChecks(): void {
+    if (this.updateCheckDelayTimer) {
+      clearTimeout(this.updateCheckDelayTimer);
+      this.updateCheckDelayTimer = null;
+    }
+    if (this.updateCheckIntervalTimer) {
+      clearInterval(this.updateCheckIntervalTimer);
+      this.updateCheckIntervalTimer = null;
+    }
+  }
+  /** Non-blocking update check for installed non-dev plugins. Never activates code or masks healthy state on network failure. */
+  async checkAllUpdates(options?: { force?: boolean; signal?: AbortSignal; intervalMs?: number }): Promise<{ checked: number; available: number }> {
+    if (this.closing) return { checked: 0, available: 0 };
+    const intervalMs = Math.max(1_000, options?.intervalMs ?? DEFAULT_UPDATE_CHECK_INTERVAL_MS);
+    if (!options?.force && this.lastBackgroundUpdateCheckAt > 0 && Date.now() - this.lastBackgroundUpdateCheckAt < intervalMs) {
+      const available = [...this.available.keys()].length;
+      return { checked: 0, available };
+    }
+    if (this.updateCheckInFlight) return this.updateCheckInFlight;
+    const job = (async () => {
+      let checked = 0;
+      let available = 0;
+      let changed = false;
+      const inventory = await this.installer.inventory({ recover: false });
+      for (const plugin of this.installer.catalog) {
+        if (this.closing || options?.signal?.aborted) break;
+        if (this.isDevPlugin(plugin.id)) continue;
+        const versions = inventory.versions[plugin.id] ?? [];
+        if (!versions.length) continue;
+        const devVers = await this.installer.devVersions(plugin.id);
+        const current = versions.map(v => v.version).filter(v => !devVers.has(v)).sort((a, b) => compareVersions(b, a))[0];
+        if (!current) continue;
+        checked += 1;
+        try {
+          const previousAvailable = this.available.get(plugin.id)?.version ?? null;
+          const release = await this.installer.check(plugin.id, current, undefined, options?.signal);
+          const newer = compareVersions(release.version, current) > 0;
+          if (newer) {
+            this.available.set(plugin.id, release);
+            available += 1;
+          } else {
+            this.available.delete(plugin.id);
+          }
+          const nextAvailable = this.available.get(plugin.id)?.version ?? null;
+          if (nextAvailable !== previousAvailable) changed = true;
+          await this.recordCheck(plugin.id, {
+            status: newer ? "available" : "up-to-date",
+            version: release.version,
+            message: newer ? "Compatible stable release available" : "No newer compatible stable release; installed code preserved",
+          });
+        } catch {
+          // Offline or transient registry failures stay silent during background polling; existing installed code is untouched.
+        }
+      }
+      this.lastBackgroundUpdateCheckAt = Date.now();
+      if (changed) this.options.onBackgroundChange?.();
+      return { checked, available };
+    })().finally(() => {
+      if (this.updateCheckInFlight === job) this.updateCheckInFlight = null;
+    });
+    this.updateCheckInFlight = job;
+    return job;
+  }
+  pluginIdForTool(toolName: string): string | undefined {
+    for (const entry of this.tools) {
+      if (entry.descriptors.some(tool => tool.name === toolName)) return entry.pluginId;
+    }
+    return undefined;
   }
   /** Shared offline selection. Only a verified compatibility conflict opens fallback for an
    * enabled plugin. An unreadable/missing/modified active release needs explicit recovery. When
@@ -522,7 +627,13 @@ export class HostedPluginManager {
     const timeoutMs = typeof timeoutOverrideMs === "number" && Number.isFinite(timeoutOverrideMs)
       ? Math.min(Math.max(Math.round(timeoutOverrideMs), 1_000), 7_200_000)
       : this.options.invokeTimeoutMs?.(id);
-    return s.invoke(request, timeoutMs);
+    return s.invoke(request, timeoutMs).catch(error => {
+      const detail = failure(error);
+      if (REPORTABLE_INVOKE_ERROR_CODES.has(detail.code)) {
+        this.options.reportError?.(error, { stage: "hosted_invoke", pluginId: id, code: detail.code });
+      }
+      throw error;
+    });
   }
   /** Flush-only host endpoint for a registered switch barrier, NEVER normal browser admission. */
   flush(id: string, generation: number, request: Omit<HostedInvocation, "generation" | "kind">): Promise<unknown> {
@@ -654,6 +765,7 @@ export class HostedPluginManager {
   }
   async shutdown(): Promise<void> {
     this.closing = true;
+    this.stopBackgroundUpdateChecks();
     await Promise.allSettled(this.operations.values());
     await this.drainReads();
     // One plugin at a time, each through the reversible suspension. If a later plugin refuses (unsaved work,

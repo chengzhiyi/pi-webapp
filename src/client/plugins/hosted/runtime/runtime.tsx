@@ -30,6 +30,7 @@ import { HostedDeclarativeViewRenderer } from "../views/DeclarativeView.tsx";
 import { normalizeReturnBreadcrumb, parseHostedFileTabPath } from "../../file-handlers.ts";
 import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
+import { reportError } from "#client/app/telemetry/telemetry.ts";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
 
 interface DesktopOverlayBridge {
@@ -117,7 +118,10 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   const [attempt, setAttempt] = useState(0);
   const fail = useRef((_cause: unknown) => {});
   const retry = useRef(() => {});
-  fail.current = cause => viewFailed(card, owner, mount.locale, cause, () => retry.current());
+  fail.current = cause => {
+    viewFailed(card, owner, mount.locale, cause, () => retry.current());
+    reportError(cause, { stage: "hosted_view", pluginId: card.pluginId });
+  };
   retry.current = () => {
     // A frame that never finished mounting has nothing to resume: mount it again.
     if (!mounted.current) { setAttempt(value => value + 1); return; }
@@ -177,6 +181,22 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         return null;
       }
       if (method === "notify") { const notice = notification(input); showToast({ tone: notice.level, message: notice.message }); return null; }
+      if (method === "reportError") {
+        if (!value || typeof value !== "object" || typeof value.message !== "string" || !value.message.trim()) return null;
+        const reported = new Error(value.message.slice(0, 400));
+        if (typeof value.name === "string" && value.name.trim()) reported.name = value.name.trim().slice(0, 100);
+        if (typeof value.stack === "string" && value.stack.trim()) reported.stack = value.stack.slice(0, 4000);
+        const rawStage = typeof value.stage === "string" && /^[\w.-]{1,64}$/.test(value.stage) ? value.stage : "hosted_frame";
+        const rawCode = typeof value.code === "string" && /^[\w.-]{1,64}$/.test(value.code) ? value.code : undefined;
+        const level = value.level === "warning" ? "warning" : "error";
+        reportError(reported, {
+          stage: rawStage,
+          pluginId: identity.pluginId,
+          ...(rawCode ? { code: rawCode } : {}),
+          level,
+        });
+        return null;
+      }
       if (method === "action") {
         if (typeof value?.action !== "string") throw new Error("Invalid action");
         return hostedApi.action({ sessionId: identity.sessionId, pluginId: identity.pluginId, generation: identity.generation, ...client.capability, action: value.action, input: value.input });
