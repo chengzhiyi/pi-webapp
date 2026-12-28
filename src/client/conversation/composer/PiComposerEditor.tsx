@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type KeyboardEventHandler, type CSSProperties, type ReactNode } from 'react';
+import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type KeyboardEventHandler, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, $addUpdateTag, CLEAR_HISTORY_COMMAND, SKIP_DOM_SELECTION_TAG, createEditor, BLUR_COMMAND, SELECTION_CHANGE_COMMAND, RootNode, COMMAND_PRIORITY_CRITICAL } from 'lexical';
 import { registerPlainText } from '@lexical/plain-text';
@@ -34,18 +34,22 @@ export const PiComposerEditor = forwardRef<ComposerEditorHandle, Props>(function
   const leadingChipRef = useRef<HTMLDivElement>(null);
   const [leadingInset, setLeadingInset] = useState(0);
   const hasLeadingChip = Boolean(props.leadingChip);
-  useLayoutEffect(() => {
+  const measureLeadingChip = useCallback(() => {
     const element = leadingChipRef.current;
     if (!hasLeadingChip || !element) { setLeadingInset(0); return; }
-    const measure = () => {
-      const width = Math.ceil(element.getBoundingClientRect().width);
-      setLeadingInset(width > 0 ? width + 6 : 0);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    const width = Math.ceil(element.getBoundingClientRect().width);
+    setLeadingInset(width > 0 ? width + 6 : 0);
+  }, [hasLeadingChip]);
+  useLayoutEffect(() => {
+    measureLeadingChip();
+  }, [measureLeadingChip, props.leadingChip]);
+  useLayoutEffect(() => {
+    const element = leadingChipRef.current;
+    if (!hasLeadingChip || !element) return;
+    const observer = new ResizeObserver(measureLeadingChip);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [hasLeadingChip]);
+  }, [hasLeadingChip, measureLeadingChip]);
   // Lexical's focus() only restores its selection, and the guard below skips
   // that while focus is elsewhere; take DOM focus first so the call lands.
   useImperativeHandle(ref, () => ({ focus: () => { editor.getRootElement()?.focus({ preventScroll: true }); editor.focus(); } }), [editor]);
