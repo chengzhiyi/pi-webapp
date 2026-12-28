@@ -42,6 +42,12 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await page.getByRole("tab", { name: /^Installed/ }).click();
     await expect(toggle).toBeEnabled();
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
+    // Search bar must not collapse vertically when the plugin list overflows the viewport.
+    await page.setViewportSize({ width, height: 360 });
+    const searchBarBox = await page.locator("[data-plugin-panel] label:has(input[type='search'])").boundingBox();
+    expect(searchBarBox).not.toBeNull();
+    expect(searchBarBox!.height, `search bar collapsed on overflowed viewport (${width}x360)`).toBeGreaterThanOrEqual(34);
+    await page.setViewportSize({ width, height: 1000 });
     let failEnable = true, enableCount = 0;
     const enableGate = new Promise<void>(resolve => { releaseEnable = resolve; });
     await page.route("**/api/hosted-plugins/manage", async route => {

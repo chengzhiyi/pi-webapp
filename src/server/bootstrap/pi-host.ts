@@ -750,6 +750,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       },
       legacy: () => legacyCheckpointLoader(join(getAgentDir(), "pi-web", "diagrams")),
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+      reportError: (cause, context) => {
+        shared.telemetry ??= new NodeTelemetry();
+        shared.telemetry.capture(cause, context);
+      },
     });
   }
   shared.offHostedThaw?.();

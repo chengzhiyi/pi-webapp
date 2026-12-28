@@ -74,7 +74,7 @@ export class HostedPluginIntegration {
       fetch: options.fetch,
     });
     if (options.dev?.enabled) {
-      this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(),
+      this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(), onError: options.reportError,
         // The same serialized path as the "Update" button; editors reopen because a developer's own save must not wait on a click.
         switcher: { update: async pluginId => {
           // Never "update" what the user has not installed: the manager would record that as a failed update check on the card.
