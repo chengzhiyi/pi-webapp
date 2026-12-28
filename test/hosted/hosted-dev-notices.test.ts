@@ -4,7 +4,7 @@ import { classifyDevProblems } from "../../src/client/plugins/hosted/ui/dev-noti
 import { hostedProblemText } from "../../src/client/plugins/hosted/ui/problem-text.ts";
 import type { HostedDevInfo } from "../../src/contracts/hosted-plugins.ts";
 
-test("classifyDevProblems separates config notices, build errors, and view_barrier blocks", () => {
+test("classifyDevProblems separates config notices, build errors, recovery errors, and view_barrier blocks", () => {
   const dev: HostedDevInfo = {
     notices: [
       { level: "info", message: "dev mode enabled" },
@@ -33,6 +33,19 @@ test("classifyDevProblems separates config notices, build errors, and view_barri
         state: "error",
         message: "Missing view flush acknowledgement; old version retained. (view_barrier). Fix and save again.",
       },
+      {
+        pluginId: "@chengzhiyi/pi-docs",
+        root: "/dev/docs",
+        state: "error",
+        code: "gc_recovery_required",
+        message: "Unresolved fork.json; stop all owners and inspect the reserved state before retrying (gc_recovery_required)",
+      },
+      {
+        pluginId: "@chengzhiyi/pi-excalidraw",
+        root: "/dev/excalidraw",
+        state: "error",
+        message: "Another host owns this plugin (runtime_owned)",
+      },
     ],
   };
 
@@ -50,16 +63,22 @@ test("classifyDevProblems separates config notices, build errors, and view_barri
     ["@chengzhiyi/pi-3d", "@chengzhiyi/pi-sheets"],
   );
 
-  assert.equal(result.buildErrors.length, 1, "non-barrier source errors belong in buildErrors");
+  assert.equal(result.recoveryErrors.length, 2, "storage/ownership recovery errors are separated from build errors");
+  assert.deepEqual(
+    result.recoveryErrors.map(item => item.pluginId),
+    ["@chengzhiyi/pi-docs", "@chengzhiyi/pi-excalidraw"],
+  );
+
+  assert.equal(result.buildErrors.length, 1, "non-barrier non-recovery source errors belong in buildErrors");
   assert.equal(result.buildErrors[0]!.pluginId, "@chengzhiyi/pi-video");
 });
 
 test("classifyDevProblems handles absent dev info cleanly", () => {
   const result = classifyDevProblems(undefined);
-  assert.deepEqual(result, { configProblems: [], buildErrors: [], viewBarriers: [] });
+  assert.deepEqual(result, { configProblems: [], buildErrors: [], viewBarriers: [], recoveryErrors: [] });
 });
 
-test("hostedProblemText gives actionable messages for incompatible_plugin and unreviewed_tool", () => {
+test("hostedProblemText gives actionable messages for incompatible_plugin, unreviewed_tool, and storage recovery errors", () => {
   const zh = (z: string, _e: string) => z;
   const en = (_z: string, e: string) => e;
 
@@ -78,6 +97,14 @@ test("hostedProblemText gives actionable messages for incompatible_plugin and un
   const toolEn = hostedProblemText({ code: "unreviewed_tool", message: "Official tool set changed" }, true, en);
   assert.match(toolEn, /tool set/i);
   assert.match(toolEn, /hosted-dev\.json/);
+
+  const gcZh = hostedProblemText({ code: "gc_recovery_required", message: "Unresolved fork.json" }, true, zh);
+  assert.match(gcZh, /离线恢复|恢复说明/);
+  const gcEn = hostedProblemText({ code: "gc_recovery_required", message: "Unresolved fork.json" }, true, en);
+  assert.match(gcEn, /recovery/i);
+
+  const storageEn = hostedProblemText({ code: "invalid_storage", message: "Invalid active plugin record" }, true, en);
+  assert.match(storageEn, /recovery|storage/i);
 
   const retainedPrefix = hostedProblemText({ code: "no_compatible_version", message: "none" }, true, en);
   assert.match(retainedPrefix, /Update did not finish; current plugin and data retained/);

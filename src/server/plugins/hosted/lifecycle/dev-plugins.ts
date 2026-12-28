@@ -165,7 +165,10 @@ export interface HostedDevWatcherOptions {
   log?: (message: string) => void;
   /** Called after a status change so the page can refresh its notices. */
   changed?: () => void;
+  /** Optional diagnostics hook for host storage/ownership recovery errors encountered during dev sync. */
+  onError?: (cause: unknown, context: { stage: string; pluginId: string; code?: string }) => void;
 }
+const DEV_RECOVERY_ERROR_CODES = new Set(["gc_recovery_required", "runtime_owned", "invalid_storage"]);
 /** Host-side hot reload: poll developer directories and run the normal, serialized `update` switch when their files settle. */
 export class HostedDevWatcher {
   private readonly options: HostedDevWatcherOptions;
@@ -271,6 +274,10 @@ export class HostedDevWatcher {
       if (saving) this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" });
       else if (notInstalled) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
       else if (detail.code === "view_barrier") this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+      else if (DEV_RECOVERY_ERROR_CODES.has(detail.code)) {
+        this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+        this.options.onError?.(error, { stage: "hosted_dev_sync", pluginId: id, code: detail.code });
+      }
       else this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` });
     }
     state.at = new Date().toISOString(); // tooling waits for "an outcome newer than my build", even when the outcome text repeats

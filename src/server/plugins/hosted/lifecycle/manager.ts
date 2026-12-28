@@ -48,7 +48,10 @@ export interface HostedManagerOptions {
   /** Plugin id -> developer package directory (explicit opt-in). The map may be updated live; entries win over `devArchives`. */
   devRoots?: ReadonlyMap<string, string>;
   scheduleTimers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
+  /** Optional diagnostics reporter for unexpected startup/storage/lifecycle failures. */
+  reportError?(cause: unknown, context: { stage: string; pluginId: string; code?: string }): void;
 }
+const REPORTABLE_MANAGE_ERROR_CODES = new Set(["gc_recovery_required", "runtime_owned", "invalid_storage", "storage_missing", "plugin_failed", "restart_recovery_changed"]);
 export interface ManagedHostedPlugin {
   id: string; name: string; description: { zh: string; en: string }; official: boolean; external?: boolean;
   source: "official" | "dev" | "external";
@@ -288,12 +291,13 @@ export class HostedPluginManager {
         if (!admitted) await this.collectSettled(plugin.id);
       } catch (error) {
         const detail = failure(error);
-        const recovery = ["runtime_owned", "storage_busy"].includes(detail.code)
+        const recovery = ["runtime_owned", "storage_busy", "gc_recovery_required", "invalid_storage"].includes(detail.code)
           ? "Stop all owners, verify a backup and use the offline hosted-recovery tool."
           : "Update, reinstall or disable this plugin; the rest of the app is unaffected.";
         // A plugin that fails to start only becomes unusable: its error stays on its own card and
         // the next startup / plugin update retries it.
         this.errors.set(plugin.id, { ...detail, message: `Plugin unavailable: startup failed (${detail.code}): ${detail.message}; data retained. ${recovery}` });
+        this.options.reportError?.(error, { stage: "hosted_startup", pluginId: plugin.id, code: detail.code });
       }
     }
   }
@@ -486,10 +490,13 @@ export class HostedPluginManager {
         }
         default: throw new HostedPluginError("invalid_operation", "Unknown plugin management operation");
       } })().catch(async error => {
+        const detail = failure(error);
         if (["install", "update"].includes(operation)) {
           this.available.delete(id);
-          const detail = failure(error);
           await this.recordCheck(id, { status: "failed", code: detail.code, message: detail.message });
+        }
+        if (REPORTABLE_MANAGE_ERROR_CODES.has(detail.code)) {
+          this.options.reportError?.(error, { stage: "hosted_manage", pluginId: id, code: detail.code });
         }
         throw error;
       });

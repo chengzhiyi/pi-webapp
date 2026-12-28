@@ -259,7 +259,7 @@ export function HostedPluginManagement({
     const source = devSources.get(card.pluginId);
     return source && <span className={rows.tag} data-tone={source.state === "error" ? "danger" : "info"} title={source.root} data-hosted-dev-source={source.pluginId}>{t("开发目录", "Dev directory")} · {devState(source)}</span>;
   };
-  const { configProblems: devConfigProblems, buildErrors: devBuildErrors, viewBarriers: devViewBarriers } = classifyDevProblems(catalog.dev);
+  const { configProblems: devConfigProblems, buildErrors: devBuildErrors, viewBarriers: devViewBarriers, recoveryErrors: devRecoveryErrors } = classifyDevProblems(catalog.dev);
   const devUnlisted = (catalog.dev?.sources ?? []).filter(source => source.state !== "error" && !cards.some(card => card.pluginId === source.pluginId));
   const failureFor = (card: HostedPluginCard): Problem | null => operationError?.id === card.pluginId ? operationError.problem : card.error ? { code: card.errorCode, message: card.error } : card.updateDiagnostic?.status === "failed" ? card.updateDiagnostic : null;
   const sourceKind = (card: HostedPluginCard): "official" | "dev" | "external" => card.source ?? (devSources.has(card.pluginId) ? "dev" : card.external ? "external" : "official");
@@ -294,7 +294,7 @@ export function HostedPluginManagement({
   const failureView = (card: HostedPluginCard, detail: boolean) => {
     const failure = failureFor(card), diagnostic = card.updateDiagnostic;
     if (!failure) return null;
-    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{/lock|owned/i.test(failure.message) && <p>{t("停止所有程序并备份后，按 docs/hosted-update-recovery.md 恢复。此页面不会清锁。", "Stop all hosts and back up data before following docs/hosted-update-recovery.md. This page never clears locks.")}</p>}</details>}</div>;
+    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{( ["gc_recovery_required", "runtime_owned", "invalid_storage"].includes(failure.code ?? "") || /lock|owned|fork/i.test(failure.message)) && <p>{t("停止所有程序并备份后，按 docs/hosted/hosted-update-recovery.md 恢复。此页面不会自动清锁或删日志。", "Stop all hosts and back up data before following docs/hosted/hosted-update-recovery.md. This page never clears locks or journals automatically.")}</p>}</details>}</div>;
   };
   const hasActionableUpdate = (card: HostedPluginCard) => Boolean(card.pendingVersion || (card.availableVersion && card.availableVersion !== card.version));
 
@@ -312,6 +312,11 @@ export function HostedPluginManagement({
         <strong>{t(`开发模式：${devBuildErrors.length} 个插件构建或加载失败`, `Dev mode: ${devBuildErrors.length} plugin build or load ${devBuildErrors.length === 1 ? "error" : "errors"}`)}</strong>
         <ul>{devBuildErrors.map(source => <li key={source.pluginId} data-level="error"><span>{source.pluginId}: </span><code>{`${source.root}${source.message ? `: ${source.message}` : ""}`}</code></li>)}</ul>
         <p>{t("修复构建并重新保存后会自动重试。其余插件不受影响。", "Fix the build and save again to retry automatically. Other plugins are unaffected.")}</p>
+      </div>}
+      {devRecoveryErrors.length > 0 && <div className={css.devProblems} data-hosted-dev="recovery" role="alert">
+        <strong>{t(`开发模式：${devRecoveryErrors.length} 个插件需要离线存储恢复`, `Dev mode: ${devRecoveryErrors.length} plugin ${devRecoveryErrors.length === 1 ? "requires" : "require"} offline storage recovery`)}</strong>
+        <ul>{devRecoveryErrors.map(source => <li key={source.pluginId} data-level="error"><span>{source.pluginId}: </span><code>{`${source.root}${source.message ? `: ${source.message}` : ""}`}</code></li>)}</ul>
+        <p>{t("重新构建或保存无法解决此问题。请停止所有宿主并备份数据后，按 docs/hosted/hosted-update-recovery.md 使用 hosted-recovery.js 恢复。其余插件不受影响。", "Rebuilding or saving will not resolve this. Stop all hosts, back up your data, and recover with hosted-recovery.js per docs/hosted/hosted-update-recovery.md. Other plugins are unaffected.")}</p>
       </div>}
       {devViewBarriers.length > 0 && <div className={css.devProblems} data-hosted-dev="view-barrier" role="status">
         <strong>{t(`开发模式：${devViewBarriers.length} 个插件更新被待确认视图阻塞`, `Dev mode: ${devViewBarriers.length} plugin ${devViewBarriers.length === 1 ? "update" : "updates"} waiting on unconfirmed views`)}</strong>

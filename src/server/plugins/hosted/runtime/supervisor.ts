@@ -94,7 +94,10 @@ export class HostedPluginSupervisor {
         // A failure here retains the old worker/state; a committed-hook check alone is too late.
         await this.hooks.validateCandidate?.(structuredClone(candidate.tools));
         this.phaseValue = "switching";
-        const stateRef = current ? await this.broker.forkState(generation) : randomUUID();
+        // Same-version same-schema restarts still advance generation to fence stale browser views,
+        // but reuse the committed stateRef directly instead of writing fork.json and copying states/.
+        const reuseState = Boolean(current && current.version === pkg.version && current.schema === pkg.manifest.dataSchemaVersion);
+        const stateRef = !current ? randomUUID() : reuseState ? current.stateRef : await this.broker.forkState(generation);
         const active = await this.broker.activate(generation, { version: pkg.version, stateRef, schema: pkg.manifest.dataSchemaVersion, enabled: true });
         committed = true; this.worker = candidate; candidate = null; this.phaseValue = "active"; this.pendingPackage = null;
         let reconnectRequired = false;
