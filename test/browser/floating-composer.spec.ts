@@ -107,7 +107,7 @@ test("the composer floats over a focused workspace, shares the draft, reports re
     await expect(chip).toHaveAttribute("data-pinned", "true");
     const lineContainer = region.locator("[data-floating-form] [data-multiline]");
     await expect(lineContainer).toBeVisible();
-    const wrappedGeometry = await editor.evaluate((el) => {
+    const measureWrappedGeometry = () => editor.evaluate((el) => {
       const chipEl = el.parentElement?.querySelector("[data-floating-context]");
       const formEl = el.closest("[data-floating-form]");
       const controlsEl = formEl?.querySelector("[data-floating-model]")?.parentElement;
@@ -135,6 +135,11 @@ test("the composer floats over a focused workspace, shares the draft, reports re
         lastLine: lastLineRect,
       };
     });
+    await expect.poll(async () => {
+      const g = await measureWrappedGeometry();
+      return Boolean(g && g.line1Start.left >= g.chip.right);
+    }).toBe(true);
+    const wrappedGeometry = await measureWrappedGeometry();
     expect(wrappedGeometry).not.toBeNull();
     expect(wrappedGeometry!.line1Start.left).toBeGreaterThanOrEqual(wrappedGeometry!.chip.right);
     expect(wrappedGeometry!.firstLine.right).toBeGreaterThan(wrappedGeometry!.controls.left + 40);
