@@ -731,3 +731,55 @@ test("perf: view-journal bounds retired localStorage records to prevent unbounde
   // The most recently retired token must remain fenced.
   assert.equal(store.get("pi:hosted:retired-view:v1:tok-0109"), "true");
 });
+
+test("perf: ServerPerfMonitor exempts external-network and interactive routes like GET /api/update from slow_route warnings while keeping local routes monitored", () => {
+  const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+  const monitor = new ServerPerfMonitor({
+    slowRouteMs: 500,
+    warnRouteMs: 1_500,
+    warningCooldownMs: 60_000,
+    enableTimers: false,
+    onWarning: (err, fields) => warnings.push({ message: err.message, fields }),
+  });
+  try {
+    // External-latency / subprocess / user-blocking routes routinely exceed local API budgets.
+    monitor.recordHttp("GET", "/api/update", 200, 3246, 528);
+    monitor.recordHttp("POST", "/api/update", 202, 18_000, 128);
+    monitor.recordHttp("POST", "/api/update/cancel", 200, 4_200, 64);
+    monitor.recordHttp("POST", "/api/directory/pick", 200, 12_500, 96);
+    monitor.recordHttp("POST", "/api/compact", 202, 6_400, 64);
+    monitor.recordHttp("POST", "/api/session/tree/navigate", 200, 4_800, 256);
+    monitor.recordHttp("GET", "/api/hosted-plugins/discover", 200, 2_800, 4096);
+    monitor.recordHttp("POST", "/api/hosted-plugins/manage", 200, 14_000, 512);
+    monitor.recordHttp("POST", "/api/hosted-plugins/action", 200, 3_500, 256);
+    monitor.recordHttp("POST", "/api/plugin-action", 200, 3_200, 256);
+    monitor.recordHttp("GET", "/api/peers/fleet", 200, 2_900, 2048);
+    monitor.recordHttp("POST", "/api/workflow-jobs/dispatch", 200, 3_100, 256);
+    monitor.recordHttp("POST", "/api/hub/status", 200, 2_700, 512);
+    monitor.recordHttp("GET", `/api/workspace-assets/blobs/${"a".repeat(64)}`, 200, 2_600, 8_000_000);
+
+    const externalSnap = monitor.snapshot();
+    assert.equal(warnings.length, 0, `external-latency routes must not emit slow_route warnings, got: ${warnings.map((w) => w.message).join(", ")}`);
+    assert.equal(externalSnap.http.totalRequests, 14);
+    assert.equal(externalSnap.http.slowRequests, 0);
+    const updateStats = externalSnap.http.topSlowRoutes.find((entry) => entry.route === "GET /api/update");
+    assert.ok(updateStats, "GET /api/update timing must remain observable in /api/runtime/perf snapshot");
+    assert.equal(updateStats.count, 1);
+    assert.equal(updateStats.slowCount, 0);
+    assert.equal(updateStats.maxMs, 3246);
+
+    // Local loopback routes (including local version disk reads) must still emit slow_route warnings.
+    monitor.recordHttp("GET", "/api/update/version", 200, 1_800, 128);
+    monitor.recordHttp("GET", "/api/session", 200, 1_900, 2048);
+
+    const localSnap = monitor.snapshot();
+    assert.equal(localSnap.http.slowRequests, 2);
+    assert.equal(warnings.length, 2);
+    assert.equal(warnings[0]!.fields.route, "/api/update/version");
+    assert.equal(warnings[0]!.fields.perfKind, "slow_route");
+    assert.equal(warnings[1]!.fields.route, "/api/session");
+    assert.equal(warnings[1]!.fields.perfKind, "slow_route");
+  } finally {
+    monitor.dispose();
+  }
+});
