@@ -441,7 +441,8 @@ async function workspaceList(): Promise<WorkspaceListView> {
   const activeId = shared.activeWorkspaceId;
   const current = isContextActive(shared.current) ? shared.current : null;
   const active =
-    shared.selected === "tui" && current === null
+    (shared.selected === "tui" && current === null)
+    || (shared.selected === "sdk" && !shared.workspaceSessions?.session)
       ? { sessionId: "", cwd: "", idle: true }
       : sessionMeta();
   const currentBranch = current ? current.sessionManager.getBranch() : null;
