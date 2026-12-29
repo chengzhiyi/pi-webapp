@@ -112,6 +112,7 @@ export interface WorkspaceTelemetry {
   enabled(): boolean;
   breadcrumb(category: string, context: DiagnosticFields): void;
   anonymize(value: string): string;
+  resolvePluginId?(toolName: string): string | undefined;
 }
 
 /** Independent SDK runtimes; selection only controls the foreground view. */
@@ -155,6 +156,7 @@ export class WorkspaceSessions {
       enabled: () => { try { return telemetry.enabled(); } catch { return false; } },
       breadcrumb: (category, context) => { try { if (telemetry.enabled()) telemetry.breadcrumb(category, context); } catch { /* Failed instrumentation cannot break a session. */ } },
       anonymize: value => { try { return telemetry.enabled() ? telemetry.anonymize(value) : "unavailable"; } catch { return "unavailable"; } },
+      ...(telemetry.resolvePluginId ? { resolvePluginId: toolName => { try { return telemetry.resolvePluginId?.(toolName); } catch { return undefined; } } } : {}),
     };
   }
   get session(): AgentSession | null { return this.active?.session ?? null; }
@@ -503,7 +505,7 @@ export class WorkspaceSessions {
         ? rawCustomTools.filter(tool => tool.name !== "peer_delegate")
         : rawCustomTools;
       const { session } = await createAgentSession({ cwd, sessionManager: manager, model, modelRuntime, settingsManager: settings, resourceLoader, customTools: resolvedCustomTools });
-      const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value) });
+      const tools = new ToolDiagnostics({ enabled: () => this.telemetry.enabled(), capture: this.reportError, breadcrumb: (category, context) => this.telemetry.breadcrumb(category, context), anonymize: value => this.telemetry.anonymize(value), resolvePluginId: this.telemetry.resolvePluginId });
       const runtime: WorkspaceRuntime = { session, cwd, catalog, bus, generation: ++this.generation, defaultsRevision: this.defaultsRevision, activityId: 0, closing: false, waitController: new AbortController(), interactions: null!, detach: () => {}, releasePaths: runtimePaths.release, tools, timings: new MessageTimingTracker(), streaming: null, prompts: null!,
         detached: detachedOwner ? { owner: detachedOwner, events: [], seq: 0, lastText: "", restoreTools: null } : undefined,
         delegated: delegatedSpec ? {
@@ -654,19 +656,22 @@ export class WorkspaceSessions {
           }
         }
         if (event.type === "message_update" && event.message.role === "assistant") {
-          const blocks = contentBlocks(event.message.content);
-          const liveTokPerSec = runtime.timings.onAssistantUpdate(blocks);
-          runtime.streaming = {
-            id: "stream",
-            role: "assistant",
-            timestamp: new Date(event.message.timestamp).toISOString(),
-            blocks,
-            ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
-          };
-          if (Date.now() - lastStreamAt >= 60) {
-            lastStreamAt = Date.now();
+          const now = Date.now();
+          // Skip redundant O(N) block projection & token estimation between 60ms stream frames,
+          // while always projecting the first delta (lastStreamAt === 0) immediately for accurate TTFT.
+          if (lastStreamAt === 0 || now - lastStreamAt >= 60) {
+            const blocks = contentBlocks(event.message.content);
+            const liveTokPerSec = runtime.timings.onAssistantUpdate(blocks);
+            runtime.streaming = {
+              id: "stream",
+              role: "assistant",
+              timestamp: new Date(event.message.timestamp).toISOString(),
+              blocks,
+              ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
+            };
+            lastStreamAt = now;
             publish({ type: "stream", message: runtime.streaming });
-            const fullText = event.message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(" ");
+            const fullText = blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join(" ");
             emitAssistantActivity(fullText);
           }
         }
@@ -674,6 +679,7 @@ export class WorkspaceSessions {
         if (["message_end", "agent_start", "agent_settled", "session_info_changed", "entry_appended", "queue_update"].includes(event.type)) {
           if ((event.type === "message_end" && event.message.role === "assistant") || event.type === "agent_settled") {
             runtime.streaming = null;
+            lastStreamAt = 0;
             publish({ type: "stream", message: null });
           }
           publish({ type: "snapshot", session: this.snapshotOf(runtime) });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -35,10 +35,19 @@ const getArg = (flag) => {
   return i >= 0 ? post[i + 1] : undefined;
 };
 const mode = getArg("--mode");
-if (getArg("--scene") === "sleep.pi3d") {
+if (getArg("--scene") === "sleep.pi3d" || getArg("--scene") === "scenes/_pi3d_render_job_cancel1.json") {
   console.log("PI3D_PROGRESS frame 1/10 (10%)");
   setTimeout(() => {}, 60000);
   return;
+}
+if (mode === "export_blend") {
+  const out = getArg("--output");
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, Buffer.from("BLENDER-v500-fake"));
+  console.log("PI3D_PROGRESS blend exported (100%)");
+  console.log("PI3D_OUTPUT_FILE " + out);
+  console.log("ARGV_JSON " + JSON.stringify({ pre, post }));
+  process.exit(0);
 }
 if (mode === "frame") {
   const out = getArg("--output");
@@ -312,4 +321,152 @@ test("catalog-schema rejects invalid jobs.scripts paths", () => {
   jobs.scripts = { render: "dist/not-python.js" };
   assert.throws(() => parseCatalog({ schemaVersion: 1, plugins: [source] }, "test.json"), /jobs\.scripts\.render/);
   assert.equal(BLENDER.id, "blender");
+});
+
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("blender export_blend command, ephemeral job cleanup on done/cancel, and official catalog wiring", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-export-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_frame", "render_sequence", "export_blend"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const pkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  // 1. export_blend happy path + ephemeral payload cleanup
+  const ephemeralExportPayload = join(workspace, "scenes", "_pi3d_render_job_exp01.json");
+  await writeFile(ephemeralExportPayload, "{}", "utf8");
+  const blendView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "export_blend",
+      args: {
+        scene: "scenes/_pi3d_render_job_exp01.json",
+        output: "scenes/hero-stage.blend",
+        time: 1.5,
+        packResources: false,
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(blendView.state, "done", blendView.output);
+  assert.deepEqual(blendView.files, ["scenes/hero-stage.blend"]);
+  assert.equal(await pathExists(join(workspace, "scenes", "hero-stage.blend")), true);
+  assert.equal(await pathExists(ephemeralExportPayload), false, "ephemeral payload JSON must be deleted after export_blend");
+  const argvLine = blendView.output.split("\n").find(l => l.startsWith("ARGV_JSON "));
+  assert.ok(argvLine);
+  const parsed = JSON.parse(argvLine!.slice("ARGV_JSON ".length)) as { pre: string[]; post: string[] };
+  assert.ok(parsed.pre.includes("--disable-autoexec"));
+  assert.ok(parsed.post.includes("--mode") && parsed.post.includes("export_blend"));
+  assert.ok(parsed.post.includes("--pack-resources") && parsed.post.includes("0"));
+
+  // export_blend rejects unsafe output paths / bad extensions
+  for (const badArgs of [
+    { scene: "scenes/demo.pi3d", output: "scenes/out.png" },
+    { scene: "scenes/demo.pi3d", output: "../escape.blend" },
+    { scene: "scenes/demo.pi3d", output: "/tmp/abs.blend" },
+    { scene: "scenes/demo.pi3d", output: "-dash.blend" },
+  ]) {
+    await assert.rejects(
+      runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "export_blend", args: badArgs, waitMs: 5000 }, pkg),
+      (e: { code?: string }) => e.code === "invalid_input",
+      JSON.stringify(badArgs),
+    );
+  }
+
+  // 2. Ephemeral look PNG + payload are cleaned up AFTER host reads base64 image, while user files stay intact
+  const lookPayload = join(workspace, "scenes", "_pi3d_render_job_look1.json");
+  await writeFile(lookPayload, "{}", "utf8");
+  const lookView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: {
+        scene: "scenes/_pi3d_render_job_look1.json",
+        output: "scenes/_pi3d_look_cycles_look1_0.png",
+        engine: "cycles",
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(lookView.state, "done");
+  assert.equal(lookView.images?.length, 1, "host must read look image into base64 before deleting ephemeral file");
+  assert.equal(await pathExists(lookPayload), false, "ephemeral look payload JSON must be deleted");
+  assert.equal(await pathExists(join(workspace, "scenes", "_pi3d_look_cycles_look1_0.png")), false, "ephemeral look PNG must be deleted");
+
+  const regularScene = join(workspace, "scenes", "user-scene.pi3d");
+  await writeFile(regularScene, "{}", "utf8");
+  const regularView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: {
+        scene: "scenes/user-scene.pi3d",
+        output: "scenes/user-final.png",
+        engine: "cycles",
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(regularView.state, "done");
+  assert.equal(await pathExists(regularScene), true, "regular user .pi3d must never be deleted");
+  assert.equal(await pathExists(join(workspace, "scenes", "user-final.png")), true, "regular user PNG output must never be deleted");
+
+  // 3. Cancelled job also cleans up ephemeral payload JSON
+  const cancelPayload = join(workspace, "scenes", "_pi3d_render_job_cancel1.json");
+  await writeFile(cancelPayload, "{}", "utf8");
+  const running = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: { scene: "scenes/_pi3d_render_job_cancel1.json", output: "scenes/cancelled.png" },
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(running.state, "running");
+  await runner.call(PLUGIN, scopeOf(workspace), "jobs.cancel", { jobId: running.jobId }, pkg);
+  // Wait briefly for child termination & cleanup
+  for (let i = 0; i < 20 && (await pathExists(cancelPayload)); i++) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(await pathExists(cancelPayload), false, "ephemeral payload JSON must be deleted even after job cancel");
+
+  // 4. Official catalog declares export_blend command, render_export_blend action, and .blend support
+  const entry = OFFICIAL_ENTRIES.find(e => e.id === PLUGIN);
+  assert.ok(entry);
+  assert.ok(entry.policy.jobs?.commands.includes("export_blend"));
+  assert.ok(entry.policy.actions?.includes("render_export_blend"));
+  assert.ok(entry.policy.downloads?.extensions.includes("blend"));
 });

@@ -10,6 +10,7 @@ import { PiWorkspaceBrowser } from "../workspace/PiWorkspaceBrowser.tsx";
 import { PiSettings } from "../settings/PiSettings.tsx";
 import { PluginManagementPage } from "../plugins/PluginManagementPage.tsx";
 import { PiUpdateShortcut } from "../settings/PiUpdateShortcut.tsx";
+import { DesktopBackendBanner } from "../settings/DesktopBackendBanner.tsx";
 import { PiHelpMenu } from "../settings/PiHelpMenu.tsx";
 import { AppUpdateProvider } from "#client/settings/AppUpdateProvider.tsx";
 import { IconExtensionOutlineMedium } from "#ui/shared/primitives/icons/index.tsx";
@@ -198,11 +199,28 @@ export function PiApp() {
     }
   }, [bridge.connection, bridge.session?.sessionId]);
   // Backend rejects duplicate tool ownership; the compatibility card contains no editor.
-  const activePlugins = [sideChatPlugin, ...v1Plugins, ...(desktopPlugin ? [desktopPlugin] : []), ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
-    existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool))))];
-  const plugins = activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery];
-  const pluginSettingsSections = plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section })));
-  const pluginSidebarFooterItems = plugins.flatMap(plugin => (plugin.definition.workbench?.sidebarFooterItems ?? []).map(item => ({ pluginId: plugin.id, instanceId: plugin.instanceId, item })));
+  const activePlugins = useMemo(
+    () => [
+      sideChatPlugin,
+      ...v1Plugins,
+      ...(desktopPlugin ? [desktopPlugin] : []),
+      ...hosted.plugins.filter(plugin => !v1Plugins.some(existing =>
+        existing.id === plugin.id || existing.definition.artifactTools?.some(tool => plugin.definition.artifactTools?.includes(tool)))),
+    ],
+    [sideChatPlugin, v1Plugins, desktopPlugin, hosted.plugins],
+  );
+  const plugins = useMemo(
+    () => (activePlugins.some(plugin => plugin.id === OFFICIAL_DRAWINGS) ? activePlugins : [...activePlugins, recovery]),
+    [activePlugins, recovery],
+  );
+  const pluginSettingsSections = useMemo(
+    () => plugins.flatMap(plugin => (plugin.definition.workbench?.settingsSections ?? []).map(section => ({ pluginId: plugin.id, section }))),
+    [plugins],
+  );
+  const pluginSidebarFooterItems = useMemo(
+    () => plugins.flatMap(plugin => (plugin.definition.workbench?.sidebarFooterItems ?? []).map(item => ({ pluginId: plugin.id, instanceId: plugin.instanceId, item }))),
+    [plugins],
+  );
   const inactivePlugins = useMemo(() => [...bridge.disabledPlugins, ...hosted.inactivePlugins], [bridge.disabledPlugins, hosted.inactivePlugins]);
   const peerDelegateToolPlugin = useMemo<LoadedPlugin>(() => ({
     id: BUILTIN_IDS.peers,
@@ -815,7 +833,16 @@ export function PiApp() {
         return <PluginBoundary key={`${instanceId ?? pluginId}/${item.id}`} id={pluginId}><Component wide={owner.wide} locale={locale} invokePluginAction={bridge.invokePluginAction} openSettings={openSettings} /></PluginBoundary>;
       })}
     </>;
-    if (key === "sidebar.panellist") return <IconExtensionOutlineMedium size={owner.size} />;
+    if (key === "sidebar.panellist") {
+      const hostedUpdateCount = [...hosted.cardsById.values()].filter(
+        card => card.installed && Boolean(card.pendingVersion || (card.availableVersion && card.availableVersion !== card.version)),
+      ).length;
+      if (hostedUpdateCount <= 0) return <IconExtensionOutlineMedium size={owner.size} />;
+      return <span style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }} title={t(`有 ${hostedUpdateCount} 个插件可更新`, `${hostedUpdateCount} plugin update(s) available`)}>
+        <IconExtensionOutlineMedium size={owner.size} />
+        <span data-plugin-updates-dot={hostedUpdateCount} aria-label={t(`有 ${hostedUpdateCount} 个插件可更新`, `${hostedUpdateCount} plugin update(s) available`)} style={{ position: "absolute", top: -1, right: -1, width: 6, height: 6, borderRadius: 999, background: "var(--dsw-alias-state-business-primary)" }} />
+      </span>;
+    }
     if (key === "sidebar.settings") return <div className={`pi-settings-trigger-row pi-settings-trigger-split ${owner.wide ? "" : "pi-settings-trigger-rail"}`}>{!owner.wide && <PiHelpMenu wide={false} />}<button className="pi-settings-sidebar" data-wide={owner.wide} type="button" aria-label={t("Pi 设置", "Pi Settings")} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => openSettings()}>{owner.wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}{owner.wide && <span>{t("Pi 设置", "Pi Settings")}</span>}</button>{owner.wide && <PiHelpMenu wide />}</div>;
     if (key === "sidebar.rail.machines") return <RailMachineStrip
       fleet={bridge.fleet}
@@ -886,7 +913,7 @@ export function PiApp() {
       t={(name: string) => labels[name] ?? name}
       renderSlot={renderSidebarSlot}
     />;
-    if (key === "main") return <><div hidden={pluginsOpen || !!subagent || !!resolvedRemoteTarget} style={{ height: "100%" }}><MarkdownDelegateProvider openFile={openChatFile} openExternalLink={embeddedConfig ? postExternalUrl : (previewApi ? openChatLink : undefined)} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} composerSelectionAttach={composerSelectionAttach} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} fleet={embeddedConfig ? undefined : bridge.fleet} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onRestoreSelectionRef={restoreSelectionRef} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} heroStarters={<HeroStarters cards={hostedStarterCards} locale={locale} sessionId={bridge.session?.sessionId} sessionIdle={Boolean(bridge.session?.idle)} noModels={needsModelSetup} catalogOffline={hosted.catalogOffline} onConfigureModels={() => openSettings("models")} onFillComposer={fillStarterPrompt} />} onConfigureModels={() => openSettings("models")} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={composerInteraction} renderToolView={(call, result, running) => call.toolName === "peer_delegate" ? <PeerDelegateToolCard call={call} result={result} running={running} fleet={bridge.fleet} locale={locale} onSummarizeToChat={handleSummarizeDelegation} onOpenRemoteSession={selectRemoteSession} /> : <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={conversationPlugins} onPluginAction={bridge.invokePluginAction} onWorkbenchCommand={invokeWorkbenchCommand} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && !resolvedRemoteTarget && <MarkdownDelegateProvider openExternalLink={embeddedConfig ? postExternalUrl : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && !resolvedRemoteTarget && <PluginManagementPage recovery={hosted.recovery} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}{!embeddedConfig && <RemoteStageHost activeTarget={resolvedRemoteTarget} fleet={bridge.fleet} openPeerStage={bridge.openPeerStage} onBackToLocal={clearRemoteTarget} onStageStateChange={handleRemoteStageStateChange} />}</>;
+    if (key === "main") return <>{!embeddedConfig && <DesktopBackendBanner onOpenSettings={() => openSettings("general")} />}<div hidden={pluginsOpen || !!subagent || !!resolvedRemoteTarget} style={{ flex: 1, minHeight: 0, height: "100%" }}><MarkdownDelegateProvider openFile={openChatFile} openExternalLink={embeddedConfig ? postExternalUrl : (previewApi ? openChatLink : undefined)} codePreview={CODE_PREVIEW_CONFIG}><PiConversation floating={floating} composerFill={composerFill} composerSelectionAttach={composerSelectionAttach} projectPicker={projectPicker} rightbarControl={<PluginPanelExpand panel={panel} locale={locale} />} session={bridge.session} fleet={embeddedConfig ? undefined : bridge.fleet} streaming={bridge.streaming} connection={bridge.connection} error={preSendError || bridge.error} onDismissError={() => { setPreSendError(""); bridge.clearError(); }} onSend={send} onRestoreSelectionRef={restoreSelectionRef} onUpdateQueuedPrompt={bridge.updateQueuedPrompt} onLoadImage={bridge.loadMessageImage} onUpload={bridge.upload} onDiscardAttachment={bridge.discardAttachment} onStop={bridge.stop} onResume={bridge.resume} onCompact={bridge.compact} onGetTree={bridge.getSessionTree} onNavigateTree={bridge.navigateTree} onAbortTreeSummary={bridge.abortTreeSummary} onSetEntryLabel={bridge.setEntryLabel} onNewSession={() => navigate(bridge.newSession)} commands={bridge.commands} models={bridge.models} modelsStatus={bridge.modelsStatus} heroStarters={<HeroStarters cards={hostedStarterCards} locale={locale} sessionId={bridge.session?.sessionId} sessionIdle={Boolean(bridge.session?.idle)} noModels={needsModelSetup} catalogOffline={hosted.catalogOffline} onConfigureModels={() => openSettings("models")} onFillComposer={fillStarterPrompt} />} onConfigureModels={() => openSettings("models")} onSetModel={bridge.setModel} onSetThinkingLevel={bridge.setThinkingLevel} composerInteraction={composerInteraction} renderToolView={(call, result, running) => call.toolName === "peer_delegate" ? <PeerDelegateToolCard call={call} result={result} running={running} fleet={bridge.fleet} locale={locale} onSummarizeToChat={handleSummarizeDelegation} onOpenRemoteSession={selectRemoteSession} /> : <PluginToolView plugins={plugins} props={pluginProps} call={call} result={result} running={running} />} renderPluginSlot={renderPluginSlot} renderCallAction={callId => bridge.workspaces.sessions.filter(row => row.subagent?.parentSessionId === bridge.session?.sessionId && row.subagent?.dispatchCallId === callId).map(row => <button key={row.id} type="button" disabled={navigationBusy} className="pi-subagent-back" onClick={() => { void selectSession(row.workspaceId, row.id, row.path).catch(() => {}); }}>{t("查看子任务", "View subtask")} · {subagentTitle(row)}</button>)} plugins={conversationPlugins} onPluginAction={bridge.invokePluginAction} onWorkbenchCommand={invokeWorkbenchCommand} /></MarkdownDelegateProvider></div>{subagent && !pluginsOpen && !resolvedRemoteTarget && <MarkdownDelegateProvider openExternalLink={embeddedConfig ? postExternalUrl : undefined} codePreview={CODE_PREVIEW_CONFIG}><PiSubagentHistory key={subagent.id} row={subagent} parent={subagentParent} cwd={bridge.workspaces.items.find(item => item.id === subagent.workspaceId)?.path ?? ""} messages={history?.id === subagent.id ? history.messages : null} error={historyError === subagent.id} retry={() => setHistoryAttempt(value => value + 1)} onBack={() => backToParent(subagentParent)} /></MarkdownDelegateProvider>}{pluginsOpen && !resolvedRemoteTarget && <PluginManagementPage recovery={hosted.recovery} initialHostedCards={!hosted.catalogOffline && hosted.cardsById.size > 0 ? [...hosted.cardsById.values()] : undefined} getPluginManagement={bridge.getPluginManagement} togglePlugin={bridge.togglePlugin} generation={bridge.pluginGeneration} />}{!embeddedConfig && <RemoteStageHost activeTarget={resolvedRemoteTarget} fleet={bridge.fleet} openPeerStage={bridge.openPeerStage} onBackToLocal={clearRemoteTarget} onStageStateChange={handleRemoteStageStateChange} />}</>;
     // Management hides the dock, but must not destroy a live iframe before its flush barrier.
     // Keeping realms mounted also preserves native undo while an update is pending.
     if (key === "rightbar") {

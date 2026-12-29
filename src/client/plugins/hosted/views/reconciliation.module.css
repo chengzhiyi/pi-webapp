@@ -1,4 +1,4 @@
-.entry { margin: 0 0 24px; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.entry { margin: 0; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .entry p { margin: 0 0 8px; }
 /* `order` moves it below the plugin list inside the management page's flex column. */
 .quiet { order: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }

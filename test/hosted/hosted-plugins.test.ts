@@ -220,16 +220,46 @@ test("independent supervisors cannot silently steal a live runtime; shutdown ret
   await second.disable(); assert.equal((await b.active())?.enabled, false);
 });
 
+test("same-version enable/disable reuses stateRef and preserves rollback snapshot while version change forks", async t => {
+  const root = await temporary(t), entry = await workerEntry(root), first = await fixture(root), second = await fixture(root, "2.0.0");
+  const pkg1 = await validateHostedPackage(first.directory), pkg2 = await validateHostedPackage(second.directory);
+  const b = new HostedStateBroker(join(root, "state"), pkg1.id), s = new HostedPluginSupervisor(b, entry);
+  disposeBeforeStorage(root, () => s.disable());
+  await s.replace(pkg1);
+  const v1Active = (await b.active())!;
+  await s.invoke({ ...request(root), action: "broker", input: { method: "state.compareAndSwap", input: { key: "scope", expectedRevision: 0, schema: 1, value: "keep" } } });
+  await s.replace(pkg2);
+  const v2Active = (await b.active())!;
+  assert.notEqual(v2Active.stateRef, v1Active.stateRef);
+  assert.equal((await b.previous())?.stateRef, v1Active.stateRef);
+  assert.equal((await readdir(join(b.root, "states"))).length, 2);
+  await s.disable();
+  await s.replace(pkg2);
+  const reenabled = (await b.active())!;
+  assert.equal(reenabled.generation, v2Active.generation + 2);
+  assert.equal(reenabled.stateRef, v2Active.stateRef);
+  assert.equal((await b.previous())?.stateRef, v1Active.stateRef);
+  assert.equal((await readdir(join(b.root, "states"))).length, 2);
+  assert.equal((await s.invoke({ ...request(root), action: "broker", input: { method: "state.read", input: { key: "scope" } } }) as HostedStateRecord).value, "keep");
+});
+
 test("50 enable/disable cycles leave no old processes and preserve persistent state", slowTest, async t => {
   const root = await temporary(t), entry = await workerEntry(root), f = await fixture(root), pkg = await validateHostedPackage(f.directory);
   const b = new HostedStateBroker(join(root, "state"), pkg.id), s = new HostedPluginSupervisor(b, entry);
   disposeBeforeStorage(root, () => s.disable()); const pids: number[] = [];
+  let initialStateRef: string | undefined;
   for (let i = 0; i < 50; i++) {
     await s.replace(pkg); pids.push(s.pid!);
-    if (i === 0) await s.invoke({ ...request(root), action: "broker", input: { method: "state.compareAndSwap", input: { key: "scope", expectedRevision: 0, schema: 1, value: "keep" } } });
+    if (i === 0) {
+      initialStateRef = (await b.active())!.stateRef;
+      await s.invoke({ ...request(root), action: "broker", input: { method: "state.compareAndSwap", input: { key: "scope", expectedRevision: 0, schema: 1, value: "keep" } } });
+    }
     assert.equal((await s.invoke({ ...request(root), action: "broker", input: { method: "state.read", input: { key: "scope" } } }) as HostedStateRecord).value, "keep");
     await s.disable(); assert.equal(s.phase, "disabled"); assert.equal(s.pid, undefined); assert.equal((await b.active())?.enabled, false);
   }
   for (const pid of pids) assert.throws(() => process.kill(pid, 0));
-  assert.equal((await readdir(join(b.root, "states"))).length, 50); // GC is intentionally not claimed by this primitive.
+  const active = (await b.active())!;
+  assert.equal(active.generation, 100);
+  assert.equal(active.stateRef, initialStateRef);
+  assert.equal((await readdir(join(b.root, "states"))).length, 1); // Same-version enable/disable cycles reuse stateRef without forking.
 });

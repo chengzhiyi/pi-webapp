@@ -38,6 +38,7 @@ for (const collapsed of [false, true]) {
         await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("href", href);
         await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("target", "_blank");
       }
+      await expect(menu.getByRole("menuitem", { name: "Copy diagnostic summary" })).toBeVisible();
       const box = await menu.boundingBox();
       const anchor = await trigger.boundingBox();
       expect(box!.y + box!.height).toBeLessThanOrEqual(anchor!.y);
@@ -58,5 +59,6 @@ test("Settings → General links to the Chinese docs", async ({ page }) => {
     const row = page.getByRole("region", { name: "帮助与文档" });
     await expect(row.getByRole("link", { name: "使用文档" })).toHaveAttribute("href", "https://pi.emath.top/zh/");
     await expect(row.getByRole("link", { name: "故障排查" })).toHaveAttribute("href", "https://pi.emath.top/zh/troubleshooting");
+    await expect(row.getByRole("button", { name: "复制脱敏诊断摘要" })).toBeVisible();
   } finally { await bridge.close(); }
 });

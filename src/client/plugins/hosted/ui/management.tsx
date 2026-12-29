@@ -100,9 +100,12 @@ function SecretsSection({ card, t, onCatalog, disabled }: { card: HostedPluginCa
   </section>;
 }
 
+const HOSTED_CATALOG_TIMEOUT_MS = 15_000;
+
 interface Props {
   locale: "zh" | "en";
   tab: "installed" | "discover";
+  initialCards?: readonly HostedPluginCard[];
   generation?: number;
   reload?: number;
   query?: string;
@@ -120,6 +123,7 @@ interface Props {
 export function HostedPluginManagement({
   locale,
   tab,
+  initialCards,
   generation = 0,
   reload = 0,
   query = "",
@@ -133,8 +137,11 @@ export function HostedPluginManagement({
   onOpenDiscover,
 }: Props) {
   const t = (zh: string, en: string) => locale === "zh" ? zh : en;
-  const [catalog, setCatalog] = useState<HostedPluginCatalog>({ plugins: [OFFICIAL_HOSTED_PLUGIN], offline: true });
-  const [known, setKnown] = useState(false);
+  const seeded = Boolean(initialCards && initialCards.length > 0);
+  const [catalog, setCatalog] = useState<HostedPluginCatalog>(() =>
+    seeded ? { plugins: [...initialCards!] } : { plugins: [OFFICIAL_HOSTED_PLUGIN], offline: true }
+  );
+  const [known, setKnown] = useState(seeded);
   const [reading, setReading] = useState(true);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
@@ -154,13 +161,26 @@ export function HostedPluginManagement({
     if (locked.current) return;
     const epoch = ++readEpoch.current;
     const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, HOSTED_CATALOG_TIMEOUT_MS);
     setReading(true); setOperationError(null);
     void hostedApi.catalog(abort.signal).then(value => {
       if (epoch === readEpoch.current) { setCatalog(value); setKnown(true); setError(null); }
     }).catch(cause => {
-      if (!abort.signal.aborted && epoch === readEpoch.current) { setError(problem(cause)); setCatalog(previous => ({ ...previous, offline: true })); }
-    }).finally(() => { if (epoch === readEpoch.current) setReading(false); });
-    return () => { abort.abort(); };
+      if ((!abort.signal.aborted || timedOut) && epoch === readEpoch.current) {
+        setError(timedOut
+          ? { code: "catalog_timeout", message: `Reading hosted plugin catalog timed out after ${HOSTED_CATALOG_TIMEOUT_MS}ms` }
+          : problem(cause));
+        setCatalog(previous => ({ ...previous, offline: true }));
+      }
+    }).finally(() => {
+      clearTimeout(timer);
+      if (epoch === readEpoch.current) setReading(false);
+    });
+    return () => { clearTimeout(timer); abort.abort(); };
   }, [generation, reload, retryRead]);
   const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false, targetVersion?: string) => {
     if (locked.current || disabled || reading) return;
@@ -236,6 +256,56 @@ export function HostedPluginManagement({
     if (operation === "disable" || operation === "uninstall") setConfirm({ card, operation });
     else void operate(card, operation);
   };
+  const checkAllUpdates = async () => {
+    if (locked.current || disabled || reading) return;
+    locked.current = true; ++readEpoch.current;
+    setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
+    try {
+      const next = await hostedApi.manage({ pluginId: "*", operation: "check-all" });
+      setCatalog(next); setKnown(true); setError(null);
+      window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
+      const count = next.plugins.filter(p => p.installed && Boolean(p.pendingVersion || (p.availableVersion && p.availableVersion !== p.version))).length;
+      const msg = count > 0
+        ? t(`发现 ${count} 个插件可更新。`, `${count} plugin update(s) available.`)
+        : t("所有已安装插件均为最新兼容版本。", "All installed plugins are up to date.");
+      setNotice(msg);
+      showToast({ key: "hosted-check-all", tone: "info", message: msg });
+    } catch (cause) {
+      setError(problem(cause));
+    } finally { locked.current = false; setBusy(false); onBusyChange(false); }
+  };
+  const updateAll = async (targets: HostedPluginCard[]) => {
+    if (locked.current || disabled || reading || !targets.length) return;
+    locked.current = true; ++readEpoch.current;
+    setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
+    let updated = 0;
+    let pendingCount = 0;
+    let failed: { id: string; problem: Problem } | null = null;
+    try {
+      let latestCatalog = catalog;
+      for (const card of targets) {
+        try {
+          const op: HostedManageOperation = card.pendingVersion ? "retry" : "update";
+          latestCatalog = await hostedApi.manage({ pluginId: card.pluginId, operation: op });
+          const nextCard = latestCatalog.plugins.find(p => p.pluginId === card.pluginId);
+          if (nextCard?.pendingVersion) pendingCount += 1;
+          else updated += 1;
+        } catch (cause) {
+          failed = { id: card.pluginId, problem: problem(cause) };
+        }
+      }
+      setCatalog(latestCatalog); setKnown(true); setError(null);
+      window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
+      if (failed) setOperationError(failed);
+      const msg = pendingCount > 0
+        ? t(`已更新 ${updated} 个插件，另有 ${pendingCount} 个待关闭编辑器后生效。`, `Updated ${updated} plugin(s); ${pendingCount} pending until editors close.`)
+        : updated > 0
+          ? t(`已完成 ${updated} 个插件更新。`, `Updated ${updated} plugin(s).`)
+          : t("插件更新未完成，请查看诊断信息。", "Plugin updates did not complete. Review diagnostics.");
+      setNotice(msg);
+      if (updated > 0 || pendingCount > 0) showToast({ key: "hosted-update-all", tone: "info", message: msg });
+    } finally { locked.current = false; setBusy(false); onBusyChange(false); }
+  };
   const cards = catalog.plugins.some(card => card.pluginId === OFFICIAL_HOSTED_PLUGIN.pluginId) ? catalog.plugins : [...catalog.plugins, OFFICIAL_HOSTED_PLUGIN];
   const devSources = new Map((catalog.dev?.sources ?? []).map(source => [source.pluginId, source]));
   const selected = cards.find(card => card.pluginId === selectedId);
@@ -259,7 +329,7 @@ export function HostedPluginManagement({
     const source = devSources.get(card.pluginId);
     return source && <span className={rows.tag} data-tone={source.state === "error" ? "danger" : "info"} title={source.root} data-hosted-dev-source={source.pluginId}>{t("开发目录", "Dev directory")} · {devState(source)}</span>;
   };
-  const { configProblems: devConfigProblems, buildErrors: devBuildErrors, viewBarriers: devViewBarriers } = classifyDevProblems(catalog.dev);
+  const { configProblems: devConfigProblems, buildErrors: devBuildErrors, viewBarriers: devViewBarriers, recoveryErrors: devRecoveryErrors } = classifyDevProblems(catalog.dev);
   const devUnlisted = (catalog.dev?.sources ?? []).filter(source => source.state !== "error" && !cards.some(card => card.pluginId === source.pluginId));
   const failureFor = (card: HostedPluginCard): Problem | null => operationError?.id === card.pluginId ? operationError.problem : card.error ? { code: card.errorCode, message: card.error } : card.updateDiagnostic?.status === "failed" ? card.updateDiagnostic : null;
   const sourceKind = (card: HostedPluginCard): "official" | "dev" | "external" => card.source ?? (devSources.has(card.pluginId) ? "dev" : card.external ? "external" : "official");
@@ -294,9 +364,10 @@ export function HostedPluginManagement({
   const failureView = (card: HostedPluginCard, detail: boolean) => {
     const failure = failureFor(card), diagnostic = card.updateDiagnostic;
     if (!failure) return null;
-    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{/lock|owned/i.test(failure.message) && <p>{t("停止所有程序并备份后，按 docs/hosted-update-recovery.md 恢复。此页面不会清锁。", "Stop all hosts and back up data before following docs/hosted-update-recovery.md. This page never clears locks.")}</p>}</details>}</div>;
+    return <div className={css.error} role="alert">{problemText(failure, card.installed, t)}{detail && <details><summary>{t("诊断信息", "Diagnostics")}</summary><code>{failure.code}</code><p>{failure.message}</p>{diagnostic && <p>{diagnostic.checkedAt} · {diagnostic.hostVersion}</p>}{( ["gc_recovery_required", "runtime_owned", "invalid_storage"].includes(failure.code ?? "") || /lock|owned|fork/i.test(failure.message)) && <p>{t("停止所有程序并备份后，按 docs/hosted/hosted-update-recovery.md 恢复。此页面不会自动清锁或删日志。", "Stop all hosts and back up data before following docs/hosted/hosted-update-recovery.md. This page never clears locks or journals automatically.")}</p>}</details>}</div>;
   };
   const hasActionableUpdate = (card: HostedPluginCard) => Boolean(card.pendingVersion || (card.availableVersion && card.availableVersion !== card.version));
+  const updatableCards = installedCards.filter(card => card.installed && hasActionableUpdate(card));
 
   return <section className={css.section} data-hosted-management aria-busy={busy || reading} style={!visible ? { display: "none" } : undefined}>
     {error && <div role="alert" className={css.error}>{t("无法读取插件状态，请重试。", "Cannot read plugin status. Please retry.")}<details><summary>{t("诊断信息", "Diagnostics")}</summary>{error.message}</details><Button variant="outline" size="sm" disabled={busy || reading || disabled} onClick={() => setRetryRead(value => value + 1)}>{t("重试", "Retry")}</Button></div>}
@@ -312,6 +383,11 @@ export function HostedPluginManagement({
         <strong>{t(`开发模式：${devBuildErrors.length} 个插件构建或加载失败`, `Dev mode: ${devBuildErrors.length} plugin build or load ${devBuildErrors.length === 1 ? "error" : "errors"}`)}</strong>
         <ul>{devBuildErrors.map(source => <li key={source.pluginId} data-level="error"><span>{source.pluginId}: </span><code>{`${source.root}${source.message ? `: ${source.message}` : ""}`}</code></li>)}</ul>
         <p>{t("修复构建并重新保存后会自动重试。其余插件不受影响。", "Fix the build and save again to retry automatically. Other plugins are unaffected.")}</p>
+      </div>}
+      {devRecoveryErrors.length > 0 && <div className={css.devProblems} data-hosted-dev="recovery" role="alert">
+        <strong>{t(`开发模式：${devRecoveryErrors.length} 个插件需要离线存储恢复`, `Dev mode: ${devRecoveryErrors.length} plugin ${devRecoveryErrors.length === 1 ? "requires" : "require"} offline storage recovery`)}</strong>
+        <ul>{devRecoveryErrors.map(source => <li key={source.pluginId} data-level="error"><span>{source.pluginId}: </span><code>{`${source.root}${source.message ? `: ${source.message}` : ""}`}</code></li>)}</ul>
+        <p>{t("重新构建或保存无法解决此问题。请停止所有宿主并备份数据后，按 docs/hosted/hosted-update-recovery.md 使用 hosted-recovery.js 恢复。其余插件不受影响。", "Rebuilding or saving will not resolve this. Stop all hosts, back up your data, and recover with hosted-recovery.js per docs/hosted/hosted-update-recovery.md. Other plugins are unaffected.")}</p>
       </div>}
       {devViewBarriers.length > 0 && <div className={css.devProblems} data-hosted-dev="view-barrier" role="status">
         <strong>{t(`开发模式：${devViewBarriers.length} 个插件更新被待确认视图阻塞`, `Dev mode: ${devViewBarriers.length} plugin ${devViewBarriers.length === 1 ? "update" : "updates"} waiting on unconfirmed views`)}</strong>
@@ -415,7 +491,17 @@ export function HostedPluginManagement({
         onOpenHostedDetail={onSelect}
       />
     ) : shownInstalled.length > 0 ? (
-      <ul className={rows.cards}>
+      <>
+        {updatableCards.length > 0 && (
+          <div className={css.updateBanner} role="status" data-hosted-updates-banner>
+            <span>{t(`有 ${updatableCards.length} 个已安装插件可更新`, `${updatableCards.length} installed plugin update(s) available`)}</span>
+            <div className={css.updateBannerActions}>
+              <Button variant="primary" size="sm" disabled={unavailableControls} onClick={() => void updateAll(updatableCards)}>{t("全部更新", "Update all")}</Button>
+              <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void checkAllUpdates()}>{t("重新检查", "Recheck")}</Button>
+            </div>
+          </div>
+        )}
+        <ul className={rows.cards}>
         {shownInstalled.map(card => {
           const runtimeUnavailable = !busy && card.enabled && card.phase !== "active";
           const needsAttention = !busy && !runtimeUnavailable && (card.viewBarrierPending || Boolean(failureFor(card)));
@@ -427,6 +513,7 @@ export function HostedPluginManagement({
                 <div className={rows.titleRow}>
                   <button className={rows.cardOpen} type="button" onClick={() => onSelect({ id: card.pluginId, name: card.name })}>{card.name}</button>
                   {card.official && <OfficialCheckMark label={t("官方认证插件", "Official plugin")} />}
+                  {card.availableVersion && card.availableVersion !== card.version && <span className={rows.tag} data-tone="info">v{card.availableVersion}</span>}
                   {runtimeUnavailable && <span className={rows.tag} data-tone="danger">{t("运行时不可用", "Runtime unavailable")}</span>}
                   {needsAttention && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}
                 </div>
@@ -440,6 +527,7 @@ export function HostedPluginManagement({
           </li>;
         })}
       </ul>
+      </>
     ) : known && !error && !reading && !query.trim() ? (
       <div className={css.emptyCard}>
         <span>{t("还没有安装扩展插件，去「发现」看看官方与社区插件。", "No extensions installed yet. Browse official and community plugins under Discover.")}</span>

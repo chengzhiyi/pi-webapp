@@ -1,6 +1,7 @@
 import type { HostedMount, HostedViewIdentity, HostedViewRecovery } from "#contracts/hosted-plugins.ts";
 import { hostedApi } from "../runtime/api.ts";
 
+export const isNonAuthoringView = (kind: HostedMount["kind"]): boolean => kind === "controller" || kind === "overlay";
 export interface UnconfirmedView extends HostedViewIdentity {
   viewToken: string; kind: HostedMount["kind"]; contentId?: string;
   /** Retained for recovery is deliberately different from acknowledged/saved. */
@@ -17,6 +18,9 @@ export interface UnconfirmedView extends HostedViewIdentity {
 const key = "pi:hosted:unconfirmed-views:v1";
 const recordPrefix = "pi:hosted:unconfirmed-view:v1:";
 const retiredPrefix = "pi:hosted:retired-view:v1:";
+/** Keep recent retired tombstones to fence concurrent cross-window writers, while preventing unbounded localStorage growth. */
+const MAX_RETIRED_RECORDS = 64;
+const RETIRED_TTL_MS = 24 * 60 * 60 * 1000;
 let problem = "";
 const unreadable = () => { problem = "View recovery journal could not be read. Its original data has been retained."; };
 const unstored = () => { problem = "View recovery journal could not be stored. Keep this page open and download local drafts."; };
@@ -67,23 +71,69 @@ const sessionRecords = loadSession();
 // Only tokens belonging to this top-level browsing session may be automatically
 // cancelled before initialization. Never adopt foreign tokens on the next reload.
 const ownTokens = new Set(sessionRecords.map(record => record.viewToken));
+function pruneRetiredRecords(preserveToken?: string): void {
+  if (typeof localStorage === "undefined") return;
+  const retired: Array<{ token: string; createdAt: number }> = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const storedKey = localStorage.key(index);
+    if (!storedKey?.startsWith(retiredPrefix)) continue;
+    const token = storedKey.slice(retiredPrefix.length);
+    if (!token) continue;
+    let createdAt = 0;
+    const raw = localStorage.getItem(recordPrefix + token);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { createdAt?: unknown };
+        if (typeof parsed?.createdAt === "number" && Number.isFinite(parsed.createdAt)) {
+          createdAt = parsed.createdAt;
+        }
+      } catch {
+        // Leave malformed records untouched so corrupt data is never silently discarded.
+        continue;
+      }
+    }
+    retired.push({ token, createdAt });
+  }
+  const now = Date.now();
+  const expired = retired.filter(item => item.token !== preserveToken && item.createdAt > 0 && now - item.createdAt > RETIRED_TTL_MS);
+  const expiredTokens = new Set(expired.map(item => item.token));
+  for (const item of expired) {
+    localStorage.removeItem(recordPrefix + item.token);
+    localStorage.removeItem(retiredPrefix + item.token);
+  }
+  const remaining = retired.filter(item => !expiredTokens.has(item.token));
+  if (remaining.length <= MAX_RETIRED_RECORDS) return;
+  remaining.sort((a, b) => a.createdAt - b.createdAt);
+  let toDrop = remaining.length - MAX_RETIRED_RECORDS;
+  for (const item of remaining) {
+    if (toDrop <= 0) break;
+    if (item.token === preserveToken) continue;
+    localStorage.removeItem(recordPrefix + item.token);
+    localStorage.removeItem(retiredPrefix + item.token);
+    toDrop--;
+  }
+}
+
 function loadDurable(): UnconfirmedView[] {
   const combined = new Map(sessionRecords.map(record => [record.viewToken, record]));
   try {
-    if (typeof localStorage !== "undefined") for (let index = 0; index < localStorage.length; index++) {
-      const storedKey = localStorage.key(index);
-      const prefix = storedKey?.startsWith(recordPrefix) ? recordPrefix : storedKey?.startsWith(retiredPrefix) ? retiredPrefix : undefined;
-      if (!prefix) continue;
-      const token = storedKey!.slice(prefix.length);
-      try {
-        const record = durableRecord(token);
-        if (record === "retired") combined.delete(token);
-        else if (record) {
-          const legacy = combined.get(token);
-          if (legacy && !sameIdentity(legacy, record)) throw new Error("Conflicting view recovery identity");
-          combined.set(token, { ...record, discovered: !ownTokens.has(token) });
-        }
-      } catch { unreadable(); }
+    if (typeof localStorage !== "undefined") {
+      pruneRetiredRecords();
+      for (let index = 0; index < localStorage.length; index++) {
+        const storedKey = localStorage.key(index);
+        const prefix = storedKey?.startsWith(recordPrefix) ? recordPrefix : storedKey?.startsWith(retiredPrefix) ? retiredPrefix : undefined;
+        if (!prefix) continue;
+        const token = storedKey!.slice(prefix.length);
+        try {
+          const record = durableRecord(token);
+          if (record === "retired") combined.delete(token);
+          else if (record) {
+            const legacy = combined.get(token);
+            if (legacy && !sameIdentity(legacy, record)) throw new Error("Conflicting view recovery identity");
+            combined.set(token, { ...record, discovered: !ownTokens.has(token) });
+          }
+        } catch { unreadable(); }
+      }
     }
   } catch { unreadable(); }
   return [...combined.values()];
@@ -151,21 +201,22 @@ export function forgetView(viewToken: string) {
       const copies = `${recoveryPrefix}${viewToken}:`, stale: string[] = [];
       for (let index = 0; index < localStorage.length; index++) { const storedKey = localStorage.key(index); if (storedKey?.startsWith(copies)) stale.push(storedKey); }
       for (const storedKey of stale) { localStorage.removeItem(storedKey); recoveryCopies.delete(storedKey); }
+      pruneRetiredRecords(viewToken);
     }
   } catch { unreadable(); }
   saveSession();
 }
 export async function reconcileView(item: UnconfirmedView): Promise<HostedViewRecovery | undefined> {
-  // Even RECONCILE can retire a controller or fence a not-yet-arrived REGISTER.
+  // Even RECONCILE can retire a non-authoring view or fence a not-yet-arrived REGISTER.
   // Another window must explicitly choose recovery for these uncertain records.
-  if (item.discovered && (item.kind === "controller" || item.frameStarted !== true)) return undefined;
+  if (item.discovered && (isNonAuthoringView(item.kind) || item.frameStarted !== true)) return undefined;
   const result = await hostedApi.view({ ...item, operation: "reconcile" });
   let state = result.recovery;
   if (state?.state === "unconfirmed" && item.frameStarted === false && ownTokens.has(item.viewToken)) {
     await hostedApi.view({ ...item, operation: "cancel-initialization" });
     forgetView(item.viewToken); state = { ...state, state: "retired" };
   }
-  if (state?.state === "retired" || state?.state === "absent" && item.kind === "controller") forgetView(item.viewToken);
+  if (state?.state === "retired" || state?.state === "absent" && isNonAuthoringView(item.kind)) forgetView(item.viewToken);
   return state;
 }
 /** A REGISTER request cannot still be in flight this long after its record was written. */
@@ -200,7 +251,7 @@ function fingerprint(elements: unknown) {
 }
 /** True only when every local copy this record protects equals the drawing the host already saved. */
 async function backupsSaved(item: UnconfirmedView, generation: number | undefined) {
-  if (item.kind === "controller") return true;
+  if (isNonAuthoringView(item.kind)) return true;
   const drafts = recoveryDrafts(item);
   if (!drafts.length) return true;
   if (item.pluginId !== officialDrawing || generation === undefined) return false;
@@ -250,8 +301,8 @@ async function probeView(item: UnconfirmedView, generation: number | undefined, 
     return settled || item.discovered ? state : reconcileView(item);
   }
   if (state?.state === "unconfirmed" && state.stale) {
-    // Its document is gone. Controllers hold no authoring data; a clean view may close normally.
-    if (item.kind === "controller") return reconcileView({ ...item, discovered: false });
+    // Its document is gone. Non-authoring views hold no authoring data; a clean view may close normally.
+    if (isNonAuthoringView(item.kind)) return reconcileView({ ...item, discovered: false });
     if (!state.dirty && !state.busy && await backupsSaved(item, generation)) {
       try { await hostedApi.view({ ...item, operation: "close" }); forgetView(item.viewToken); return { state: "retired" }; }
       catch { return state; }
@@ -325,7 +376,7 @@ export function recoveryDrafts(item: UnconfirmedView, spec?: RecoveryDraftSpec):
 // Capture prior-document backups synchronously, before React mounts a new editor.
 // The plugin's shared backup key may change as that editor adopts server state.
 for (const item of prior) {
-  if (item.kind === "controller") continue;
+  if (isNonAuthoringView(item.kind)) continue;
   const drafts = recoveryDrafts(item);
   if (!drafts.length) continue;
   item.backups = drafts.map(draft => {

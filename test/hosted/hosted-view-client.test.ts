@@ -265,3 +265,93 @@ test("pagehide sends keepalive close only for clean views and leaves dirty views
   await dirtyClient.close();
   assert.equal(listeners.get("pagehide")?.size ?? 0, 0, "pagehide listeners detach cleanly on close");
 });
+
+test("overlay close retires its capability without requiring an authoring frame freeze", async t => {
+  const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  t.after(() => { globalThis.fetch = originalFetch; if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation); else Reflect.deleteProperty(globalThis, "location"); });
+  const writes: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string); writes.push(input.operation);
+    return Response.json({ viewToken: "overlay-token", commands: [] });
+  }) as typeof fetch;
+  const adapter = { call: async () => { throw new Error("Overlay frame has no authoring freeze"); } } as unknown as FrameAdapter;
+  const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 1, mountId: "overlay" }, adapter, { kind: "overlay", sessionId: "session", locale: "en", theme: "light" }, assert.fail, cause => assert.fail(String(cause)));
+  await client.start(); client.connecting();
+  await client.close();
+  assert.deepEqual(writes, ["register", "close"]);
+});
+
+test("overlay committed generation closes and reconnects without an authoring freeze or stale generation change", async t => {
+  const originalFetch = globalThis.fetch, originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  t.after(() => { globalThis.fetch = originalFetch; if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation); else Reflect.deleteProperty(globalThis, "location"); });
+  const operations: string[] = [], frameCalls: string[] = [], errors: unknown[] = [];
+  let reconnected = false, settled!: () => void;
+  const done = new Promise<void>(resolve => { settled = resolve; });
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string); operations.push(input.operation);
+    if (input.operation === "change") throw new Error("Committed old-generation overlay may not CHANGE");
+    return Response.json({ viewToken: "overlay-committed-token", commands: [], ...(input.operation === "pollMany" ? {
+      replies: [{ reply: { viewToken: "overlay-committed-token", commands: [{ id: 1, type: "committed", generation: 9 }] } }],
+    } : {}) });
+  }) as typeof fetch;
+  const adapter = { call: async (method: string) => { frameCalls.push(method); throw new Error("Overlay has no authoring flush"); } } as unknown as FrameAdapter;
+  const client = new HostedViewClient({ pluginId: "official", sessionId: "session", generation: 8, mountId: "overlay-committed" }, adapter,
+    { kind: "overlay", sessionId: "session", locale: "en", theme: "light" },
+    () => { reconnected = true; settled(); }, error => { errors.push(error); settled(); });
+  await client.start(); client.connecting(); client.listen(); await done;
+  await Promise.all([client.close(), client.close()]);
+  assert.equal(reconnected, true);
+  assert.deepEqual(errors, []); assert.deepEqual(frameCalls, []);
+  assert.deepEqual(operations, ["register", "pollMany", "ack", "close"]);
+});
+
+test("pagehide sends keepalive close for overlay views even before any changed status", async t => {
+  const originalFetch = globalThis.fetch;
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const listeners = new Map<string, Set<() => void>>();
+  const fakeWindow = {
+    addEventListener: (type: string, fn: () => void) => {
+      let set = listeners.get(type);
+      if (!set) { set = new Set(); listeners.set(type, set); }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+  };
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("http://localhost/") });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+    else Reflect.deleteProperty(globalThis, "location");
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+
+  const keepaliveCalls: Array<{ mountId: string; operation: string; keepalive: boolean }> = [];
+  globalThis.fetch = (async (_url, init) => {
+    const input = JSON.parse(init!.body as string);
+    if (init?.keepalive) {
+      keepaliveCalls.push({ mountId: input.mountId, operation: input.operation, keepalive: true });
+    }
+    return Response.json({ viewToken: input.viewToken ?? "tok", commands: [] });
+  }) as typeof fetch;
+
+  const adapter = { call: async () => { throw new Error("Overlay has no authoring freeze"); } } as unknown as FrameAdapter;
+  const overlayClient = new HostedViewClient(
+    { pluginId: "official", sessionId: "s1", generation: 1, mountId: "companion-overlay" },
+    adapter,
+    { kind: "overlay", sessionId: "s1", locale: "en", theme: "light" },
+    assert.fail,
+    cause => assert.fail(String(cause)),
+  );
+
+  await overlayClient.start(); overlayClient.connecting();
+  for (const fn of [...(listeners.get("pagehide") ?? [])]) fn();
+  assert.deepEqual(keepaliveCalls, [{ mountId: "companion-overlay", operation: "close", keepalive: true }]);
+
+  await overlayClient.close();
+  assert.equal(listeners.get("pagehide")?.size ?? 0, 0, "pagehide listeners detach cleanly on close");
+});

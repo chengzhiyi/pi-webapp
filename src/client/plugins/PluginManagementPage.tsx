@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { HostedPluginCard } from "#contracts/hosted-plugins.ts";
 import type { ManagedPlugin, PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { Modal } from "#ui/primitives/Modal.tsx";
@@ -9,9 +10,12 @@ import { IconBranchOutlineRegular, IconFolderCloseRegular, IconGlobeOutlineRegul
 import css from "./PluginManagementPage.module.css";
 import { HostedPluginManagement } from "./hosted/ui/management.tsx";
 
+const PLUGIN_MANAGEMENT_TIMEOUT_MS = 15_000;
+
 interface Props {
-  getPluginManagement(): Promise<PluginManagementView>;
+  getPluginManagement(signal?: AbortSignal): Promise<PluginManagementView>;
   togglePlugin(input: PluginToggle): Promise<PluginManagementView>;
+  initialHostedCards?: readonly HostedPluginCard[];
   generation?: number;
   recovery?: ReactNode;
 }
@@ -20,7 +24,7 @@ function TerminalGlyph({ size }: { size: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5" /><path d="M13 17h6" /></svg>;
 }
 /** Unified 2-tab minimalist card layout for Installed (hosted + built-in) and Discover (official + community). */
-export function PluginManagementPage({ getPluginManagement, togglePlugin, generation = 0, recovery }: Props) {
+export function PluginManagementPage({ getPluginManagement, togglePlugin, initialHostedCards, generation = 0, recovery }: Props) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const localized = (value: string | { zh: string; en: string }) => typeof value === "string" ? value : value[locale];
@@ -40,24 +44,51 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
   const locked = useRef(false);
   const mutating = useRef(false);
   const pendingRead = useRef(false);
+  const readAbort = useRef<AbortController | null>(null);
   const observedGeneration = useRef(generation);
   const alive = useRef(true);
-  const refresh = async (explicit = true) => {
+  const refresh = async (explicit = true, reloadHosted = explicit) => {
     if (mutating.current || locked.current) { pendingRead.current = true; return; }
     locked.current = true;
-    if (explicit) { setLoading(true); setError(""); setHostedReload(value => value + 1); }
-    try { const next = await getPluginManagement(); if (alive.current && !mutating.current) setView(next); }
-    catch (cause) { if (alive.current && explicit) setError(cause instanceof Error ? cause.message : t("无法读取插件", "Could not load plugins")); }
-    finally {
-      locked.current = false; if (alive.current && explicit) setLoading(false);
-      if (pendingRead.current && alive.current && !mutating.current) { pendingRead.current = false; void refresh(false); }
+    if (explicit) {
+      setLoading(true);
+      setError("");
+      if (reloadHosted) setHostedReload(value => value + 1);
+    }
+    const abort = new AbortController();
+    readAbort.current = abort;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, PLUGIN_MANAGEMENT_TIMEOUT_MS);
+    try {
+      const next = await getPluginManagement(abort.signal);
+      if (alive.current && !mutating.current) setView(next);
+    } catch (cause) {
+      if (alive.current && explicit && (!abort.signal.aborted || timedOut)) {
+        setError(timedOut
+          ? t("读取插件列表超时，请重试。", "Loading plugins timed out. Please retry.")
+          : (cause instanceof Error ? cause.message : t("无法读取插件", "Could not load plugins")));
+      }
+    } finally {
+      clearTimeout(timer);
+      if (readAbort.current === abort) readAbort.current = null;
+      locked.current = false;
+      if (alive.current && explicit) setLoading(false);
+      if (pendingRead.current && alive.current && !mutating.current) { pendingRead.current = false; void refresh(false, false); }
     }
   };
-  useEffect(() => { alive.current = true; void refresh(true); return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    // HostedPluginManagement fetches on its own mount; avoid bumping hostedReload here so we don't abort and duplicate that request.
+    void refresh(true, false);
+    return () => { alive.current = false; readAbort.current?.abort(); readAbort.current = null; };
+  }, []);
   useEffect(() => {
     if (observedGeneration.current === generation) return;
     observedGeneration.current = generation;
-    void refresh(false);
+    void refresh(false, false);
   }, [generation]);
   const change = async (plugin: ManagedPlugin) => {
     if (!view || mutating.current) return;
@@ -135,10 +166,10 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
         {query && <button type="button" className={css.clearBtn} onClick={() => setQuery("")}>{t("清除", "Clear")}</button>}
       </label>
     )}
-    {loading && !view && <section className={css.group} role="status" aria-label={t("正在读取插件…", "Loading plugins…")}><ul className={css.cards}>{[0, 1, 2, 3].map(index => <li className={css.card} key={index}>
+    {!detail && tab === "installed" && loading && !view && <section className={css.group} role="status" aria-label={t("正在读取插件…", "Loading plugins…")}><ul className={css.cards}>{[0, 1, 2, 3].map(index => <li className={css.card} key={index}>
       <span className={`${css.artwork} ${css.skeleton}`} /><div className={css.cardMain}><span className={`${css.skeletonLine} ${css.skeleton}`} style={{ width: 120 }} /><span className={`${css.skeletonLine} ${css.skeleton}`} style={{ width: "85%" }} /></div>
     </li>)}</ul></section>}
-    {!view && !loading && <button type="button" className={css.back} onClick={() => void refresh()}>{t("重试", "Retry")}</button>}
+    {!detail && tab === "installed" && !view && !loading && <button type="button" className={css.back} onClick={() => void refresh(true, true)}>{t("重试", "Retry")}</button>}
 
     {selectedPlugin ? <div className={css.detail}>
       <div className={css.detailHead}><span className={css.artwork} data-icon={iconKey(selectedPlugin)} aria-hidden="true">{iconFor(selectedPlugin, 26)}</span>{switchFor(selectedPlugin)}</div>
@@ -160,6 +191,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, genera
     <HostedPluginManagement
       locale={locale}
       tab={tab}
+      initialCards={initialHostedCards}
       generation={generation}
       reload={hostedReload}
       query={query}

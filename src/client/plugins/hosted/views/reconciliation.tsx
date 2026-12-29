@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { priorViews, forgetView, settleView, onlyLocalCopy, keepLocalCopyMs, retainViewForRecovery, discardView, recoveryDrafts, recoveryJournalProblem, type UnconfirmedView } from "./view-journal.ts";
+import { priorViews, forgetView, settleView, onlyLocalCopy, keepLocalCopyMs, retainViewForRecovery, discardView, recoveryDrafts, recoveryJournalProblem, isNonAuthoringView, type UnconfirmedView } from "./view-journal.ts";
 import { downloadFile } from "../runtime/download.ts";
 import { hostedApi } from "../runtime/api.ts";
 import { Modal } from "#ui/primitives/Modal.tsx";
@@ -38,7 +38,7 @@ export function useHostedReconciliation({ sessionId, locale, openRecovered }: { 
         try {
           const state = await settleView(item, generations.get(item.pluginId));
           if (!alive) return;
-          if (state?.state === "retired" || state?.state === "absent" && item.kind === "controller") forget(item.viewToken);
+          if (state?.state === "retired" || state?.state === "absent" && isNonAuthoringView(item.kind)) forget(item.viewToken);
           else if (state?.state === "retained") setPending(value => value.map(record => record.viewToken === item.viewToken ? { ...record, retained: true } : record));
           setLive(value => {
             const next = new Set(value);
@@ -58,7 +58,7 @@ export function useHostedReconciliation({ sessionId, locale, openRecovered }: { 
     return () => { alive = false; };
   }, [sessionId, attempt]);
   if (!shown.length && !journalProblem) return null;
-  const kind = (value: string) => ({ controller: t("后台控制器", "Controller"), workspace: t("工作区", "Workspace"), editor: t("编辑器", "Editor"), tool: t("工具预览", "Tool preview") }[value] ?? t("插件视图", "Plugin view"));
+  const kind = (value: string) => ({ controller: t("后台控制器", "Controller"), overlay: t("悬浮视图", "Overlay"), workspace: t("工作区", "Workspace"), editor: t("编辑器", "Editor"), tool: t("工具预览", "Tool preview") }[value] ?? t("插件视图", "Plugin view"));
   const retaining = confirm?.operation === "retain", bulk = (confirm?.items.length ?? 0) > 1;
   const expires = (item: UnconfirmedView) => Math.max(1, Math.ceil(((item.orphanedAt ?? Date.now()) + keepLocalCopyMs - Date.now()) / 86_400_000));
   const trigger = <button type="button" className={css.trigger} aria-haspopup="dialog" onClick={() => setOpen(true)}>{t("插件视图恢复", "Plugin view recovery")} · {shown.length}</button>;

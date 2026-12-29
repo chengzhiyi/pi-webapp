@@ -28,6 +28,7 @@
     ]
   },
   "description": "Local-first personal Agent workbench for Pi: live chat, files, terminals, Git diff, and /tree side by side, plus optional interactive plugins for 3D Stage, Video, OpenPencil UI, Sheets, Excalidraw, and Docs — Web or desktop.",
+  "homepage": "https://pi.emath.top",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chengzhiyi/pi-webapp.git"
@@ -109,6 +110,7 @@
     "prepack": "npm run build",
     "prepublishOnly": "npm run check && npm run build && npm run test",
     "verify:package": "node scripts/verify/verify-package-release.mjs --package-only",
+    "verify:perf-budget": "node scripts/verify/check-perf-budget.mjs",
     "test:browser": "playwright test",
     "docs:dev": "npm --prefix website run dev",
     "docs:build": "npm --prefix website run build",
@@ -125,7 +127,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
-    "@chengzhiyi/pi-web-protocol": "0.3.6",
+    "@chengzhiyi/pi-web-protocol": "0.3.8",
     "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",

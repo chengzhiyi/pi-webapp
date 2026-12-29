@@ -113,6 +113,7 @@ export class FrameRegistry {
       frame.identity.sessionId === sessionId
       && frame.identity.pluginId === ref.pluginId
       && frame.kind !== "controller"
+      && frame.kind !== "overlay"
       && frame.kind !== "tool",
     );
     return candidates.find(frame => frame.panelKind === ref.panelKind && frame.contentId === ref.contentId)

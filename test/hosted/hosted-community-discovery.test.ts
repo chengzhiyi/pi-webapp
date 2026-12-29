@@ -284,3 +284,40 @@ test("helper sanitizers enforce https URLs, safe search queries, and category cl
   assert.equal(deriveDiscoveredCategory({ keywords: ["markdown"] }), "docs");
   assert.equal(deriveDiscoveredCategory({ keywords: ["sqlite"] }), "devdata");
 });
+
+test("CommunityPluginDiscovery accepts valid empty snapshots without falling through to secondary mirrors or npm, and reuses disk cache across restarts", async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-discover-empty-snap-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const fetchedUrls: string[] = [];
+  const clock = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const discovery = new CommunityPluginDiscovery({
+    root,
+    officialCatalog: SEED_ONLY,
+    catalogUrls: ["https://cdn1.example.test/catalog.json", "https://cdn2.example.test/catalog.json"],
+    fetch: (async url => {
+      fetchedUrls.push(String(url));
+      return Response.json({ schemaVersion: 1, keyword: "pi-webapp-plugin", generatedAt: "2026-12-28T10:00:00.000Z", plugins: [] });
+    }) as typeof fetch,
+    now: () => clock,
+  });
+
+  const first = await discovery.discover({}, new Map());
+  assert.equal(first.source, "snapshot");
+  assert.equal(first.offline, undefined);
+  assert.equal(first.items.length, SEED_ONLY.length);
+  assert.deepEqual(fetchedUrls, ["https://cdn1.example.test/catalog.json"]);
+
+  // A fresh instance after host restart should hit the persisted empty disk cache in ~1ms without network fetches.
+  const restarted = new CommunityPluginDiscovery({
+    root,
+    officialCatalog: SEED_ONLY,
+    catalogUrls: ["https://cdn1.example.test/catalog.json", "https://cdn2.example.test/catalog.json"],
+    fetch: (async () => { throw new Error("should not hit network when fresh empty snapshot is cached on disk"); }) as typeof fetch,
+    now: () => clock + 60_000,
+  });
+  const cached = await restarted.discover({}, new Map());
+  assert.equal(cached.source, "cache");
+  assert.equal(cached.offline, undefined);
+  assert.equal(cached.items.length, SEED_ONLY.length);
+});

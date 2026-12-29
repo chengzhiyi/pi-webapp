@@ -112,7 +112,7 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
   }
   if (path === "/api/hosted-plugins/manage") {
     if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; plugin management is fenced", { status: 409 });
-    if (typeof body.operation !== "string" || !["install", "enable", "disable", "update", "uninstall", "check", "retry", "rollback", "refresh", "policy", "cancel-download", "register-external", "remove-external"].includes(body.operation)
+    if (typeof body.operation !== "string" || !["install", "enable", "disable", "update", "uninstall", "check", "check-all", "retry", "rollback", "refresh", "policy", "cancel-download", "register-external", "remove-external"].includes(body.operation)
       || body.version !== undefined && (typeof body.version !== "string" || !/^\d+\.\d+\.\d+$/.test(body.version))
       || body.targetVersion !== undefined && (typeof body.targetVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(body.targetVersion))) throw new HostedPluginError("invalid_input", "Invalid plugin management request", {status: 400});
     if (body.registry !== undefined) {

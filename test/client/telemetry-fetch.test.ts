@@ -206,3 +206,64 @@ test("genuine TypeError: Failed to fetch when page is active (or restored via pa
     harness.restore();
   }
 });
+
+test("third-party browser extension unhandled rejections and window errors are ignored while app errors are reported", async () => {
+  const originalErrorEvent = (globalThis as { ErrorEvent?: unknown }).ErrorEvent;
+  class FakeErrorEvent extends Event {
+    readonly message: string;
+    readonly filename: string;
+    readonly error: unknown;
+    constructor(type: string, init: { message?: string; filename?: string; error?: unknown } = {}) {
+      super(type);
+      this.message = init.message ?? "";
+      this.filename = init.filename ?? "";
+      this.error = init.error;
+    }
+  }
+  Object.defineProperty(globalThis, "ErrorEvent", { value: FakeErrorEvent, configurable: true, writable: true });
+
+  const harness = await setupBrowserTelemetryHarness();
+  try {
+    // 1. Pure browser-extension userscript unhandled rejection (e.g. Tampermonkey)
+    const userscriptError = new ReferenceError("require is not defined");
+    userscriptError.stack = [
+      "ReferenceError: require is not defined",
+      "    at Proxy.<anonymous> (chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/userscript.html?name=foo:8:14)",
+      "    at At (<anonymous>:10:89)",
+      "    at chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/userscript.html:1:88",
+    ].join("\n");
+    harness.windowTarget.dispatchEvent(new FakePromiseRejectionEvent("unhandledrejection", userscriptError));
+
+    // 2. Window ErrorEvent with moz-extension filename
+    const mozEvent = new FakeErrorEvent("error", {
+      message: "Extension script error",
+      filename: "moz-extension://1234-5678/content.js",
+      error: new Error("Extension script error"),
+    });
+    harness.windowTarget.dispatchEvent(mozEvent);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(
+      harness.reports.length,
+      0,
+      `expected third-party browser extension errors to be ignored, got ${JSON.stringify(harness.reports)}`,
+    );
+
+    // 3. Genuine app bundle error (even if an extension frame also appears in the stack) must still be reported
+    const appError = new TypeError("Cannot read properties of undefined (reading 'id')");
+    appError.stack = [
+      "TypeError: Cannot read properties of undefined (reading 'id')",
+      "    at renderPanel (http://127.0.0.1:4173/assets/index-abc123.js:12:34)",
+      "    at chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/wrapper.js:1:10",
+    ].join("\n");
+    harness.windowTarget.dispatchEvent(new FakePromiseRejectionEvent("unhandledrejection", appError));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(harness.reports.length, 1);
+    assert.equal(harness.reports[0]?.error_name, "TypeError");
+    assert.equal(harness.reports[0]?.diagnostic.stage, "unhandled_rejection");
+  } finally {
+    harness.restore();
+    Object.defineProperty(globalThis, "ErrorEvent", { value: originalErrorEvent, configurable: true, writable: true });
+  }
+});

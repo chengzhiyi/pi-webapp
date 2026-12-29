@@ -13,7 +13,15 @@ interface ActiveAttempt {
 
 const LIVE_WINDOW_MS = 2_500;
 const LIVE_MIN_ELAPSED_MS = 300;
-const CJK_OR_FULLWIDTH = /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/gu;
+
+function isCjkOrFullwidthCode(code: number): boolean {
+  return (
+    (code >= 0x2E80 && code <= 0x9FFF)
+    || (code >= 0xF900 && code <= 0xFAFF)
+    || (code >= 0xFE30 && code <= 0xFE4F)
+    || (code >= 0xFF00 && code <= 0xFFEF)
+  );
+}
 
 function estimateBlockTokens(blocks: readonly ViewBlock[]): { hasContent: boolean; estTokens: number } {
   let hasContent = false;
@@ -25,8 +33,10 @@ function estimateBlockTokens(blocks: readonly ViewBlock[]): { hasContent: boolea
       hasContent = true;
     }
     if (!text) continue;
-    const cjkMatches = text.match(CJK_OR_FULLWIDTH);
-    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    let cjkCount = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (isCjkOrFullwidthCode(text.charCodeAt(i))) cjkCount++;
+    }
     const otherCount = text.length - cjkCount;
     // Heuristic: CJK characters average ~0.6 tokens/char; Latin/code ~0.25 tokens/char.
     estTokens += cjkCount * 0.6 + otherCount * 0.25;

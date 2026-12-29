@@ -441,7 +441,8 @@ async function workspaceList(): Promise<WorkspaceListView> {
   const activeId = shared.activeWorkspaceId;
   const current = isContextActive(shared.current) ? shared.current : null;
   const active =
-    shared.selected === "tui" && current === null
+    (shared.selected === "tui" && current === null)
+    || (shared.selected === "sdk" && !shared.workspaceSessions?.session)
       ? { sessionId: "", cwd: "", idle: true }
       : sessionMeta();
   const currentBranch = current ? current.sessionManager.getBranch() : null;
@@ -750,6 +751,11 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       },
       legacy: () => legacyCheckpointLoader(join(getAgentDir(), "pi-web", "diagrams")),
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+      backgroundUpdateCheck: true,
+      reportError: (cause, context) => {
+        shared.telemetry ??= new NodeTelemetry();
+        shared.telemetry.capture(cause, context);
+      },
     });
   }
   shared.offHostedThaw?.();
@@ -841,6 +847,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     capture: (cause, context) => shared.bridge?.reportError?.(cause, context),
     breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
     anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
+    resolvePluginId: toolName => shared.hosted?.pluginIdForTool(toolName),
   });
   const diagnosticContext = (ctx: ExtensionContext): Record<string, unknown> => ({ ...shared.operation, session: shared.telemetry?.session(ctx.sessionManager.getSessionId()), piVersion: VERSION, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, thinkingLevel: ctx.thinkingLevel });
   shared.interactions?.dispose();
@@ -921,17 +928,23 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("agent_start", (_event, ctx) => { shared.tuiAgentError = false; shared.bridge?.breadcrumb?.("agent_start", diagnosticContext(ctx)); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("turn_start", () => { shared.tuiTimings.onTurnStart(); });
   pi.on("message_start", (event) => {
-    if (event.message.role === "assistant") shared.tuiTimings.onAssistantStart();
+    if (event.message.role === "assistant") {
+      shared.lastStreamAt = 0;
+      shared.tuiTimings.onAssistantStart();
+    }
   });
   pi.on("agent_end", (_event, ctx) => publishSnapshot(ctx));
-  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
+  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.lastStreamAt = 0; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
   pi.on("tool_execution_start", (event, ctx) => { shared.tools?.start(event, diagnosticContext(ctx)); });
   pi.on("tool_execution_end", (event, ctx) => { shared.tools?.end(event, diagnosticContext(ctx)); });
   pi.on("model_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("thinking_level_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("message_end", (event, ctx) => {
     if (event.message.role === "user" || event.message.role === "toolResult") shared.tuiTimings.onUserOrToolMessageEnd();
-    if (event.message.role === "assistant") shared.tuiTimings.onAssistantEnd(event.message);
+    if (event.message.role === "assistant") {
+      shared.lastStreamAt = 0;
+      shared.tuiTimings.onAssistantEnd(event.message);
+    }
     if (event.message.role === "assistant" && event.message.stopReason === "error") {
       shared.tuiAgentError = true;
       const errorId = shared.bridge?.reportError?.(new Error("Agent response failed"), { ...shared.operation, stage: "agent", code: "agent_failed", level: "warning", piVersion: VERSION });
@@ -946,6 +959,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
   pi.on("session_tree", (_event, ctx) => {
     shared.tuiStreaming = null;
+    shared.lastStreamAt = 0;
     shared.tuiTimings.onSettled();
     if (shared.selected === "tui") shared.bridge?.publish({ type: "stream", message: null });
     publishSnapshot(ctx);
@@ -954,6 +968,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("message_update", (event, ctx) => {
     shared.current = ctx;
     if (event.message.role !== "assistant") return;
+    const now = Date.now();
+    // Skip redundant O(N) block projection & token estimation between 60ms stream frames,
+    // while always projecting the first delta (lastStreamAt === 0) immediately for accurate TTFT.
+    if (shared.lastStreamAt !== 0 && now - shared.lastStreamAt < 60) return;
     const blocks = contentBlocks(event.message.content);
     const liveTokPerSec = shared.tuiTimings.onAssistantUpdate(blocks);
     shared.tuiStreaming = {
@@ -964,8 +982,6 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       ...(liveTokPerSec === undefined ? {} : { liveTokPerSec }),
     };
     if (shared.selected !== "tui" || shared.bridge === null) return;
-    const now = Date.now();
-    if (now - shared.lastStreamAt < 60) return;
     shared.lastStreamAt = now;
     shared.bridge.publish({
       type: "stream",
@@ -1096,6 +1112,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             enabled: () => !!shared.telemetry?.enabled && !!shared.bridge,
             breadcrumb: (category, context) => shared.bridge?.breadcrumb?.(category, context),
             anonymize: value => shared.telemetry?.session(value) ?? "unavailable",
+            resolvePluginId: toolName => shared.hosted?.pluginIdForTool(toolName),
           }, () => { scheduleWorkspacesPublish(120); }, async ({ delegated }) => {
             const peerConfigured = await (shared.peerAdapter?.isConfigured() ?? Promise.resolve(false));
             return builtinAgentTools({

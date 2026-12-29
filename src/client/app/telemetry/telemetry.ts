@@ -1,5 +1,6 @@
 import {
   isExpectedError,
+  isThirdPartyBrowserExtensionError,
   sanitizeError,
   safeFields,
   type ErrorReporter,
@@ -9,6 +10,7 @@ import {
 import { accessToken } from "../../bridge/access-token.ts";
 import { buildId, release } from "../../../contracts/build-info.ts";
 import { randomUUID } from "../../bridge/random-uuid.ts";
+import { installBrowserPerfObserver } from "./perf-observer.ts";
 
 let reporter: ErrorReporter | undefined;
 let pending = true;
@@ -50,7 +52,7 @@ export function markPageUnloading(): void {
 
 export function reportError(cause: unknown, context: DiagnosticFields = {}): string | undefined {
   try {
-    if (isExpectedError(cause)) return;
+    if (isExpectedError(cause) || isThirdPartyBrowserExtensionError(cause)) return;
     if (typeof cause === "object" && cause !== null) {
       if (observed.has(cause)) return;
       observed.add(cause);
@@ -97,14 +99,17 @@ export function installBrowserTelemetry(): void {
   window.addEventListener(
     "error",
     (event: Event) => {
-      if (event instanceof ErrorEvent) reportError(event.error ?? new Error(event.message), { stage: "global" });
-      else if (event.target instanceof HTMLScriptElement || event.target instanceof HTMLLinkElement) {
+      if (typeof ErrorEvent !== "undefined" && event instanceof ErrorEvent) {
+        if (isThirdPartyBrowserExtensionError(event.error, event.filename)) return;
+        reportError(event.error ?? new Error(event.message), { stage: "global" });
+      } else if (event.target instanceof HTMLScriptElement || event.target instanceof HTMLLinkElement) {
         reportError(new Error("Application resource failed to load"), { stage: "resource" });
       }
     },
     true,
   );
   window.addEventListener("unhandledrejection", (event) => reportError(event.reason, { stage: "unhandled_rejection" }));
+  installBrowserPerfObserver({ report: (error, context) => reportError(error, context) });
   void initialize();
 }
 

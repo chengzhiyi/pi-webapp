@@ -309,12 +309,11 @@ export class CommunityPluginDiscovery {
   private async fetchFromSnapshot(): Promise<CachedEntry[] | null> {
     for (const url of this.snapshotUrls) {
       try {
-        const parsed = await fetchBoundedJson(this.fetcher, url, 10_000);
+        const parsed = await fetchBoundedJson(this.fetcher, url, 4_000);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
         const doc = parsed as Record<string, unknown>;
         if (doc.schemaVersion !== 1 || !Array.isArray(doc.plugins)) continue;
-        const entries = doc.plugins.map(parseSnapshotEntry).filter((item): item is CachedEntry => item !== null);
-        if (entries.length > 0) return entries;
+        return doc.plugins.map(parseSnapshotEntry).filter((item): item is CachedEntry => item !== null);
       } catch { /* Try next snapshot mirror or fall back to npm. */ }
     }
     return null;
@@ -324,7 +323,7 @@ export class CommunityPluginDiscovery {
     try {
       const origin = new URL(this.npmRegistry).origin;
       const url = `${origin}/-/v1/search?text=${encodeURIComponent(`keywords:${COMMUNITY_PLUGIN_KEYWORD}`)}&size=100`;
-      const parsed = await fetchBoundedJson(this.fetcher, url, 12_000);
+      const parsed = await fetchBoundedJson(this.fetcher, url, 6_000);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
       const objects = (parsed as { objects?: unknown }).objects;
       if (!Array.isArray(objects)) return null;
@@ -343,7 +342,7 @@ export class CommunityPluginDiscovery {
     if (!refresh) {
       const disk = await this.readDiskCache();
       const parsedAt = disk ? Date.parse(disk.cachedAt) : Number.NaN;
-      if (disk && Number.isFinite(parsedAt) && nowMs - parsedAt < this.cacheTtlMs && disk.plugins.length > 0) {
+      if (disk && Number.isFinite(parsedAt) && nowMs - parsedAt < this.cacheTtlMs) {
         this.memoryCache = { source: disk.source, cachedAt: disk.cachedAt, fetchedAtMs: parsedAt, plugins: disk.plugins };
         return { source: "cache", cachedAt: disk.cachedAt, plugins: disk.plugins, offline: false };
       }
@@ -352,7 +351,7 @@ export class CommunityPluginDiscovery {
     this.inflight = (async () => {
       const cachedAt = new Date(this.now()).toISOString();
       const fromSnapshot = await this.fetchFromSnapshot();
-      if (fromSnapshot && fromSnapshot.length > 0) {
+      if (fromSnapshot !== null) {
         this.memoryCache = { source: "snapshot", cachedAt, fetchedAtMs: this.now(), plugins: fromSnapshot };
         await this.writeDiskCache("snapshot", cachedAt, fromSnapshot);
         return { source: "snapshot" as const, cachedAt, plugins: fromSnapshot, offline: false };
@@ -360,7 +359,7 @@ export class CommunityPluginDiscovery {
       const fromNpm = await this.fetchFromNpm();
       if (fromNpm !== null) {
         this.memoryCache = { source: "npm", cachedAt, fetchedAtMs: this.now(), plugins: fromNpm };
-        if (fromNpm.length > 0) await this.writeDiskCache("npm", cachedAt, fromNpm);
+        await this.writeDiskCache("npm", cachedAt, fromNpm);
         return { source: "npm" as const, cachedAt, plugins: fromNpm, offline: false };
       }
       const staleDisk = await this.readDiskCache();

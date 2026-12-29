@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
 import type {
   AttachSelectionRefOptions,
@@ -30,6 +30,7 @@ import { HostedDeclarativeViewRenderer } from "../views/DeclarativeView.tsx";
 import { normalizeReturnBreadcrumb, parseHostedFileTabPath } from "../../file-handlers.ts";
 import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
+import { reportError } from "#client/app/telemetry/telemetry.ts";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
 
 interface DesktopOverlayBridge {
@@ -117,7 +118,10 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   const [attempt, setAttempt] = useState(0);
   const fail = useRef((_cause: unknown) => {});
   const retry = useRef(() => {});
-  fail.current = cause => viewFailed(card, owner, mount.locale, cause, () => retry.current());
+  fail.current = cause => {
+    viewFailed(card, owner, mount.locale, cause, () => retry.current());
+    reportError(cause, { stage: "hosted_view", pluginId: card.pluginId });
+  };
   retry.current = () => {
     // A frame that never finished mounting has nothing to resume: mount it again.
     if (!mounted.current) { setAttempt(value => value + 1); return; }
@@ -177,6 +181,22 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         return null;
       }
       if (method === "notify") { const notice = notification(input); showToast({ tone: notice.level, message: notice.message }); return null; }
+      if (method === "reportError") {
+        if (!value || typeof value !== "object" || typeof value.message !== "string" || !value.message.trim()) return null;
+        const reported = new Error(value.message.slice(0, 400));
+        if (typeof value.name === "string" && value.name.trim()) reported.name = value.name.trim().slice(0, 100);
+        if (typeof value.stack === "string" && value.stack.trim()) reported.stack = value.stack.slice(0, 4000);
+        const rawStage = typeof value.stage === "string" && /^[\w.-]{1,64}$/.test(value.stage) ? value.stage : "hosted_frame";
+        const rawCode = typeof value.code === "string" && /^[\w.-]{1,64}$/.test(value.code) ? value.code : undefined;
+        const level = value.level === "warning" ? "warning" : "error";
+        reportError(reported, {
+          stage: rawStage,
+          pluginId: identity.pluginId,
+          ...(rawCode ? { code: rawCode } : {}),
+          level,
+        });
+        return null;
+      }
       if (method === "action") {
         if (typeof value?.action !== "string") throw new Error("Invalid action");
         return hostedApi.action({ sessionId: identity.sessionId, pluginId: identity.pluginId, generation: identity.generation, ...client.capability, action: value.action, input: value.input });
@@ -407,7 +427,7 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       retire: () => client.close(),
     });
     void work.catch(cause => {
-      if (mount.kind === "controller") remove();
+      if (mount.kind === "controller" || mount.kind === "overlay") remove();
       report(cause);
     });
     return () => {
@@ -683,14 +703,64 @@ function definition(card: HostedPluginCard, reconnect: () => void, callbacks: Ho
       toolViews: contribution.toolViews.length ? [{ tools: contribution.toolViews, component: (props: ToolViewProps) => props.session
         ? (declarative
           ? <HostedDeclarativeViewRenderer card={card} mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} tool={props} open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} renderMarkdown={props.renderMarkdown} />
-          : <HostedFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
-            mount={{ kind: "tool", sessionId: props.session.sessionId, locale: props.locale, theme: theme() }} update={{ call: props.call, result: props.result, running: props.running }}
-            open={(_nextKind, id) => props.openPanel(`${contribution.panelAlias.prefix}${id}`)} sendMessage={props.sendMessage} />)
+          : <HostedToolFrame key={hostedFrames.incarnation(props.session.sessionId, props.call.toolCallId)} card={card} reconnect={reconnect} abort={() => callbacks.current.abort?.() ?? Promise.reject(new Error("Abort unavailable"))}
+            sessionId={props.session.sessionId} locale={props.locale} call={props.call} result={props.result} running={props.running}
+            panelPrefix={contribution.panelAlias.prefix} openPanel={props.openPanel} sendMessage={props.sendMessage} />)
         : null }] : [],
       resolvePanel: id => id.startsWith(contribution.panelAlias.prefix) ? { kind: panelKind(contribution.panelAlias.kind), contentId: id.slice(contribution.panelAlias.prefix.length), title: contribution.panelAlias.title } : null,
     },
   } };
 }
+const HostedToolFrame = memo(function HostedToolFrame({
+  card,
+  reconnect,
+  abort,
+  sessionId,
+  locale,
+  call,
+  result,
+  running,
+  panelPrefix,
+  openPanel,
+  sendMessage,
+}: {
+  card: HostedPluginCard;
+  reconnect: () => void;
+  abort: () => Promise<void>;
+  sessionId: string;
+  locale: "zh" | "en";
+  call: ToolViewProps["call"];
+  result: ToolViewProps["result"];
+  running: boolean;
+  panelPrefix: string;
+  openPanel: ToolViewProps["openPanel"];
+  sendMessage: ToolViewProps["sendMessage"];
+}) {
+  const mount = useMemo(
+    () => ({ kind: "tool" as const, sessionId, locale, theme: theme() }),
+    [sessionId, locale],
+  );
+  const update = useMemo(
+    () => ({ call, result, running }),
+    [call, result, running],
+  );
+  const handleOpen = useCallback(
+    (_nextKind: string, id: string) => openPanel(`${panelPrefix}${id}`),
+    [openPanel, panelPrefix],
+  );
+  return (
+    <HostedFrame
+      card={card}
+      reconnect={reconnect}
+      abort={abort}
+      mount={mount}
+      update={update}
+      open={handleOpen}
+      sendMessage={sendMessage}
+    />
+  );
+});
+
 /** The v1 runtime is untouched. Hosted frames and declarative views are adapted into existing workbench rendering slots. */
 export function useHostedPlugins(connected: boolean, sessionId: string | undefined, generation: number, callbacks: HostedCallbacks, locale: "zh" | "en") {
   const [cards, setCards] = useState<HostedPluginCard[]>([]);

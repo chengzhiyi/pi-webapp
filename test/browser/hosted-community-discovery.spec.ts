@@ -161,3 +161,98 @@ test("Discover tab surfaces community plugins, supports category filter, direct 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Plugin page does not double-fetch hosted catalog on mount and never leaks Installed skeletons onto Discover tab", async ({ page }) => {
+  test.setTimeout(45_000);
+  const root = await mkdtemp(join(tmpdir(), "pi-discover-loading-"));
+  const workerEntry = join(root, "worker.mjs");
+  await build({
+    entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname],
+    outfile: workerEntry,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+
+  let bridge: Bridge | undefined;
+  const integration = new HostedPluginIntegration({
+    root: join(root, "hosted"),
+    hostVersion: "0.1.68",
+    workerEntry,
+    ownerId: "local-test",
+    resolveSession: () => null,
+    fetch: (async url => {
+      if (String(url).endsWith("catalog.json")) {
+        return Response.json({ schemaVersion: 1, keyword: "pi-webapp-plugin", generatedAt: "2026-12-28T10:00:00.000Z", plugins: [] });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  let releaseManagement!: () => void;
+  const holdManagement = new Promise<void>(resolve => { releaseManagement = resolve; });
+  let hostedCatalogRequests = 0;
+
+  try {
+    await integration.start();
+    const { host } = terminalHost(root);
+    host.hosted = integration.handlers;
+    bridge = await startBridge(host, new URL("../../web/dist", import.meta.url).pathname, new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }), { pluginSettingsFile: join(root, "plugins.json") });
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+    // Wait for initial app bootstrap (/api/hosted-plugins from useHostedPlugins and
+    // /api/plugin-management from usePiBridge) to finish before installing route interceptors;
+    // the sidebar Plugins button renders before /api/events delivers the initial snapshot.
+    const bootstrapHosted = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+    );
+    const bootstrapManagement = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/plugin-management" && response.status() === 200,
+    );
+    await page.goto(bridge.url);
+    await Promise.all([bootstrapHosted, bootstrapManagement]);
+    await expect(page.getByRole("button", { name: "插件", exact: true })).toBeVisible();
+
+    let hostedCatalogFailed = 0;
+    page.on("requestfailed", request => {
+      if (new URL(request.url()).pathname === "/api/hosted-plugins") hostedCatalogFailed += 1;
+    });
+
+    // Start counting after initial app bootstrap settles, and hold /api/plugin-management in flight.
+    await page.route("**/api/hosted-plugins", async route => {
+      if (new URL(route.request().url()).pathname === "/api/hosted-plugins") hostedCatalogRequests += 1;
+      await route.continue();
+    });
+    await page.route("**/api/plugin-management", async route => {
+      await holdManagement;
+      await route.continue();
+    });
+
+    const mountHosted = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+    );
+    await page.getByRole("button", { name: "插件", exact: true }).click();
+    await expect(page.getByRole("status", { name: "正在读取插件…" })).toBeVisible();
+
+    // Switching to Discover while /api/plugin-management is still pending must hide Installed skeletons.
+    await page.getByRole("tab", { name: "发现", exact: true }).click();
+    await expect(page.getByRole("status", { name: "正在读取插件…" })).toHaveCount(0);
+    await expect(page.locator("[data-hosted-discover]")).toBeVisible();
+    await expect(page.locator("[data-discover-card]").first()).toBeVisible();
+
+    // Opening the page should issue only one /api/hosted-plugins fetch (no self-abort duplicate).
+    await mountHosted;
+    expect(hostedCatalogRequests).toBe(1);
+    expect(hostedCatalogFailed).toBe(0);
+
+    releaseManagement();
+    await page.getByRole("tab", { name: /^已安装/ }).click();
+    await expect(page.getByRole("status", { name: "正在读取插件…" })).toHaveCount(0);
+  } finally {
+    releaseManagement();
+    await page.close();
+    await bridge?.close();
+    await integration.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -140,6 +140,15 @@ const fields = new Set([
   "networkKind",
   "networkStage",
   "causeCodes",
+  "perfKind",
+  "longTaskMs",
+  "tbtMs",
+  "eventLoopLagMs",
+  "heapMb",
+  "rssMb",
+  "payloadBytes",
+  "storageKeys",
+  "bootMs",
 ]);
 
 const routes = new Set([
@@ -164,6 +173,7 @@ const routes = new Set([
   "/api/update/version",
   "/api/update/channel",
   "/api/runtime/activity",
+  "/api/runtime/perf",
   "/api/provider/models",
   "/api/provider/logout",
   "/api/provider/login/active",
@@ -590,7 +600,41 @@ const expectedMessages = new Set([
   "子任务记录为只读",
   "当前有待发送队列，请先处理队列后再切换分支",
   "目标节点不存在",
+  "更新目标或偏好已变化，请重新检查更新",
+  "升级准备正在进行中",
+  "升级已完成，正在重启",
+  "升级取消正在进行中",
+  "升级或偏好保存正在进行中",
+  "当前已是最新版本",
+  "切回较低版本需明确确认，请在设置中选择稳定版后重试",
+  "源码目录不能通过网页升级",
+  "当前页面无法自动重启 Pi",
+  "已在桌面菜单中暂停自动更新，当前保留本地内置业务包",
+  "当前桌面应用不支持业务包在线更新，请先安装新版桌面应用",
 ]);
+
+const BROWSER_EXTENSION_SCHEME_RE = /(?:^|[\s(@])(?:chrome|moz|safari|safari-web|ms-browser)-extension:/i;
+const OWNED_APP_FRAME_RE = /(?:\/(?:assets|src|web\/src|dist)\/|app:\/\/\/(?:assets|src|web\/src|dist)\/)/i;
+
+export function isThirdPartyBrowserExtensionError(cause: unknown, filename?: string): boolean {
+  if (typeof filename === "string" && BROWSER_EXTENSION_SCHEME_RE.test(filename.trim())) {
+    return true;
+  }
+  const stack =
+    cause instanceof Error
+      ? cause.stack
+      : typeof cause === "object" && cause !== null && "stack" in cause && typeof (cause as { stack?: unknown }).stack === "string"
+        ? (cause as { stack: string }).stack
+        : undefined;
+  if (!stack || !BROWSER_EXTENSION_SCHEME_RE.test(stack)) {
+    return false;
+  }
+  const frames = stack.split("\n").slice(1);
+  if (frames.some((frame) => OWNED_APP_FRAME_RE.test(frame))) {
+    return false;
+  }
+  return frames.some((frame) => BROWSER_EXTENSION_SCHEME_RE.test(frame));
+}
 
 export function isExpectedError(cause: unknown): boolean {
   return cause instanceof Error && (cause.name === "AbortError" || expectedMessages.has(cause.message));
@@ -627,6 +671,7 @@ export class ErrorReporter {
   capture(cause: unknown, context: DiagnosticFields = {}, eventId?: string): string | undefined {
     try {
       if (isExpectedError(cause)) return;
+      if (this.side === "browser" && isThirdPartyBrowserExtensionError(cause)) return;
       if (typeof cause === "object" && cause !== null) {
         if (this.seen.has(cause)) return;
         this.seen.add(cause);

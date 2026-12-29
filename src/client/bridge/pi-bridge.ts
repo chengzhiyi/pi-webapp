@@ -460,7 +460,7 @@ export function usePiBridge() {
       return result.path;
     },
     disabledPlugins, pluginGeneration,
-    getPluginManagement: () => get<PluginManagementView>("/api/plugin-management"),
+    getPluginManagement: (signal?: AbortSignal) => get<PluginManagementView>("/api/plugin-management", signal),
     async togglePlugin(input: PluginToggle): Promise<PluginManagementView> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/plugin-management", { sessionId: session.sessionId, ...input });

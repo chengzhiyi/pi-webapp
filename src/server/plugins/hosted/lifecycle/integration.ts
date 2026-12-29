@@ -74,7 +74,7 @@ export class HostedPluginIntegration {
       fetch: options.fetch,
     });
     if (options.dev?.enabled) {
-      this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(),
+      this.devWatcher = new HostedDevWatcher({ sources: options.dev, statusPath: options.devStatusPath, pollMs: options.devPollMs, changed: () => options.changed?.(), onError: options.reportError,
         // The same serialized path as the "Update" button; editors reopen because a developer's own save must not wait on a click.
         switcher: { update: async pluginId => {
           // Never "update" what the user has not installed: the manager would record that as a failed update check on the card.
@@ -107,6 +107,7 @@ export class HostedPluginIntegration {
     this.manager = new HostedPluginManager({ ...options,
       workspaceRules: id => workspaceRulesFor(this.trusted, id),
       invokeTimeoutMs: id => invokeTimeoutFor(this.trusted, id),
+      onBackgroundChange: () => options.changed?.(),
       // Terminal intent belongs to the operation, not the mutable closing flag:
       // an enable still preparing when shutdown starts must not retain its freeze.
       lifecycle: (id, operation, shutdown) => this.lifecycle(id, operation, shutdown),
@@ -688,7 +689,14 @@ export class HostedPluginIntegration {
     };
   }
   private readonly downloads = new Map<string, { id: string; abort: AbortController }>();
+  pluginIdForTool(toolName: string): string | undefined {
+    return this.manager.pluginIdForTool(toolName);
+  }
   async manage(input: HostedManageInput): Promise<HostedPluginCatalog> {
+    if (input.operation === "check-all") {
+      await this.manager.checkAllUpdates({ force: true });
+      return this.inventory();
+    }
     if (input.operation === "cancel-download") {
       const pending = this.downloads.get(input.pluginId);
       if (!pending || pending.id !== input.downloadId) throw new HostedPluginError("download_not_pending", "This download is no longer pending; refresh to verify its outcome", { status: 409 });
@@ -741,7 +749,7 @@ export class HostedPluginIntegration {
           this.devWatcher?.invalidate(input.pluginId);
         }
         const targetVersion = input.targetVersion ?? input.version;
-        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external">, targetVersion, download?.abort.signal);
+        const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external" | "check-all">, targetVersion, download?.abort.signal);
         if (this.recovery.has(input.pluginId) || result && typeof result === "object" && "reconnectRequired" in result && result.reconnectRequired) throw new HostedPluginError("reconnect_required", "Runtime committed but publication failed; explicit recovery required", { status: 503 });
       } finally { view.allowImmediateReopen(false); }
     });

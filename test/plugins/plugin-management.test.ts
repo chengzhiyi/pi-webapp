@@ -104,10 +104,16 @@ test("in-flight plugin work blocks disable and plugin state events validate IDs"
   t.after(() => rm(directory, { recursive: true, force: true }));
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  const registry = new ServerPluginRegistry([{ metadata: { id: "test", name: "Test", description: "", kind: "builtin", version: "1" }, routes: ["/test"], handle: () => waiting }], new PluginPreferences(join(directory, "plugins.json")));
+  const registry = new ServerPluginRegistry([
+    { metadata: { id: "test", name: "Test", description: "", kind: "builtin", version: "1" }, routes: ["/test"], handle: () => waiting },
+    { metadata: { id: "other", name: "Other", description: "", kind: "builtin", version: "1" }, routes: ["/other"], handle: async () => {} },
+  ], new PluginPreferences(join(directory, "plugins.json")));
   const { host } = terminalHost(directory);
   const running = registry.dispatch({ path: "/test", body: { sessionId: "terminal-a" }, res: {} as import("node:http").ServerResponse, snapshot: host.snapshot, busyWorkspaces: () => [], json() {} });
   await assert.rejects(registry.toggle("test", false, registry.preferences.revision(), () => {}));
+  // Unrelated plugin toggles must not be blocked by another plugin's in-flight action (e.g. background Hub status).
+  await registry.toggle("other", false, registry.preferences.revision(), () => {});
+  assert.equal(registry.preferences.enabled("other"), false);
   release(); await running;
   await registry.toggle("test", false, registry.preferences.revision(), () => {});
   assert.equal(registry.preferences.enabled("test"), false);

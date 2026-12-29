@@ -5,6 +5,9 @@ import { Tooltip } from "#ui/primitives/Tooltip.tsx";
 import { IconQuestionOutline14 } from "#ui/primitives/icons/index.tsx";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { helpLinks } from "#client/settings/help-links.ts";
+import { collectDiagnosticSummary } from "#client/settings/diagnostic-summary.ts";
+import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
+import { showToast } from "#ui/primitives/Toast.tsx";
 import rows from "../workspace/pi-workspaces.module.css";
 import css from "./PiHelpMenu.module.css";
 
@@ -29,7 +32,7 @@ export function PiHelpMenu({ wide }: { wide: boolean }) {
       top: Math.max(12, anchor.top - height - 4),
       left: Math.max(12, Math.min(wide ? anchor.right - width : anchor.left, window.innerWidth - width - 12)),
     });
-    menu.current?.querySelector<HTMLElement>("a")?.focus();
+    menu.current?.querySelector<HTMLElement>("a, button")?.focus();
     const dismiss = (event: PointerEvent) => {
       if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -57,7 +60,7 @@ export function PiHelpMenu({ wide }: { wide: boolean }) {
         else if (event.key === "Tab") close();
         else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
-          const items = [...menu.current?.querySelectorAll<HTMLElement>("a") ?? []];
+          const items = [...menu.current?.querySelectorAll<HTMLElement>("a, button") ?? []];
           const index = items.indexOf(document.activeElement as HTMLElement);
           const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
           items[next]?.focus();
@@ -65,6 +68,18 @@ export function PiHelpMenu({ wide }: { wide: boolean }) {
       }}>
       {helpLinks(locale).map(link => <a key={link.id} role="menuitem" href={link.href} target="_blank" rel="noreferrer"
         className={`${rows.menuItem} ${rows.menuItemNeutral} ${css.item}`} onClick={() => close(false)}>{link.label}</a>)}
+      <button type="button" role="menuitem" className={`${rows.menuItem} ${rows.menuItemNeutral} ${css.item}`}
+        onClick={() => {
+          close(false);
+          void collectDiagnosticSummary().then(async summary => {
+            const ok = await writeClipboard(summary);
+            showToast(ok
+              ? { key: "diag-summary-copied", tone: "info", message: t("已复制脱敏诊断摘要，可直接粘贴到 GitHub Issue。", "Copied sanitized diagnostic summary; ready to paste into a GitHub issue.") }
+              : { key: "diag-summary-failed", message: t("无法写入剪贴板，请检查浏览器权限。", "Could not copy to clipboard. Check browser permissions.") });
+          });
+        }}>
+        {t("复制脱敏诊断摘要", "Copy diagnostic summary")}
+      </button>
     </MenuSurface>, document.body)}
   </>;
 }

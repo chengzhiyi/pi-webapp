@@ -37,8 +37,27 @@
 
 .links a:hover { text-decoration: underline; }
 
-.links a:focus-visible {
+.links a:focus-visible,
+.linkButton:focus-visible {
   border-radius: 2px;
   outline: 2px solid var(--dsw-alias-state-business-primary);
   outline-offset: 2px;
+}
+
+.linkButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.linkButton:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.linkButton:disabled {
+  opacity: 0.6;
+  cursor: default;
 }

@@ -16,6 +16,7 @@ import { hostedProblemText, type HostedProblem } from "./problem-text.ts";
 
 const VALID_NPM_PKG_RE = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const PAGE_SIZE = 12;
+const DISCOVER_TIMEOUT_MS = 15_000;
 
 export function OfficialCheckMark({ label }: { label: string }) {
   return (
@@ -124,6 +125,11 @@ export function CommunityDiscovery({
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, DISCOVER_TIMEOUT_MS);
     setLoading(true);
     setFetchError(null);
     const shouldRefresh = forceRefresh;
@@ -134,14 +140,17 @@ export function CommunityDiscovery({
         if (!abort.signal.aborted) setResult(data);
       })
       .catch(cause => {
-        if (!abort.signal.aborted) {
-          setFetchError(cause instanceof Error ? cause.message : t("无法加载插件目录", "Could not load plugin catalog"));
+        if (!abort.signal.aborted || timedOut) {
+          setFetchError(timedOut
+            ? t("加载插件目录超时，请重试。", "Loading plugin catalog timed out. Please retry.")
+            : (cause instanceof Error ? cause.message : t("无法加载插件目录", "Could not load plugin catalog")));
         }
       })
       .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
+        clearTimeout(timer);
+        if (!abort.signal.aborted || timedOut) setLoading(false);
       });
-    return () => abort.abort();
+    return () => { clearTimeout(timer); abort.abort(); };
   }, [active, debouncedQuery, category, size, reload, refreshTick]);
 
   const filters = [
