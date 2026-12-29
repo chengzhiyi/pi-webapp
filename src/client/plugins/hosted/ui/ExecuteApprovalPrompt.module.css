@@ -1,0 +1,122 @@
+.stack {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(400px, calc(100vw - 24px));
+  pointer-events: auto;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
+  border-radius: var(--dsw-radius-lg, 12px);
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  color: var(--dsw-alias-label-primary, #111);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label, #d97706);
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #111);
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.08));
+}
+
+.item:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.body {
+  margin: 0;
+  color: var(--dsw-alias-label-primary, #111);
+  overflow-wrap: anywhere;
+}
+
+.scope {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #555);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.deny,
+.allow {
+  padding: 5px 12px;
+  border-radius: var(--dsw-radius-sm, 7px);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.deny {
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.14));
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #444);
+}
+
+.deny:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.05));
+  color: var(--dsw-alias-label-primary, #111);
+}
+
+.allow {
+  border: 0;
+  background: var(--dsw-alias-state-business-primary, #111);
+  color: #fff;
+}
+
+.allow:hover {
+  filter: brightness(0.92);
+}
+
+@media (max-width: 766px) {
+  .stack {
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+}

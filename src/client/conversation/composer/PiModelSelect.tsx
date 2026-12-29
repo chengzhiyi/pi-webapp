@@ -27,7 +27,10 @@ export function PiModelSelect({ openSignal = 0, compact = false, current, models
   useEffect(() => {
     if (openSignal === lastOpenSignal.current) return;
     lastOpenSignal.current = openSignal;
-    if (!disabled) setOpen(true);
+    if (!disabled) {
+      setPane("model");
+      setOpen(true);
+    }
   }, [openSignal, disabled]);
   const [pane, setPane] = useState<"root" | "model" | "effort">("root");
   const [busy, setBusy] = useState(false);

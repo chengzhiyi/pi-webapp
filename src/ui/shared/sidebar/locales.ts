@@ -21,7 +21,7 @@ export const zh = {
   'command.empty': '请先打开页面',
   'command.budget': '已达两格上限',
   'command.width': '栏宽不足，拖宽侧边栏后再分栏',
-  'chrome.expand': '打开侧边栏',
+  'chrome.expand': '打开工作区与画布',
   'chrome.expandAria': '打开右侧边栏',
   'chrome.collapse': '收起侧边栏',
   'chrome.collapseAria': '收起右侧边栏',
@@ -49,7 +49,9 @@ export const zh = {
   'guide.group.workspace': '工作区',
   'guide.group.design': '绘图与设计',
   'guide.group.other': '其他工具',
-  'guide.empty': '没有已启用的工作区插件，可在设置中启用。',
+  'guide.empty': '还没有启用的工作区插件，可在左侧「插件」中安装或开启。',
+  'guide.discoverTitle': '发现更多交互式插件',
+  'guide.discoverDesc': '安装白板、UI 设计、表格、文档、3D 舞台或视频剪辑画布，组装你的个人工作台。',
   'tab.unavailable': '这类内容还没有可用的查看方式。',
 } satisfies Record<string, string>
 
@@ -71,7 +73,7 @@ export const en = {
   'command.empty': 'Open a page first',
   'command.budget': 'Two panes is the limit',
   'command.width': 'Not enough width to split, widen the sidebar',
-  'chrome.expand': 'Open sidebar',
+  'chrome.expand': 'Open workspace & canvases',
   'chrome.expandAria': 'Open right sidebar',
   'chrome.collapse': 'Collapse sidebar',
   'chrome.collapseAria': 'Collapse right sidebar',
@@ -99,6 +101,8 @@ export const en = {
   'guide.group.workspace': 'Workspace',
   'guide.group.design': 'Drawing & design',
   'guide.group.other': 'Other tools',
-  'guide.empty': 'No workspace plugins enabled. Enable one in Settings.',
+  'guide.empty': 'No workspace plugins enabled yet. Install or enable them under Plugins.',
+  'guide.discoverTitle': 'Discover more interactive plugins',
+  'guide.discoverDesc': 'Add whiteboards, UI design, sheets, docs, 3D stage, or video canvases to shape your workbench.',
   'tab.unavailable': 'Nothing here can view this kind of content yet.',
 } satisfies Record<SidebarRightKey, string>

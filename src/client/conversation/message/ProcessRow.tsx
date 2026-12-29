@@ -3,8 +3,9 @@ import { createPortal } from "react-dom";
 import type { ViewBlock, ViewMessage, ViewUsage } from "#client/bridge/pi-bridge.ts";
 import { DisclosureRow } from "#ui/primitives/DisclosureRow.tsx";
 import { TerminalBlock } from "#ui/primitives/TerminalBlock.tsx";
+import { Tooltip } from "#ui/primitives/Tooltip.tsx";
 import { useCopyFeedback } from "#ui/primitives/use-copy-feedback.ts";
-import { IconChevronDownOutline14, IconCodeOutline16, IconCopyOutline16, IconDatabaseOutline16 } from "#ui/primitives/icons/index.tsx";
+import { IconChevronDownOutline14, IconCodeOutline16, IconCopyOutline16, IconDatabaseOutline16, IconRefreshOutline16 } from "#ui/primitives/icons/index.tsx";
 import toolCss from "./ToolRow.module.css";
 import processCss from "./TurnProcess.module.css";
 import usageCss from "./TurnUsagePanel.module.css";
@@ -156,12 +157,30 @@ export function UsagePill({ usage, model, timedCallCount = 1 }: { usage: ViewUsa
   </span>;
 }
 
-export function TurnActions({ text, timestamp, usage, model, timedCallCount }: {
+function IconBranchFork16() {
+  return <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+    <circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="11.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
+    <path d="M4.5 5v6M4.5 8.5c0-1.4 1.3-2 5.5-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>;
+}
+
+export function TurnActions({ text, timestamp, usage, model, timedCallCount, onRetry, onBranch }: {
   text: string; timestamp?: string; usage: ViewUsage | null; model: string | null; timedCallCount?: number;
+  onRetry?: () => void; onBranch?: () => void;
 }) {
   const { copied, onCopy } = useCopyFeedback(text);
   return <div className={actionsCss.actions}>
-    {text && <button className={actionsCss.action} type="button" aria-label={copied ? t("已复制", "Copied") : t("复制回复", "Copy reply")} onClick={onCopy}><IconCopyOutline16 /></button>}
+    {text && <Tooltip label={copied ? t("已复制", "Copied") : t("复制回复", "Copy reply")} side="top" delayMs={400}>
+      <button className={actionsCss.action} type="button" aria-label={copied ? t("已复制", "Copied") : t("复制回复", "Copy reply")} onClick={onCopy}><IconCopyOutline16 /></button>
+    </Tooltip>}
+    {onRetry && <Tooltip label={t("重新生成", "Regenerate")} side="top" delayMs={400}>
+      <button className={actionsCss.action} type="button" aria-label={t("重新生成", "Regenerate")} data-turn-retry="" onClick={onRetry}><IconRefreshOutline16 size={15} /></button>
+    </Tooltip>}
+    {onBranch && <Tooltip label={t("从此处分支或回溯修改", "Branch or rewind from here")} side="top" delayMs={400}>
+      <button className={actionsCss.action} type="button" aria-label={t("从此处分支", "Branch from here")} data-turn-branch="" onClick={onBranch}><IconBranchFork16 /></button>
+    </Tooltip>}
     {usage && <UsagePill usage={usage} model={model} timedCallCount={timedCallCount} />}
     {timestamp && <time className={actionsCss.timeEnd} dateTime={timestamp}>{new Date(timestamp).toLocaleTimeString(t("zh-CN", "en-US"), { hour: "2-digit", minute: "2-digit" })}</time>}
   </div>;
