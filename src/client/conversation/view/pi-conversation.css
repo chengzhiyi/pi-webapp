@@ -67,6 +67,38 @@
 .pi-model-setup-trigger { padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 12px; cursor: pointer; }
 .pi-model-setup-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .pi-prompt-hint { padding: 0 14px 8px; margin-top: -8px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.pi-running-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  user-select: none;
+}
+.pi-running-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.pi-running-hint-sep {
+  opacity: 0.55;
+}
+@container (max-width: 460px) {
+  .pi-running-hint {
+    display: none;
+  }
+}
 /* A prompt sent from the floating composer names the workspace tab it addressed. */
 .pi-message-context { display: inline-flex; align-self: flex-end; align-items: center; gap: 4px; max-width: 100%; color: var(--dsw-alias-label-caption); font-size: 11px; line-height: 16px; }
 .pi-message-context > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

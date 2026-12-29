@@ -213,7 +213,7 @@ const PiMessage = memo(function PiMessage({ message, results, loadImage, running
   return (
     <div className="pi-message" data-message-role={message.role}>
       {message.blocks.map((block, index) => {
-        if (block.kind === "thinking") return <ReasoningRow key={index} text={block.text} running={running} />;
+        if (block.kind === "thinking") return block.text.trim() ? <ReasoningRow key={index} text={block.text} running={running} /> : null;
         if (block.kind === "toolCall") return <PiToolRow key={block.toolCallId || index} block={block} result={block.toolCallId ? results.get(block.toolCallId) : undefined} running={running} cwd={cwd} onInspect={onInspect} />;
         if (block.kind === "image") return <div className="pi-image-note" key={index}>{block.text}</div>;
         return <PiMarkdown key={index} text={block.text} streaming={running} />;
@@ -1015,7 +1015,11 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     && <div className="pi-prompt-hint">{t("运行中仅支持侧边工具指令（如 /btw），其他指令请等待当前回复结束", "Only side-tool commands (such as /btw) can run while busy; wait for the reply for other commands")}</div>;
   const steerChord = /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘Enter" : "Ctrl+Enter";
   const runningHint = running && !slashHint && !isFloating && draft.trim().length > 0 && !workbenchCommand
-    && <div className="pi-prompt-hint" data-running-hint="">{t(`Enter 排队等待完成 · ${steerChord} 立即插话引导`, `Enter to queue · ${steerChord} to steer now`)}</div>;
+    && <span className="pi-running-hint" data-running-hint="">
+      <kbd>Enter</kbd><span>{t("排队", "Queue")}</span>
+      <span className="pi-running-hint-sep" aria-hidden="true">·</span>
+      <kbd>{steerChord}</kbd><span>{t("插话引导", "Steer")}</span>
+    </span>;
 
   if (floating) {
     const latest = floatingStatus.latestReply;
@@ -1157,6 +1161,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
           <div className={inputCss.tools}>
             <button className={inputCss.add} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
             {renderPluginSlot("composer.controls")}
+            {runningHint}
           </div>
           <div className={inputCss.trailing}>
             {modelControl}
@@ -1164,7 +1169,6 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
           </div>
         </div>
         {slashHint}
-        {runningHint}
       </form>
     </div>
   </>);
