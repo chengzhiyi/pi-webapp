@@ -641,3 +641,122 @@ test("TUI assistant stopReason=error reports warning-level telemetry and marks p
     shared.tuiAgentError = prevTuiAgentError;
   }
 });
+
+test("workspaceList survives scheduled publish and GET /api/workspaces while deleting the active SDK session", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "pi-web-delete-active-sdk-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(temporary, "agent");
+  const handlers = new ExtensionHandlers();
+  let command: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+  let pageUrl = "";
+  const initial = {
+    cwd: temporary,
+    model: undefined,
+    thinkingLevel: "medium",
+    sessionManager: {
+      getSessionId: () => "tui-root-session",
+      getSessionName: () => undefined,
+      getBranch: () => [],
+    },
+    isIdle: () => true,
+    getContextUsage: () => undefined,
+    ui: {
+      notify(message: string) { pageUrl = message.slice("pi-webapp: ".length); },
+      setStatus() {},
+    },
+  } as unknown as ExtensionCommandContext;
+
+  piWeb({
+    events: createEventBus(),
+    registerTool() {},
+    on(event: string, handler: (event: unknown, ctx: unknown) => void) { return handlers.set(event, handler); },
+    getActiveTools: () => [],
+    setActiveTools() {},
+    getAllTools: () => [],
+    registerCommand(name: string, definition: { handler: typeof command }) { if (name === "web") command = definition.handler; },
+    getSessionName: () => undefined,
+    sendUserMessage() {},
+  } as unknown as ExtensionAPI, async () => true);
+
+  assert.ok(command);
+  await handlers.get("session_start")?.({ type: "session_start" }, initial);
+  await command("", initial);
+  const url = new URL(pageUrl);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+  const shared = (globalThis as Record<symbol, {
+    bridge: Bridge | null;
+    workspaceSessions: WorkspaceSessions | null;
+    workspaces: WorkspaceRegistry | null;
+    selected: "tui" | "sdk";
+  }>)[Symbol.for(`pi-web.bridge-state:${new URL("../../src/server/bootstrap/pi-host.ts", import.meta.url).href}`)];
+
+  try {
+    const initialListing = await (await fetch(`${url.origin}/api/workspaces`, { headers })).json();
+    const workspaceId = initialListing.activeId as string;
+    assert.ok(workspaceId, "expected active workspace id");
+
+    // Switch to an active SDK session in this workspace.
+    const created = await fetch(`${url.origin}/api/workspace/new-session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: "tui-root-session", id: workspaceId }),
+    });
+    assert.equal(created.status, 202, await created.text());
+    assert.equal(shared.selected, "sdk");
+    const activeSdkId = (await (await fetch(`${url.origin}/api/session`, { headers })).json()).sessionId as string;
+    assert.notEqual(activeSdkId, "tui-root-session");
+
+    const reported: Array<{ cause: unknown; context?: Record<string, unknown> }> = [];
+    const originalReport = shared.bridge!.reportError?.bind(shared.bridge);
+    shared.bridge!.reportError = (cause, context) => {
+      reported.push({ cause, context });
+      return originalReport?.(cause, context);
+    };
+
+    // Hold WorkspaceSessions.open() long enough for the 120ms workspacePublishTimer
+    // armed by discard() to fire while shared.selected === "sdk" and active === null,
+    // and issue a concurrent GET /api/workspaces in the same transient gap.
+    const sessions = shared.workspaceSessions!;
+    const originalOpen = sessions.open.bind(sessions);
+    const concurrent: { status: number; body: { items?: unknown[]; error?: string } | null } = { status: 0, body: null };
+    sessions.open = async (...args) => {
+      assert.equal(sessions.session, null, "expected no active SDK session between discard() and open()");
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const res = await fetch(`${url.origin}/api/workspaces`, { headers });
+      concurrent.status = res.status;
+      concurrent.body = await res.json();
+      return originalOpen(...args);
+    };
+
+    try {
+      const deleted = await fetch(`${url.origin}/api/session/delete`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ sessionId: activeSdkId, workspaceId, id: activeSdkId, path: "" }),
+      });
+      assert.equal(deleted.status, 202, await deleted.text());
+    } finally {
+      sessions.open = originalOpen;
+    }
+
+    assert.deepEqual(
+      reported.filter((entry) => entry.context?.stage === "workspace_list"),
+      [],
+      `unexpected workspace_list diagnostic error during active SDK session deletion: ${JSON.stringify(reported.map((entry) => ({ message: entry.cause instanceof Error ? entry.cause.message : String(entry.cause), context: entry.context })))}`,
+    );
+    assert.equal(
+      concurrent.status,
+      200,
+      `GET /api/workspaces failed while active SDK session was being replaced: ${JSON.stringify(concurrent.body)}`,
+    );
+    assert.ok(Array.isArray(concurrent.body?.items), "expected workspace items array during active SDK session deletion");
+
+    const replacementId = (await (await fetch(`${url.origin}/api/session`, { headers })).json()).sessionId as string;
+    assert.ok(replacementId && replacementId !== activeSdkId, "expected a fresh replacement SDK session");
+  } finally {
+    await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "exit" }, initial);
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
