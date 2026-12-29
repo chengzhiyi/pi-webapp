@@ -16,6 +16,8 @@ interface Props {
   getPluginManagement(signal?: AbortSignal): Promise<PluginManagementView>;
   togglePlugin(input: PluginToggle): Promise<PluginManagementView>;
   initialHostedCards?: readonly HostedPluginCard[];
+  initialTab?: "installed" | "discover";
+  onOpenPlugin?: (pluginId: string) => void;
   generation?: number;
   hostedGeneration?: number;
   recovery?: ReactNode;
@@ -25,12 +27,12 @@ function TerminalGlyph({ size }: { size: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5" /><path d="M13 17h6" /></svg>;
 }
 /** Unified 2-tab minimalist card layout for Installed (hosted + built-in) and Discover (official + community). */
-export function PluginManagementPage({ getPluginManagement, togglePlugin, initialHostedCards, generation = 0, hostedGeneration = generation, recovery }: Props) {
+export function PluginManagementPage({ getPluginManagement, togglePlugin, initialHostedCards, initialTab = "installed", onOpenPlugin, generation = 0, hostedGeneration = generation, recovery }: Props) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const localized = (value: string | { zh: string; en: string }) => typeof value === "string" ? value : value[locale];
   const [view, setView] = useState<PluginManagementView | null>(null);
-  const [tab, setTab] = useState<"installed" | "discover">("installed");
+  const [tab, setTab] = useState<"installed" | "discover">(initialTab);
   const [selected, setSelected] = useState<string | null>(null);
   const [hostedSelected, setHostedSelected] = useState<{ id: string; name: string } | null>(null);
   const [hostedBusy, setHostedBusy] = useState(false);
@@ -87,6 +89,9 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, initia
     return () => { alive.current = false; readAbort.current?.abort(); readAbort.current = null; };
   }, []);
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  useEffect(() => {
     if (observedGeneration.current === generation) return;
     observedGeneration.current = generation;
     void refresh(false, false);
@@ -119,7 +124,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, initia
     }
   };
   const iconKey = (plugin: ManagedPlugin) => plugin.icon === "git" || plugin.icon === "terminal" ? plugin.icon : undefined;
-  const scope = t("全局设置 · 影响此服务的所有工作区和聊天；所有聊天空闲后才可修改。", "Global settings · Applies to every workspace and chat on this service. Changes require all chats to be idle.");
+  const scope = t("全局生效 · 作用于所有工作区和对话；修改前需等待运行中的对话结束。", "Global setting · Applies to all workspaces and chats. Wait for running chats to finish before making changes.");
   const selectedPlugin = view?.items.find(plugin => plugin.id === selected);
   const detail = !!(selectedPlugin || hostedSelected);
   const shown = view?.items.filter(plugin => `${localized(plugin.name)} ${localized(plugin.description)} ${plugin.id}`.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
@@ -204,6 +209,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, initia
       onMatchCountChange={setHostedMatches}
       onInstalledCountChange={setHostedInstalledCount}
       onOpenDiscover={() => setTab("discover")}
+      onOpenPlugin={onOpenPlugin}
     />
 
     {!selectedPlugin && !hostedSelected && view && tab === "installed" && <>

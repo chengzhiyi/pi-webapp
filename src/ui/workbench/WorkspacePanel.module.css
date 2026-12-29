@@ -58,6 +58,32 @@
 }
 .guideArtwork svg { display: block; width: 100%; height: auto; }
 @container guide-card (min-width: 300px) { .guideArtwork { display: grid; } }
+.guideDiscover {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1), var(--dsw-alias-label-primary) 2.5%);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+.guideDiscover:hover, .guideDiscover:focus-visible {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1), var(--dsw-alias-label-primary) 6%);
+  outline: none;
+}
+.guideDiscover:focus-visible { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: -2px; }
+.guideDiscoverCopy { display: grid; gap: 2px; min-width: 0; }
+.guideDiscoverTitle { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--dsw-alias-label-primary); }
+.guideDiscoverDesc { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.guideDiscoverArrow { flex: none; color: var(--dsw-alias-label-tertiary); }
 @media (hover: hover) {
   .guideEntry:hover:not(:disabled):not(:active) { background-color: color-mix(in srgb, var(--guide-surface), var(--dsw-alias-label-primary) 3%); }
   .guideEntry:hover:not(:disabled) .guideCue { opacity: 1; }

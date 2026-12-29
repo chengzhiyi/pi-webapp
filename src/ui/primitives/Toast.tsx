@@ -24,6 +24,7 @@ export interface ToastInput {
 interface Toast extends Required<Pick<ToastInput, 'key' | 'tone' | 'message'>> { detail?: string; detailLabel?: string; action?: ToastInput['action'] }
 
 const INFO_MS = 4000
+const INFO_ACTION_MS = 5000
 const ERROR_MS = 8000
 let toasts: readonly Toast[] = []
 const listeners = new Set<() => void>()
@@ -45,8 +46,9 @@ function holdToast(key: string) { clearTimeout(timers.get(key)); timers.delete(k
 
 function releaseToast(key: string) {
   const toast = toasts.find(item => item.key === key)
-  if (!toast || toast.action) return
-  timers.set(key, setTimeout(() => dismissToast(key), toast.tone === 'info' ? INFO_MS : ERROR_MS))
+  if (!toast || (toast.tone === 'error' && toast.action)) return
+  const delay = toast.tone === 'info' ? (toast.action ? INFO_ACTION_MS : INFO_MS) : ERROR_MS
+  timers.set(key, setTimeout(() => dismissToast(key), delay))
 }
 
 export function dismissToast(key: string) {
@@ -69,10 +71,10 @@ export function ToastViewport({ closeLabel = 'Dismiss', detailLabel = 'Details' 
   return createPortal(<div className={css.viewport} data-toast-viewport>
     {items.map(item => <div key={item.key} className={css.toast} data-tone={item.tone} role={item.tone === 'error' ? 'alert' : 'status'}
       onMouseEnter={() => holdToast(item.key)} onMouseLeave={() => releaseToast(item.key)}>
-      <div className={css.body}>
+      <div className={item.action && !item.detail ? css.bodyInline : css.body}>
         <p className={css.message}>{item.message}</p>
         {item.detail && <details className={css.detail}><summary>{item.detailLabel ?? detailLabel}</summary><pre>{item.detail}</pre></details>}
-        {item.action && <button type="button" className={css.action} onClick={() => { dismissToast(item.key); item.action!.onClick() }}>{item.action.label}</button>}
+        {item.action && <button type="button" className={item.detail ? css.action : css.actionInline} onClick={() => { dismissToast(item.key); item.action!.onClick() }}>{item.action.label}</button>}
       </div>
       <button type="button" className={css.close} aria-label={closeLabel} onClick={() => dismissToast(item.key)}>×</button>
     </div>)}

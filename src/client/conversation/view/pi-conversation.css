@@ -52,9 +52,14 @@
 .pi-model-error-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary); font-size: 12px; font-weight: 400; }
 .pi-model-error-title > strong + .pi-error-dismiss { margin-left: auto; }
 .pi-model-error-message { margin: 0; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
-.pi-model-error-footer { display: flex; align-items: center; gap: 8px; margin-top: 2px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.pi-model-error-request { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
-.pi-model-error-copy { margin-left: auto; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.pi-model-error-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.pi-model-error-request { flex: 1 1 120px; min-width: 0; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+.pi-model-error-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+.pi-model-error-action { padding: 3px 9px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.14)); border-radius: 6px; background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.pi-model-error-action:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.pi-model-error-action-primary { border-color: transparent; background: var(--dsw-alias-state-error-primary, #d54941); color: #fff; }
+.pi-model-error-action-primary:hover { filter: brightness(0.94); background: var(--dsw-alias-state-error-primary, #d54941); color: #fff; }
+.pi-model-error-copy { padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .pi-model-error-copy:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .pi-error-dismiss { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
 .pi-error-dismiss:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -62,6 +67,38 @@
 .pi-model-setup-trigger { padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 12px; cursor: pointer; }
 .pi-model-setup-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .pi-prompt-hint { padding: 0 14px 8px; margin-top: -8px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.pi-running-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  user-select: none;
+}
+.pi-running-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.pi-running-hint-sep {
+  opacity: 0.55;
+}
+@container (max-width: 460px) {
+  .pi-running-hint {
+    display: none;
+  }
+}
 /* A prompt sent from the floating composer names the workspace tab it addressed. */
 .pi-message-context { display: inline-flex; align-self: flex-end; align-items: center; gap: 4px; max-width: 100%; color: var(--dsw-alias-label-caption); font-size: 11px; line-height: 16px; }
 .pi-message-context > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -96,8 +133,9 @@
   border-radius: 7px;
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 12px;
+  font-weight: 500;
   line-height: 18px;
   cursor: pointer;
 }

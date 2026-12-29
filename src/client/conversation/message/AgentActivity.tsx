@@ -4,7 +4,8 @@ import { formatElapsedSeconds } from "./format-elapsed.ts";
 import css from "./AgentActivity.module.css";
 
 /** Transient UI only: never stored as an assistant message or reasoning content. */
-export function AgentActivity({ state, elapsedSeconds }: { state: "sending" | "working"; elapsedSeconds: number }) {
+export function AgentActivity({ state, elapsedSeconds, detail }: { state: "sending" | "working"; elapsedSeconds: number; detail?: string }) {
+  const statusLabel = detail ?? (state === "sending" ? t("正在发送", "Sending") : t("正在处理", "Working"));
   return <div className={css.root} data-agent-activity={state}>
     <span className={css.icon} aria-hidden="true">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
@@ -15,7 +16,7 @@ export function AgentActivity({ state, elapsedSeconds }: { state: "sending" | "w
       </svg>
     </span>
     <span className={`${chatCss.turnStatus} ${css.copy}`}>
-      <span role="status" aria-live="polite" aria-atomic="true">{state === "sending" ? t("正在发送", "Sending") : t("正在处理", "Working")}</span>
+      <span role="status" aria-live="polite" aria-atomic="true">{statusLabel}</span>
       {/* Keep per-second ticks out of the live region to avoid repeated announcements. */}
       <span data-agent-elapsed={elapsedSeconds} aria-hidden="true">{` · ${formatElapsedSeconds(elapsedSeconds)}`}</span>
     </span>

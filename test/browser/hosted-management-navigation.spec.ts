@@ -39,9 +39,16 @@ for (const width of [390, 768, 1440]) test(`official rows keep actions independe
     await page.getByRole("tab", { name: "Discover", exact: true }).click();
     await panel.locator("[data-discover-card='@chengzhiyi/pi-excalidraw']").getByRole("button", { name: "Install", exact: true }).click();
     await expect(panel.locator("[data-discover-card='@chengzhiyi/pi-excalidraw']")).toContainText("Installed");
+    const installToast = page.locator("[data-toast-viewport]").getByRole("status").filter({ hasText: "Installed and enabled Excalidraw" });
+    if (await installToast.isVisible()) await installToast.getByRole("button", { name: "Dismiss", exact: true }).click();
     await page.getByRole("tab", { name: /^Installed/ }).click();
     await expect(toggle).toBeEnabled();
+    await expect(toggle).toBeChecked();
     await expect(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
+    // Official install from Discover auto-enables; disable it once so the view-barrier enable flow can be verified.
+    await toggle.click();
+    await page.getByRole("dialog", { name: "Disable Excalidraw?", exact: true }).getByRole("button", { name: "Disable", exact: true }).click();
+    await expect(toggle).not.toBeChecked();
     // Search bar must not collapse vertically when the plugin list overflows the viewport.
     await page.setViewportSize({ width, height: 360 });
     const searchBarBox = await page.locator("[data-plugin-panel] label:has(input[type='search'])").boundingBox();
