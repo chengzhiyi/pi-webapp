@@ -149,7 +149,7 @@ export class HostedDevSources {
 }
 
 type RootState = "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error";
-interface WatchedRoot { seen?: string; applied?: string; retry?: boolean; state: RootState; message?: string; code?: string; version?: string; at: string; root: string }
+interface WatchedRoot { seen?: string; applied?: string; attempted?: string; retry?: boolean; state: RootState; message?: string; code?: string; version?: string; at: string; root: string }
 export interface DevSwitcher {
   /** Install-if-needed is NOT done here: a plugin the user never installed is left alone. */
   update(pluginId: string): Promise<HostedPluginCatalog>;
@@ -181,6 +181,10 @@ export class HostedDevWatcher {
   private lastStatus = "";
   private lastNotices = "";
   constructor(options: HostedDevWatcherOptions) { this.options = options; }
+  /** Next poll delay in ms (reflects backoff tier when `pollMs` is not pinned). */
+  get nextPollDelayMs(): number {
+    return this.options.pollMs ?? (this.idleTicks < 5 ? 700 : this.idleTicks < 10 ? 1500 : 3000);
+  }
   start(): void {
     if (this.running) return;
     this.running = true; this.stopped = false; this.idleTicks = 0;
@@ -189,8 +193,7 @@ export class HostedDevWatcher {
       this.current = this.tick().catch(error => { if (this.running) this.log(`poll failed: ${failure(error).message}`); })
         .finally(() => {
           if (!this.running) return;
-          const delayMs = this.options.pollMs ?? (this.idleTicks < 5 ? 700 : this.idleTicks < 10 ? 1500 : 3000);
-          this.timer = setTimeout(loop, delayMs);
+          this.timer = setTimeout(loop, this.nextPollDelayMs);
           this.timer.unref?.();
         });
     };
@@ -198,12 +201,13 @@ export class HostedDevWatcher {
   }
   stop(): void { this.running = false; this.stopped = true; clearTimeout(this.timer); }
   /** Forget what was last applied for a plugin so the next poll re-evaluates it (cheap when nothing changed). */
-  invalidate(id: string): void { const state = this.roots.get(id); if (state) state.applied = undefined; this.idleTicks = 0; }
+  invalidate(id: string): void { const state = this.roots.get(id); if (state) { state.applied = undefined; state.attempted = undefined; } this.idleTicks = 0; }
   /** Re-arm a plugin whose last dev switch stopped on a view barrier once its views clear. */
   invalidateIfBlocked(id: string): boolean {
     const state = this.roots.get(id);
     if (state?.state !== "error" || state.code !== "view_barrier") return false;
     state.applied = undefined;
+    state.attempted = undefined;
     this.idleTicks = 0;
     return true;
   }
@@ -244,8 +248,7 @@ export class HostedDevWatcher {
         if (state.retry && this.options.switcher.retry && await this.apply(id, state, signature, true)) active = true;
         continue;
       }
-      active = true;
-      await this.apply(id, state, signature);
+      if (await this.apply(id, state, signature)) active = true;
     }
     this.idleTicks = active ? 0 : this.idleTicks + 1;
     await this.publish();
@@ -257,8 +260,10 @@ export class HostedDevWatcher {
     return changed;
   }
   private async apply(id: string, state: WatchedRoot, signature: string, retry = false): Promise<boolean> {
+    const repeatSameBuild = retry || state.attempted === signature;
+    state.attempted = signature;
     let changed = false;
-    if (!retry) changed = this.set(id, state, "switching") || changed; // a retry stays "pending" until it lands, without flapping the status
+    if (!repeatSameBuild) changed = this.set(id, state, "switching") || changed; // retries of the same build stay in their current state without flapping
     try {
       const catalog = await (retry ? this.options.switcher.retry!(id) : this.options.switcher.update(id));
       const card = catalog.plugins.find(p => p.pluginId === id);
@@ -285,8 +290,8 @@ export class HostedDevWatcher {
       }
       else changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` }) || changed;
     }
-    // Tooling waits for "an outcome newer than my build" on fresh builds; no-op pending retries must not churn status timestamps.
-    if (!retry || changed) state.at = new Date().toISOString();
+    // Tooling waits for "an outcome newer than my build" on fresh builds; no-op retries of the same build must not churn status timestamps.
+    if (!repeatSameBuild || changed) state.at = new Date().toISOString();
     return changed;
   }
   private async publish(): Promise<void> {

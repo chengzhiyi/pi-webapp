@@ -135,3 +135,83 @@ test("separate service preferences reject stale disk state and never overwrite a
   await assert.rejects(first.set(BUILTIN_IDS.git, true, first.revision(), () => {}), error => error instanceof Error && /锁定/.test(error.message) && /停止.*全部 Pi 服务/.test(error.message) && /刷新不会解除/.test(error.message));
   assert.equal(await readFile(file + ".lock", "utf8"), "another writer");
 });
+
+test("rejected or no-op POST /api/plugin-management does not broadcast plugin_state SSE events", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-plugin-broadcast-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { host } = terminalHost(directory);
+  let backgroundBusy = false;
+  host.busyGitWorkspaces = () => backgroundBusy ? [directory] : [];
+  const bridge = await startBridge(host, webRoot, new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }), { pluginSettingsFile: join(directory, "plugins.json") });
+  t.after(() => bridge.close());
+
+  const url = new URL(bridge.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+
+  // Subscribe to the real /api/events NDJSON stream and record every plugin_state event.
+  const eventsResponse = await fetch(url.origin + "/api/events", {
+    headers: { Authorization: headers.Authorization },
+    signal: abort.signal,
+  });
+  assert.equal(eventsResponse.status, 200);
+  const reader = eventsResponse.body!.getReader();
+  const pluginStateEvents: Array<{ type: string; disabled: string[] }> = [];
+  let gotSnapshot = false;
+  const readLoop = (async () => {
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx = buf.indexOf("\n");
+        while (idx !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) {
+            const parsed = JSON.parse(line) as { type: string; disabled?: string[] };
+            if (parsed.type === "snapshot") gotSnapshot = true;
+            if (parsed.type === "plugin_state") pluginStateEvents.push(parsed as { type: string; disabled: string[] });
+          }
+          idx = buf.indexOf("\n");
+        }
+      }
+    } catch { /* aborted during teardown */ }
+  })();
+  t.after(async () => { abort.abort(); await readLoop; });
+
+  while (!gotSnapshot) await new Promise(resolve => setTimeout(resolve, 10));
+
+  const getView = () => fetch(url.origin + "/api/plugin-management", { headers }).then(r => r.json()) as Promise<PluginManagementView>;
+  const postToggle = (body: object) => fetch(url.origin + "/api/plugin-management", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ sessionId: "terminal-a", ...body }),
+  });
+
+  const view = await getView();
+
+  // 1. Busy chat rejection (409) must NOT broadcast plugin_state.
+  backgroundBusy = true;
+  assert.equal((await postToggle({ id: BUILTIN_IDS.git, enabled: false, expected: view.revision })).status, 409);
+  backgroundBusy = false;
+
+  // 2. Stale revision rejection (409) must NOT broadcast plugin_state.
+  assert.equal((await postToggle({ id: BUILTIN_IDS.git, enabled: false, expected: "stale-rev" })).status, 409);
+
+  // 3. No-op toggle (setting already-enabled plugin to enabled=true) must NOT broadcast plugin_state.
+  assert.equal((await postToggle({ id: BUILTIN_IDS.git, enabled: true, expected: view.revision })).status, 200);
+
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(pluginStateEvents.length, 0, `expected 0 plugin_state events on rejected/no-op toggles, got ${JSON.stringify(pluginStateEvents)}`);
+
+  // 4. A real state change MUST broadcast plugin_state exactly once.
+  const freshView = await getView();
+  assert.equal((await postToggle({ id: BUILTIN_IDS.git, enabled: false, expected: freshView.revision })).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(pluginStateEvents.length, 1);
+  assert.deepEqual(pluginStateEvents[0]!.disabled, [BUILTIN_IDS.git]);
+});
