@@ -214,6 +214,9 @@ test("UX Slice 1: workspace anchor, friendly Branches button, live stage, retry/
     session = { ...session, idle: false, streaming: thinkingStream };
     bridge.publish({ type: "stream", message: thinkingStream });
     await expect(page.locator("[data-agent-activity] [role='status']")).toHaveText("正在思考");
+    if (screenshotDir) {
+      await page.screenshot({ path: join(screenshotDir, "00-light-running-stop-solo.png") });
+    }
 
     const editor = page.getByRole("textbox", { name: "给当前 Pi 会话发送消息" });
     await editor.fill("顺便补充移动端方案");
@@ -221,6 +224,7 @@ test("UX Slice 1: workspace anchor, friendly Branches button, live stage, retry/
     await expect(page.locator("[data-running-hint]")).toContainText("排队");
     await expect(page.locator("[data-running-hint]")).toContainText("插话引导");
     if (screenshotDir) {
+      await page.waitForTimeout(180);
       await page.screenshot({ path: join(screenshotDir, "01-light-running-and-header.png") });
     }
     await editor.fill("");
