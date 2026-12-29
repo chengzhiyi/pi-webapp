@@ -89,6 +89,38 @@ const LONG_LIVED_ROUTES = new Set([
   "/api/provider/login",
 ]);
 
+/**
+ * Routes whose latency is inherently governed by external network I/O
+ * (npm registry, Pi Hub, remote peers, LLM providers), package-manager
+ * subprocesses, large binary blob transfers, or blocking OS dialogs.
+ * Their timing stays observable in /api/runtime/perf snapshots without
+ * triggering local-API slow_route warnings.
+ */
+const EXTERNAL_LATENCY_ROUTES = new Set([
+  "/api/update",
+  "/api/update/cancel",
+  "/api/directory/pick",
+  "/api/compact",
+  "/api/session/tree/navigate",
+  "/api/hosted-plugins/discover",
+  "/api/hosted-plugins/manage",
+  "/api/hosted-plugins/action",
+  "/api/plugin-action",
+]);
+
+const EXTERNAL_LATENCY_ROUTE_PREFIXES = [
+  "/api/peers/",
+  "/api/workflow-jobs/",
+  "/api/hub/",
+  "/api/workspace-assets/blobs/",
+] as const;
+
+function isExternalLatencyRoute(route: string): boolean {
+  const pathname = route.split("?", 1)[0] ?? route;
+  return EXTERNAL_LATENCY_ROUTES.has(pathname)
+    || EXTERNAL_LATENCY_ROUTE_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -222,18 +254,20 @@ export class ServerPerfMonitor {
     bucket.recentMs.push(ms);
     if (bucket.recentMs.length > RECENT_SAMPLES_PER_ROUTE) bucket.recentMs.shift();
 
-    if (ms >= this.slowRouteMs) {
-      this.slowRequests++;
-      bucket.slowCount++;
-    }
-    if (ms >= this.warnRouteMs) {
-      this.emitWarning("slow_route", key, `Slow API route: ${key}`, {
-        route,
-        method: method.toUpperCase(),
-        status,
-        durationMs: Math.round(ms),
-        payloadBytes: bytes,
-      });
+    if (!isExternalLatencyRoute(route)) {
+      if (ms >= this.slowRouteMs) {
+        this.slowRequests++;
+        bucket.slowCount++;
+      }
+      if (ms >= this.warnRouteMs) {
+        this.emitWarning("slow_route", key, `Slow API route: ${key}`, {
+          route,
+          method: method.toUpperCase(),
+          status,
+          durationMs: Math.round(ms),
+          payloadBytes: bytes,
+        });
+      }
     }
   }
 
