@@ -464,28 +464,61 @@ export class WorkspaceSessions {
     const { catalog, resolvedExtensions } = await this.discoverCatalog(cwd, trusted);
     const bus = createEventBus();
     const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, trusted, resolvedExtensions);
-    const extraFactories: InlineExtension[] = [
-      ...(detachedOwner ? [] : [createGitCoAuthorExtension()]),
-      ...(this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : []),
-    ];
-    const prepared = await this.extensionCache.prepare(runtimePaths.paths, extraFactories);
-    const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir: getAgentDir(),
-      noExtensions: true,
-      additionalExtensionPaths: prepared.additionalExtensionPaths,
-      eventBus: bus,
-      extensionFactories: prepared.extensionFactories,
-      extensionsOverride: prepared.extensionsOverride,
-    });
+    const loadExtensions = async () => {
+      const extraFactories: InlineExtension[] = [
+        ...(detachedOwner ? [] : [createGitCoAuthorExtension()]),
+        ...(this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : []),
+      ];
+      const prepared = await this.extensionCache.prepare(runtimePaths.paths, extraFactories);
+      const loader = new DefaultResourceLoader({
+        cwd,
+        agentDir: getAgentDir(),
+        noExtensions: true,
+        additionalExtensionPaths: prepared.additionalExtensionPaths,
+        eventBus: bus,
+        extensionFactories: prepared.extensionFactories,
+        extensionsOverride: prepared.extensionsOverride,
+      });
+      await loader.reload();
+      return { loader, prepared };
+    };
     let candidate: WorkspaceRuntime | null = null;
     try {
-      const [, modelRuntime] = await Promise.all([
-        resourceLoader.reload(),
+      const [firstLoad, modelRuntime] = await Promise.all([
+        loadExtensions(),
         this.getModelRuntime(cwd, trusted),
       ]);
-      const loadErrors = resourceLoader.getExtensions().errors;
-      if (loadErrors.length) throw new Error(loadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
+      let resourceLoader = firstLoad.loader;
+      let loadErrors = resourceLoader.getExtensions().errors;
+      const staleCachedPaths = loadErrors
+        .filter(item => firstLoad.prepared.cachedHitPaths.has(item.path))
+        .map(item => item.path);
+      if (staleCachedPaths.length) {
+        for (const stalePath of staleCachedPaths) this.extensionCache.markUncacheable(stalePath);
+        firstLoad.loader.getExtensions().runtime.invalidate?.("Retry loading stateful extensions");
+        this.hosted?.adapter.releasePending(manager.getSessionId());
+        bus.clear();
+        const retried = await loadExtensions();
+        resourceLoader = retried.loader;
+        loadErrors = resourceLoader.getExtensions().errors;
+      }
+      if (loadErrors.length) {
+        const externalPaths = new Set(runtimePaths.externalPaths);
+        const fatalLoadErrors: typeof loadErrors = [];
+        for (const item of loadErrors) {
+          if (externalPaths.has(item.path)) {
+            console.warn(`Ignoring failed third-party Pi extension during session load: ${item.path}: ${item.error}`);
+            this.telemetry.breadcrumb("extension_load_error", {
+              session: this.telemetry.anonymize(manager.getSessionId()),
+              piVersion: VERSION,
+              errorSummary: item.error,
+            });
+          } else {
+            fatalLoadErrors.push(item);
+          }
+        }
+        if (fatalLoadErrors.length) throw new Error(fatalLoadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
+      }
       const projection = manager.buildSessionProjection();
       const hasHistory = projection.messages.length > 0;
       const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: trusted });

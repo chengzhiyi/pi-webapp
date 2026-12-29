@@ -39,13 +39,14 @@ export async function sessionRuntimePaths(cwd: string, webRoots: readonly string
     if (canonicalWebRoots.some(root => inside(root, path))) continue;
     configured.add(path);
   }
+  const externalPaths = [...configured];
   if (canonicalWebRoots.length === 0) {
-    return { paths: [...configured], release: async () => {} };
+    return { paths: externalPaths, externalPaths, release: async () => {} };
   }
   // Only Web plugins need cache-busting snapshots. Ordinary Pi extensions keep
   // their original paths, so read-only installs are never written to.
   const web = await pluginRuntimePaths(cwd, canonicalWebRoots);
-  return { paths: [...web.paths, ...configured], release: web.release };
+  return { paths: [...web.paths, ...externalPaths], externalPaths, release: web.release };
 }
 
 /** Compiled ESM entrypoints otherwise survive runtime replacement in Node's cache. */

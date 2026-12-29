@@ -18,6 +18,7 @@ export interface PreparedExtensionSet {
   additionalExtensionPaths: string[];
   extensionFactories: InlineExtension[];
   extensionsOverride?: (result: LoadExtensionsResult) => LoadExtensionsResult;
+  cachedHitPaths: ReadonlySet<string>;
 }
 
 const RUNTIME_SNAPSHOT_PREFIX = ".pi-web-runtime-";
@@ -69,6 +70,7 @@ function buildHostAliases(piEntry: string, piRequire: NodeJS.Require): Record<st
 export class ExtensionFactoryCache {
   private readonly entries = new Map<string, CachedFactory>();
   private readonly pending = new Map<string, Promise<ExtensionFactory | null>>();
+  private readonly nonCacheable = new Set<string>();
   private loaderPromise: Promise<{ createJiti: CreateJiti; piEntry: string; alias: Record<string, string> } | null> | null = null;
   private generation = 0;
 
@@ -88,8 +90,20 @@ export class ExtensionFactoryCache {
     return this.loaderPromise;
   }
 
+  private async importFactory(extPath: string): Promise<ExtensionFactory | null> {
+    const loader = await this.getLoader();
+    if (!loader) return null;
+    try {
+      const jiti = loader.createJiti(loader.piEntry, { moduleCache: false, alias: loader.alias });
+      const exported = await jiti.import(extPath, { default: true });
+      return typeof exported === "function" ? exported as ExtensionFactory : null;
+    } catch {
+      return null;
+    }
+  }
+
   async loadFactory(extPath: string): Promise<ExtensionFactory | null> {
-    if (basename(extPath).startsWith(RUNTIME_SNAPSHOT_PREFIX)) return null;
+    if (basename(extPath).startsWith(RUNTIME_SNAPSHOT_PREFIX) || this.nonCacheable.has(extPath)) return null;
     const fingerprint = await fileFingerprint(extPath);
     if (!fingerprint) return null;
     const cached = this.entries.get(extPath);
@@ -101,20 +115,11 @@ export class ExtensionFactoryCache {
 
     const generation = this.generation;
     const work = (async (): Promise<ExtensionFactory | null> => {
-      const loader = await this.getLoader();
-      if (!loader) return null;
-      try {
-        const jiti = loader.createJiti(loader.piEntry, { moduleCache: false, alias: loader.alias });
-        const exported = await jiti.import(extPath, { default: true });
-        if (typeof exported !== "function") return null;
-        const factory = exported as ExtensionFactory;
-        if (this.generation === generation) {
-          this.entries.set(extPath, { fingerprint, factory });
-        }
-        return factory;
-      } catch {
-        return null;
+      const factory = await this.importFactory(extPath);
+      if (factory && this.generation === generation && !this.nonCacheable.has(extPath)) {
+        this.entries.set(extPath, { fingerprint, factory });
       }
+      return factory;
     })().finally(() => {
       this.pending.delete(inflightKey);
     });
@@ -122,14 +127,28 @@ export class ExtensionFactoryCache {
     return work;
   }
 
+  /** Evict a stateful extension whose cached module closure failed to re-register and force fresh imports. */
+  markUncacheable(extPath: string): void {
+    this.entries.delete(extPath);
+    this.nonCacheable.add(extPath);
+  }
+
   /** Split runtime extension paths into cached inline factories (preserving real paths) and native fallback paths. */
   async prepare(paths: readonly string[], extraFactories: readonly InlineExtension[] = []): Promise<PreparedExtensionSet> {
     const fallbackPaths: string[] = [];
     const cachedFactories: InlineExtension[] = [];
     const syntheticToReal = new Map<string, string>();
+    const cachedHitPaths = new Set<string>();
     for (let i = 0; i < paths.length; i++) {
       const extPath = paths[i]!;
-      const factory = await this.loadFactory(extPath);
+      let factory: ExtensionFactory | null;
+      if (this.nonCacheable.has(extPath)) {
+        factory = basename(extPath).startsWith(RUNTIME_SNAPSHOT_PREFIX) ? null : await this.importFactory(extPath);
+      } else {
+        const prior = this.entries.get(extPath);
+        factory = await this.loadFactory(extPath);
+        if (factory && prior && factory === prior.factory) cachedHitPaths.add(extPath);
+      }
       if (!factory) {
         fallbackPaths.push(extPath);
         continue;
@@ -140,11 +159,12 @@ export class ExtensionFactoryCache {
     }
     const extensionFactories: InlineExtension[] = [...cachedFactories, ...extraFactories];
     if (syntheticToReal.size === 0) {
-      return { additionalExtensionPaths: fallbackPaths, extensionFactories };
+      return { additionalExtensionPaths: fallbackPaths, extensionFactories, cachedHitPaths };
     }
     return {
       additionalExtensionPaths: fallbackPaths,
       extensionFactories,
+      cachedHitPaths,
       extensionsOverride: (result: LoadExtensionsResult): LoadExtensionsResult => {
         for (const ext of result.extensions) {
           const realPath = syntheticToReal.get(ext.path);
@@ -183,6 +203,7 @@ export class ExtensionFactoryCache {
     this.generation++;
     this.entries.clear();
     this.pending.clear();
+    this.nonCacheable.clear();
   }
 
   get size(): number {
