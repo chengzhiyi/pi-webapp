@@ -240,27 +240,32 @@ export class HostedDevWatcher {
       if (this.stopped) continue;
       // Dev switches reopen editors, so a parked (pending) build only ever waited on in-flight work, such
       // as an editor mid-save: apply it again on each poll instead of waiting for a click that never comes.
-      if (signature === state.applied) { if (state.retry && this.options.switcher.retry) { active = true; await this.apply(id, state, signature, true); } continue; }
+      if (signature === state.applied) {
+        if (state.retry && this.options.switcher.retry && await this.apply(id, state, signature, true)) active = true;
+        continue;
+      }
       active = true;
       await this.apply(id, state, signature);
     }
     this.idleTicks = active ? 0 : this.idleTicks + 1;
     await this.publish();
   }
-  private set(id: string, state: WatchedRoot, next: RootState, detail: { message?: string; code?: string; version?: string } = {}) {
+  private set(id: string, state: WatchedRoot, next: RootState, detail: { message?: string; code?: string; version?: string } = {}): boolean {
     const changed = state.state !== next || state.message !== detail.message || state.version !== detail.version;
     state.state = next; state.message = detail.message; state.code = detail.code; state.version = detail.version ?? state.version;
     if (changed) { state.at = new Date().toISOString(); this.log(`${id}: ${next}${detail.version ? ` ${detail.version}` : ""}${detail.message ? ` — ${detail.message}` : ""}`); }
+    return changed;
   }
-  private async apply(id: string, state: WatchedRoot, signature: string, retry = false): Promise<void> {
-    if (!retry) this.set(id, state, "switching"); // a retry stays "pending" until it lands, without flapping the status
+  private async apply(id: string, state: WatchedRoot, signature: string, retry = false): Promise<boolean> {
+    let changed = false;
+    if (!retry) changed = this.set(id, state, "switching") || changed; // a retry stays "pending" until it lands, without flapping the status
     try {
       const catalog = await (retry ? this.options.switcher.retry!(id) : this.options.switcher.update(id));
       const card = catalog.plugins.find(p => p.pluginId === id);
       state.applied = signature; state.retry = !!card?.installed && !!card.pendingVersion;
-      if (!card?.installed) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
-      else if (card.pendingVersion) this.set(id, state, "pending", { version: card.version, message: `Waiting for editors to close before switching to ${card.pendingVersion}` });
-      else this.set(id, state, "synced", { version: card.version });
+      if (!card?.installed) changed = this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" }) || changed;
+      else if (card.pendingVersion) changed = this.set(id, state, "pending", { version: card.version, message: `Waiting for editors to close before switching to ${card.pendingVersion}` }) || changed;
+      else changed = this.set(id, state, "synced", { version: card.version }) || changed;
     } catch (error) {
       const detail = failure(error);
       // Busy/shutdown conditions say nothing about the files, so try again; validation failures wait for the next save.
@@ -271,16 +276,18 @@ export class HostedDevWatcher {
       if (retry) { state.applied = signature; state.retry = transient; }
       else if (!transient) state.applied = signature;
       const notInstalled = detail.code === "not_installed";
-      if (saving) this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" });
-      else if (notInstalled) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
-      else if (detail.code === "view_barrier") this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+      if (saving) changed = this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" }) || changed;
+      else if (notInstalled) changed = this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" }) || changed;
+      else if (detail.code === "view_barrier") changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` }) || changed;
       else if (DEV_RECOVERY_ERROR_CODES.has(detail.code)) {
-        this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+        changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` }) || changed;
         this.options.onError?.(error, { stage: "hosted_dev_sync", pluginId: id, code: detail.code });
       }
-      else this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` });
+      else changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` }) || changed;
     }
-    state.at = new Date().toISOString(); // tooling waits for "an outcome newer than my build", even when the outcome text repeats
+    // Tooling waits for "an outcome newer than my build" on fresh builds; no-op pending retries must not churn status timestamps.
+    if (!retry || changed) state.at = new Date().toISOString();
+    return changed;
   }
   private async publish(): Promise<void> {
     const info = this.info(), notices = JSON.stringify(info);

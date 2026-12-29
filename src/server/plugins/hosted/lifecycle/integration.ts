@@ -708,6 +708,8 @@ export class HostedPluginIntegration {
       if (this.downloads.has(input.pluginId)) throw new HostedPluginError("download_pending", "Another download is pending", { status: 409 });
       this.downloads.set(input.pluginId, download);
     }
+    let shouldNotify = true;
+    let shouldInvalidateDev = true;
     try { await this.enqueue(async () => {
       if (input.operation === "register-external") {
         if ((this.options.catalog ?? OFFICIAL_PLUGINS).some(item => item.id === input.pluginId)) {
@@ -751,10 +753,14 @@ export class HostedPluginIntegration {
         const targetVersion = input.targetVersion ?? input.version;
         const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external" | "check-all">, targetVersion, download?.abort.signal);
         if (this.recovery.has(input.pluginId) || result && typeof result === "object" && "reconnectRequired" in result && result.reconnectRequired) throw new HostedPluginError("reconnect_required", "Runtime committed but publication failed; explicit recovery required", { status: 503 });
+        if (input.operation === "retry" && result && typeof result === "object" && "pending" in result && result.pending === true) {
+          shouldNotify = false;
+          shouldInvalidateDev = false;
+        }
       } finally { view.allowImmediateReopen(false); }
     });
-    this.options.changed?.();
-    this.devWatcher?.invalidate(input.pluginId); // an install/enable/update by hand changes what "synced" means: re-evaluate on the next poll
+    if (shouldNotify) this.options.changed?.();
+    if (shouldInvalidateDev) this.devWatcher?.invalidate(input.pluginId); // an install/enable/update by hand changes what "synced" means: re-evaluate on the next poll
     return this.inventory();
     } finally { if (download && this.downloads.get(input.pluginId) === download) this.downloads.delete(input.pluginId); }
   }
