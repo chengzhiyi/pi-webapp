@@ -73,7 +73,7 @@ for (const width of [1440, 390, 320]) test(`DSH send → queue → edit/delete/s
     await expect(send).toHaveCount(0);
     await editor.fill("Follow-up one");
     await expect(send).toBeEnabled();
-    await expect(pause).toHaveCSS("width", "28px");
+    await expect(pause).toHaveCSS("width", "34px");
     await send.click();
     await expect(editor).toHaveText("Follow-up one");
     await expect(page.getByRole("alert")).toContainText("Fixture send failed");
