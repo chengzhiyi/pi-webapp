@@ -234,6 +234,7 @@ export function usePiBridge() {
   }, []);
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
+  const disabledPluginsRef = useRef<string[] | null>(null);
   const [pluginGeneration, setPluginGeneration] = useState(0);
   const [hostedPluginGeneration, setHostedPluginGeneration] = useState(0);
 
@@ -320,7 +321,17 @@ export function usePiBridge() {
         if (event.type === "session_activity" && typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("pi:session-activity", { detail: event.event }));
         }
-        if (event.type === "plugin_state") { setDisabledPlugins(event.disabled); setPluginGeneration(value => value + 1); }
+        if (event.type === "plugin_state") {
+          const previous = disabledPluginsRef.current;
+          disabledPluginsRef.current = event.disabled;
+          const unchanged = previous !== null
+            && previous.length === event.disabled.length
+            && previous.every((id, index) => id === event.disabled[index]);
+          if (!unchanged) {
+            setDisabledPlugins(event.disabled);
+            setPluginGeneration(value => value + 1);
+          }
+        }
       },
       onConnectionChange: setConnection,
       onTelemetryState: setTelemetryState,
@@ -329,7 +340,7 @@ export function usePiBridge() {
         if (!isPageUnloading()) reportError(cause, context);
       },
       onError: setError,
-      onDisconnected: () => setModelsStatus("loading"),
+      onDisconnected: () => { disabledPluginsRef.current = null; setModelsStatus("loading"); },
       onReload: () => {
         markPageUnloading();
         window.location.reload();
@@ -351,7 +362,10 @@ export function usePiBridge() {
     if (connection !== "connected") return;
     let active = true;
     void get<PluginManagementView>("/api/plugin-management").then(view => {
-      if (active) setDisabledPlugins(view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id));
+      if (!active) return;
+      const nextDisabled = view.items.filter(plugin => !plugin.enabled).map(plugin => plugin.id);
+      disabledPluginsRef.current = nextDisabled;
+      setDisabledPlugins(previous => previous.length === nextDisabled.length && previous.every((id, index) => id === nextDisabled[index]) ? previous : nextDisabled);
     }).catch(() => { /* Catalog loading reports management availability separately. */ });
     return () => { active = false; };
   }, [connection]);

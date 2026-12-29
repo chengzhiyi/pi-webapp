@@ -64,6 +64,7 @@ export class HostedPluginIntegration {
   private readonly options: HostedIntegrationOptions;
   private readonly trusted: Map<string, HostedPluginPolicy>;
   private readonly devWatcher?: HostedDevWatcher;
+  private commitNotifyCount = 0;
   constructor(options: HostedIntegrationOptions) {
     this.options = options;
     this.trusted = new Map(options.policies ?? DEFAULT_POLICIES);
@@ -140,6 +141,7 @@ export class HostedPluginIntegration {
           } else this.documents.delete(id);
           this.adapter.change(id, descriptors);
           await this.coordinator(id).committed(active);
+          this.commitNotifyCount += 1;
           options.changed?.();
           this.recovery.delete(id);
         } catch (error) {
@@ -711,6 +713,7 @@ export class HostedPluginIntegration {
     let shouldNotify = true;
     let shouldInvalidateDev = true;
     try { await this.enqueue(async () => {
+      const commitNotifyBefore = this.commitNotifyCount;
       if (input.operation === "register-external") {
         if ((this.options.catalog ?? OFFICIAL_PLUGINS).some(item => item.id === input.pluginId)) {
           throw new HostedPluginError("invalid_operation", "Plugin is already in the official catalog");
@@ -735,6 +738,7 @@ export class HostedPluginIntegration {
         this.views.get(input.pluginId)?.dispose();
         this.views.delete(input.pluginId);
         this.manager.unregisterPlugin(input.pluginId);
+        if (this.commitNotifyCount > commitNotifyBefore) shouldNotify = false;
         return;
       }
       const view = this.coordinator(input.pluginId);
@@ -753,6 +757,9 @@ export class HostedPluginIntegration {
         const targetVersion = input.targetVersion ?? input.version;
         const result = await this.manager.manage(input.pluginId, input.operation as Exclude<HostedManageInput["operation"], "policy" | "cancel-download" | "register-external" | "remove-external" | "check-all">, targetVersion, download?.abort.signal);
         if (this.recovery.has(input.pluginId) || result && typeof result === "object" && "reconnectRequired" in result && result.reconnectRequired) throw new HostedPluginError("reconnect_required", "Runtime committed but publication failed; explicit recovery required", { status: 503 });
+        if (this.commitNotifyCount > commitNotifyBefore) {
+          shouldNotify = false;
+        }
         if (input.operation === "retry" && result && typeof result === "object" && "pending" in result && result.pending === true) {
           shouldNotify = false;
           shouldInvalidateDev = false;
