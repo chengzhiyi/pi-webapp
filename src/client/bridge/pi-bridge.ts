@@ -235,6 +235,7 @@ export function usePiBridge() {
   const [directoryPickerKind, setDirectoryPickerKind] = useState<DirectoryPickerKind | null>(null);
   const [disabledPlugins, setDisabledPlugins] = useState<string[]>([]);
   const [pluginGeneration, setPluginGeneration] = useState(0);
+  const [hostedPluginGeneration, setHostedPluginGeneration] = useState(0);
 
   useEffect(() => {
     if (!token) {
@@ -315,7 +316,7 @@ export function usePiBridge() {
           if (!event.errorId && !event.errorReported && event.errorCode !== "validation_error") reportError(new Error("Agent response failed"), { stage: "agent", code: "agent_failed", requestId: event.requestId, operationId: event.operationId });
           breadcrumb("agent_error", { errorId: event.errorId, requestId: event.requestId, operationId: event.operationId });
         }
-        if (event.type === "hosted_plugins_changed") setPluginGeneration(value => value + 1);
+        if (event.type === "hosted_plugins_changed") setHostedPluginGeneration(value => value + 1);
         if (event.type === "session_activity" && typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("pi:session-activity", { detail: event.event }));
         }
@@ -459,7 +460,7 @@ export function usePiBridge() {
       const result = await post("/api/directory/create", { sessionId: session.sessionId, path, name });
       return result.path;
     },
-    disabledPlugins, pluginGeneration,
+    disabledPlugins, pluginGeneration, hostedPluginGeneration,
     getPluginManagement: (signal?: AbortSignal) => get<PluginManagementView>("/api/plugin-management", signal),
     async togglePlugin(input: PluginToggle): Promise<PluginManagementView> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));

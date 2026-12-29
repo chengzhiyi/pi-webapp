@@ -371,3 +371,136 @@ test("HostedDevWatcher.idle(timeoutMs) bounds waiting on a stalled dev poll", as
   await watcher.idle(60);
   assert.ok(Date.now() - started < 1000, "bounded idle() must not hang shutdown forever");
 });
+
+test("HostedDevWatcher does not churn status file or notify on no-op pending retries", async t => {
+  const root = await tmp(t), dir = await pluginDir(root);
+  const sources = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: dir }, configPath: join(root, "none.json") });
+  let parked = true;
+  let changedCalls = 0;
+  const switcher: DevSwitcher = {
+    update: async id => ({ plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "pending", version: "0.1.0", pendingVersion: "0.1.9" }] }),
+    retry: async id => parked
+      ? { plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "pending", version: "0.1.0", pendingVersion: "0.1.9" }] }
+      : { plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "active", version: "0.1.9" }] },
+  };
+  const statusPath = join(root, "status", "hosted-dev-status.json");
+  const watcher = new HostedDevWatcher({ sources, switcher, statusPath, log: () => {}, changed: () => { changedCalls += 1; } });
+  await watcher.tick();
+  await watcher.tick();
+  assert.equal(watcher.info().sources[0]!.state, "pending");
+  const firstStatusRaw = await readFile(statusPath, "utf8");
+  const changedAfterParked = changedCalls;
+
+  await new Promise(resolve => setTimeout(resolve, 15));
+  await watcher.tick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  await watcher.tick();
+
+  assert.equal(await readFile(statusPath, "utf8"), firstStatusRaw, "no-op pending retries must not rewrite hosted-dev-status.json");
+  assert.equal(changedCalls, changedAfterParked, "no-op pending retries must not re-fire changed()");
+
+  parked = false;
+  await watcher.tick();
+  assert.equal(watcher.info().sources[0]!.state, "synced");
+  assert.equal(JSON.parse(await readFile(statusPath, "utf8")).plugins[DEV_ID].state, "synced");
+  assert.ok(changedCalls > changedAfterParked, "landing the pending update must notify listeners");
+});
+
+test("HostedPluginIntegration no-op pending retry does not broadcast hosted_plugins_changed", async t => {
+  const root = await tmp(t, false), workerEntry = join(root, "worker.mjs"), dir = await pluginDir(root);
+  await build({
+    entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname],
+    outfile: workerEntry,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+  const sources = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: dir }, configPath: join(root, "none.json") });
+  let changedCalls = 0;
+  const integration = new HostedPluginIntegration({
+    root: join(root, "hosted"),
+    hostVersion: "0.1.39",
+    workerEntry,
+    ownerId: "o",
+    catalog: [...OFFICIAL_PLUGINS, ...sources.catalog],
+    policies: new Map([...DEFAULT_POLICIES, ...sources.policies]),
+    devRoots: sources.roots,
+    devArchives: sources.archives,
+    changed: () => { changedCalls += 1; },
+    capabilities: { secrets: new MemorySecretStore(), resolve: async () => [], fetch: (async () => new Response("{}")) as unknown as typeof fetch },
+    scheduledScope: () => ({ cwd: root, workspaceId: "w", sessionId: "scheduler" }),
+    scheduleTimers: { setInterval: () => 1, clearInterval: () => {} },
+    resolveSession: id => id === "chat" ? { cwd: root, workspaceId: "w", sessionId: "chat" } : null,
+  });
+  let registeredView: { token: string; generation: number } | undefined;
+  t.after(async () => {
+    if (registeredView) {
+      await integration.handlers.views({
+        operation: "discard",
+        pluginId: DEV_ID,
+        sessionId: "chat",
+        generation: registeredView.generation,
+        mountId: "tasks:doc-1",
+        viewToken: registeredView.token,
+        confirmation: "discard-unconfirmed-edits",
+      }).catch(() => {});
+    }
+    integration.adapter.thaw();
+    await integration.shutdown();
+    await rm(root, { recursive: true, force: true });
+  });
+  await integration.start();
+  await integration.handlers.manage({ pluginId: DEV_ID, operation: "install" } as never);
+  await integration.handlers.manage({ pluginId: DEV_ID, operation: "enable" } as never);
+  const initialCard = (await integration.inventory()).plugins.find(p => p.pluginId === DEV_ID)!;
+  assert.equal(initialCard.phase, "active");
+
+  // Registering an authoring workspace view starts conservatively dirty=true, busy=true,
+  // which blocks immediate reopen switches so update parks as pending.
+  const registered = await integration.handlers.views({
+    operation: "register",
+    pluginId: DEV_ID,
+    sessionId: "chat",
+    generation: initialCard.generation!,
+    mountId: "tasks:doc-1",
+    kind: "workspace",
+  }) as { viewToken: string };
+  registeredView = { token: registered.viewToken, generation: initialCard.generation! };
+  await writeDist(dir, "two");
+  const parkedCatalog = await integration.handlers.manage({ pluginId: DEV_ID, operation: "update", reopenEditors: true } as never) as { plugins: Array<{ pluginId: string; version?: string; pendingVersion?: string }> };
+  const parkedCard = parkedCatalog.plugins.find(p => p.pluginId === DEV_ID)!;
+  assert.ok(parkedCard.pendingVersion, "update should park while the workspace view is busy");
+
+  const changedAfterPark = changedCalls;
+  const retry1 = await integration.handlers.manage({ pluginId: DEV_ID, operation: "retry", reopenEditors: true } as never) as { plugins: Array<{ pluginId: string; pendingVersion?: string }> };
+  assert.equal(retry1.plugins.find(p => p.pluginId === DEV_ID)!.pendingVersion, parkedCard.pendingVersion);
+  const retry2 = await integration.handlers.manage({ pluginId: DEV_ID, operation: "retry", reopenEditors: true } as never) as { plugins: Array<{ pluginId: string; pendingVersion?: string }> };
+  assert.equal(retry2.plugins.find(p => p.pluginId === DEV_ID)!.pendingVersion, parkedCard.pendingVersion);
+  assert.equal(changedCalls, changedAfterPark, "no-op pending retry must not broadcast hosted_plugins_changed");
+
+  // Once the view clears busy and acknowledges freeze, retry lands and notifies listeners.
+  await integration.handlers.views({
+    operation: "change",
+    pluginId: DEV_ID,
+    sessionId: "chat",
+    generation: initialCard.generation!,
+    mountId: "tasks:doc-1",
+    viewToken: registered.viewToken,
+    dirty: false,
+    busy: false,
+  });
+  await integration.handlers.views({
+    operation: "close",
+    pluginId: DEV_ID,
+    sessionId: "chat",
+    generation: initialCard.generation!,
+    mountId: "tasks:doc-1",
+    viewToken: registered.viewToken,
+  });
+  const landed = await integration.handlers.manage({ pluginId: DEV_ID, operation: "retry", reopenEditors: true } as never) as { plugins: Array<{ pluginId: string; version?: string; pendingVersion?: string }> };
+  const landedCard = landed.plugins.find(p => p.pluginId === DEV_ID)!;
+  assert.equal(landedCard.pendingVersion, undefined);
+  assert.equal(landedCard.version, parkedCard.pendingVersion);
+  assert.ok(changedCalls > changedAfterPark, "landing a pending retry must broadcast hosted_plugins_changed");
+});

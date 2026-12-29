@@ -256,3 +256,102 @@ test("Plugin page does not double-fetch hosted catalog on mount and never leaks 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("hosted_plugins_changed refreshes hosted plugins without reloading v1 web plugins or plugin management", async ({ page }) => {
+  test.setTimeout(45_000);
+  const root = await mkdtemp(join(tmpdir(), "pi-hosted-gen-isolation-"));
+  const workerEntry = join(root, "worker.mjs");
+  await build({
+    entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname],
+    outfile: workerEntry,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+  const integration = new HostedPluginIntegration({
+    root: join(root, "hosted"),
+    hostVersion: "0.1.68",
+    workerEntry,
+    ownerId: "local-test",
+    resolveSession: () => null,
+    fetch: (async url => {
+      if (String(url).endsWith("catalog.json")) {
+        return Response.json({ schemaVersion: 1, keyword: "pi-webapp-plugin", generatedAt: "2026-12-28T10:00:00.000Z", plugins: [] });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  let bridge: Bridge | undefined;
+  try {
+    await integration.start();
+    const { host } = terminalHost(root);
+    host.hosted = integration.handlers;
+    bridge = await startBridge(host, new URL("../../web/dist", import.meta.url).pathname, new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }), { pluginSettingsFile: join(root, "plugins.json") });
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+
+    const bootstrapPlugins = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/plugins" && response.status() === 200,
+    );
+    const bootstrapHosted = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+    );
+    const bootstrapManagement = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/plugin-management" && response.status() === 200,
+    );
+    await page.goto(bridge.url);
+    await Promise.all([bootstrapPlugins, bootstrapHosted, bootstrapManagement]);
+    await expect(page.getByRole("button", { name: "插件", exact: true })).toBeVisible();
+
+    let v1PluginRequests = 0;
+    let managementRequests = 0;
+    let hostedRequests = 0;
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === "/api/plugins") v1PluginRequests += 1;
+      else if (pathname === "/api/plugin-management") managementRequests += 1;
+      else if (pathname === "/api/hosted-plugins") hostedRequests += 1;
+    });
+
+    // Repeated hosted_plugins_changed events must refresh hosted catalog only, never tear down/reload v1 plugins.
+    for (let i = 0; i < 2; i += 1) {
+      const nextHosted = page.waitForResponse(
+        response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+      );
+      bridge.publish({ type: "hosted_plugins_changed" });
+      await nextHosted;
+    }
+    expect(hostedRequests).toBe(2);
+    expect(v1PluginRequests).toBe(0);
+    expect(managementRequests).toBe(0);
+
+    // Open Plugins page and verify hosted_plugins_changed does not refetch /api/plugin-management either.
+    const openManagement = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/plugin-management" && response.status() === 200,
+    );
+    const openHosted = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+    );
+    await page.getByRole("button", { name: "插件", exact: true }).click();
+    await Promise.all([openManagement, openHosted]);
+    const managementBeforeEvent = managementRequests;
+    const hostedBeforeEvent = hostedRequests;
+
+    const hostedAfterEvent = page.waitForResponse(
+      response => new URL(response.url()).pathname === "/api/hosted-plugins" && response.status() === 200,
+    );
+    bridge.publish({ type: "hosted_plugins_changed" });
+    await hostedAfterEvent;
+    await page.waitForTimeout(150);
+
+    expect(hostedRequests).toBeGreaterThan(hostedBeforeEvent);
+    expect(v1PluginRequests).toBe(0);
+    expect(managementRequests).toBe(managementBeforeEvent);
+  } finally {
+    await page.close();
+    await bridge?.close();
+    await integration.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

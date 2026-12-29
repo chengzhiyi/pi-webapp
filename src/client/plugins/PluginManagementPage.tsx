@@ -17,6 +17,7 @@ interface Props {
   togglePlugin(input: PluginToggle): Promise<PluginManagementView>;
   initialHostedCards?: readonly HostedPluginCard[];
   generation?: number;
+  hostedGeneration?: number;
   recovery?: ReactNode;
 }
 /** Prompt glyph for the terminal plugin, drawn in the tile's accent colour. */
@@ -24,7 +25,7 @@ function TerminalGlyph({ size }: { size: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5" /><path d="M13 17h6" /></svg>;
 }
 /** Unified 2-tab minimalist card layout for Installed (hosted + built-in) and Discover (official + community). */
-export function PluginManagementPage({ getPluginManagement, togglePlugin, initialHostedCards, generation = 0, recovery }: Props) {
+export function PluginManagementPage({ getPluginManagement, togglePlugin, initialHostedCards, generation = 0, hostedGeneration = generation, recovery }: Props) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
   const localized = (value: string | { zh: string; en: string }) => typeof value === "string" ? value : value[locale];
@@ -192,7 +193,7 @@ export function PluginManagementPage({ getPluginManagement, togglePlugin, initia
       locale={locale}
       tab={tab}
       initialCards={initialHostedCards}
-      generation={generation}
+      generation={hostedGeneration}
       reload={hostedReload}
       query={query}
       selectedId={hostedSelected?.id ?? null}
