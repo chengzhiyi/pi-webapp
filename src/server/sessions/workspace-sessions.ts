@@ -3,7 +3,7 @@ import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
 import { attachMessageTiming, MessageTimingTracker } from "./message-timing.ts";
 import { projectSessionTree } from "./tree.ts";
@@ -464,28 +464,57 @@ export class WorkspaceSessions {
     const { catalog, resolvedExtensions } = await this.discoverCatalog(cwd, trusted);
     const bus = createEventBus();
     const runtimePaths = await sessionRuntimePaths(cwd, catalog.extensionRoots, trusted, resolvedExtensions);
+    const configuredPaths = new Set<string>();
+    for (const extPath of runtimePaths.configuredPaths) {
+      configuredPaths.add(extPath);
+      configuredPaths.add(resolve(extPath));
+    }
+    const isConfiguredExtension = (extPath: string) => configuredPaths.has(extPath) || configuredPaths.has(resolve(extPath));
     const extraFactories: InlineExtension[] = [
       ...(detachedOwner ? [] : [createGitCoAuthorExtension()]),
       ...(this.hosted ? [this.hosted.adapter.extension(this.hosted.scope(cwd, manager.getSessionId()))] : []),
     ];
-    const prepared = await this.extensionCache.prepare(runtimePaths.paths, extraFactories);
-    const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir: getAgentDir(),
-      noExtensions: true,
-      additionalExtensionPaths: prepared.additionalExtensionPaths,
-      eventBus: bus,
-      extensionFactories: prepared.extensionFactories,
-      extensionsOverride: prepared.extensionsOverride,
-    });
+    const loadResources = async () => {
+      const prepared = await this.extensionCache.prepare(runtimePaths.paths, extraFactories);
+      const loader = new DefaultResourceLoader({
+        cwd,
+        agentDir: getAgentDir(),
+        noExtensions: true,
+        additionalExtensionPaths: prepared.additionalExtensionPaths,
+        eventBus: bus,
+        extensionFactories: prepared.extensionFactories,
+        extensionsOverride: prepared.extensionsOverride,
+      });
+      await loader.reload();
+      return { loader, prepared };
+    };
     let candidate: WorkspaceRuntime | null = null;
     try {
-      const [, modelRuntime] = await Promise.all([
-        resourceLoader.reload(),
+      const [initial, modelRuntime] = await Promise.all([
+        loadResources(),
         this.getModelRuntime(cwd, trusted),
       ]);
+      let resourceLoader = initial.loader;
+      const failedCachedPaths = [
+        ...new Set(
+          resourceLoader
+            .getExtensions()
+            .errors.map(item => item.path)
+            .filter(extPath => initial.prepared.cachedPaths.has(extPath)),
+        ),
+      ];
+      if (failedCachedPaths.length > 0) {
+        await Promise.all(failedCachedPaths.map(extPath => this.extensionCache.markUncacheable(extPath)));
+        this.hosted?.adapter.releasePending(manager.getSessionId());
+        bus.clear();
+        resourceLoader = (await loadResources()).loader;
+      }
       const loadErrors = resourceLoader.getExtensions().errors;
-      if (loadErrors.length) throw new Error(loadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
+      const fatalLoadErrors = loadErrors.filter(item => !isConfiguredExtension(item.path));
+      if (fatalLoadErrors.length) throw new Error(fatalLoadErrors.map(item => `${item.path}: ${item.error}`).join("; "));
+      for (const item of loadErrors) {
+        console.error(`extension=${item.path} session=${manager.getSessionId()} stage=load: ${item.error}`);
+      }
       const projection = manager.buildSessionProjection();
       const hasHistory = projection.messages.length > 0;
       const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: trusted });
@@ -691,7 +720,7 @@ export class WorkspaceSessions {
       const startupErrors: string[] = [];
       let initializing = true;
       await session.bindExtensions({ mode: "print", shutdownHandler: () => {}, onError: error => {
-        if (initializing) startupErrors.push(error.error);
+        if (initializing && !isConfiguredExtension(error.extensionPath)) startupErrors.push(error.error);
         this.diagnostic(runtime, catalog.plugins.find(plugin => error.extensionPath.startsWith(plugin.root + "/"))?.id ?? error.extensionPath, error.event ?? "runtime", error.error);
       } });
       initializing = false;
