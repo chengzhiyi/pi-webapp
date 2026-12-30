@@ -12,6 +12,14 @@ export interface BrowserPerfObserverOptions {
   warningCooldownMs?: number;
 }
 
+interface RecordedLongTask {
+  startTime: number;
+  endTime: number;
+  duration: number;
+}
+
+const SUSPEND_WALL_DRIFT_MS = 2_000;
+
 /**
  * Lightweight browser performance observer.
  * Captures high-signal UI stalls (Long Tasks / burst TBT), slow cold boots, and localStorage bloat,
@@ -23,13 +31,15 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
     return () => {};
   }
 
-  const longTaskWarnMs = options.longTaskWarnMs ?? 500;
+  const longTaskWarnMs = options.longTaskWarnMs ?? 350;
   const tbtWindowMs = options.tbtWindowMs ?? 5_000;
-  const tbtWarnMs = options.tbtWarnMs ?? 1_000;
+  const tbtWarnMs = options.tbtWarnMs ?? 600;
   const startupGraceMs = options.startupGraceMs ?? 5_000;
   const bootWarnMs = options.bootWarnMs ?? 3_000;
   const storageKeyWarnCount = options.storageKeyWarnCount ?? 300;
   const warningCooldownMs = options.warningCooldownMs ?? 10 * 60 * 1000;
+
+  const isDocumentVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
 
   const lastReported = new Map<string, number>();
   const emit = (perfKind: string, message: string, fields: DiagnosticFields) => {
@@ -46,19 +56,36 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
   };
 
   let observer: PerformanceObserver | null = null;
-  const recentLongTasks: Array<{ at: number; blockingMs: number }> = [];
-  let lastResumedAt = 0;
-  const hasDocument = typeof document !== "undefined";
-  const onVisibilityChange = () => {
-    if (!hasDocument) return;
-    if (document.visibilityState === "hidden") {
-      recentLongTasks.length = 0;
-    } else if (document.visibilityState === "visible") {
-      lastResumedAt = typeof performance.now === "function" ? performance.now() : 0;
-    }
+  const recentLongTasks: RecordedLongTask[] = [];
+  let visibleSincePerfMs = isDocumentVisible() ? 0 : Number.POSITIVE_INFINITY;
+  let lastWallMs = Date.now();
+  let lastPerfMs = performance.now();
+
+  const markHidden = () => {
+    recentLongTasks.length = 0;
+    visibleSincePerfMs = Number.POSITIVE_INFINITY;
   };
-  if (hasDocument && typeof document.addEventListener === "function") {
+  const markVisible = () => {
+    recentLongTasks.length = 0;
+    lastWallMs = Date.now();
+    lastPerfMs = performance.now();
+    visibleSincePerfMs = lastPerfMs;
+  };
+  const onVisibilityChange = () => {
+    if (isDocumentVisible()) markVisible();
+    else markHidden();
+  };
+
+  const hasDocumentEvents = typeof document !== "undefined" && typeof document.addEventListener === "function";
+  const hasWindowEvents = typeof window.addEventListener === "function";
+  if (hasDocumentEvents) {
     document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("freeze", markHidden);
+    document.addEventListener("resume", markVisible);
+  }
+  if (hasWindowEvents) {
+    window.addEventListener("pagehide", markHidden);
+    window.addEventListener("pageshow", markVisible);
   }
 
   if (typeof PerformanceObserver !== "undefined") {
@@ -68,40 +95,82 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
     if (supported.includes("longtask")) {
       try {
         observer = new PerformanceObserver((list) => {
-          if (hasDocument && document.visibilityState === "hidden") {
+          const nowWall = Date.now();
+          const nowPerf = performance.now();
+          const wallDelta = nowWall - lastWallMs;
+          const perfDelta = nowPerf - lastPerfMs;
+          lastWallMs = nowWall;
+          lastPerfMs = nowPerf;
+
+          if (!isDocumentVisible()) {
             recentLongTasks.length = 0;
             return;
           }
-          const now = Date.now();
-          let maxTaskMs = 0;
+          if (wallDelta - perfDelta > SUSPEND_WALL_DRIFT_MS) {
+            // System sleep / process suspension while the tab stayed visible; ignore wake-up flush.
+            recentLongTasks.length = 0;
+            visibleSincePerfMs = nowPerf;
+            return;
+          }
+
+          const validEntries: RecordedLongTask[] = [];
+          let maxEntryEnd = nowPerf;
           for (const entry of list.getEntries()) {
             const duration = entry.duration;
-            if (!Number.isFinite(duration) || duration <= 50) continue;
             const startTime = entry.startTime;
-            if (Number.isFinite(startTime) && (startTime < startupGraceMs || startTime < lastResumedAt)) {
-              continue;
-            }
-            if (duration > maxTaskMs) maxTaskMs = duration;
-            recentLongTasks.push({ at: now, blockingMs: duration - 50 });
+            if (!Number.isFinite(duration) || duration <= 50 || !Number.isFinite(startTime) || startTime < 0) continue;
+            if (startTime < startupGraceMs || startTime < visibleSincePerfMs) continue;
+            const endTime = startTime + duration;
+            if (endTime > maxEntryEnd) maxEntryEnd = endTime;
+            validEntries.push({ startTime, endTime, duration });
           }
-          if (maxTaskMs === 0) return;
+          if (validEntries.length === 0) return;
 
-          const cutoff = now - tbtWindowMs;
-          while (recentLongTasks.length > 0 && recentLongTasks[0]!.at < cutoff) {
-            recentLongTasks.shift();
+          const windowEnd = maxEntryEnd;
+          const windowStart = windowEnd - tbtWindowMs;
+          let maxTaskMs = 0;
+          for (const item of validEntries) {
+            if (item.endTime <= windowStart) continue;
+            if (item.duration > maxTaskMs) maxTaskMs = item.duration;
+            recentLongTasks.push(item);
           }
-          let tbtMs = 0;
-          for (const item of recentLongTasks) tbtMs += item.blockingMs;
+
+          let writeIdx = 0;
+          for (let i = 0; i < recentLongTasks.length; i++) {
+            const item = recentLongTasks[i]!;
+            if (item.endTime > windowStart) {
+              recentLongTasks[writeIdx++] = item;
+            }
+          }
+          recentLongTasks.length = writeIdx;
+          if (recentLongTasks.length === 0) return;
+
+          let totalTbtMs = 0;
+          let burstTbtMs = 0;
+          let burstCount = 0;
+          for (const item of recentLongTasks) {
+            const blockStart = Math.max(item.startTime + 50, windowStart);
+            const blockEnd = Math.min(item.endTime, windowEnd);
+            if (blockEnd <= blockStart) continue;
+            const blockingMs = blockEnd - blockStart;
+            totalTbtMs += blockingMs;
+            if (item.duration < longTaskWarnMs) {
+              burstTbtMs += blockingMs;
+              burstCount++;
+            }
+          }
+          const clampedTotalTbtMs = Math.min(tbtWindowMs, totalTbtMs);
+          const clampedBurstTbtMs = Math.min(tbtWindowMs, burstTbtMs);
 
           if (maxTaskMs >= longTaskWarnMs) {
             emit("long_task", "Browser main-thread long task exceeded threshold", {
               longTaskMs: Math.round(maxTaskMs),
-              tbtMs: Math.round(tbtMs),
+              tbtMs: Math.round(clampedTotalTbtMs),
             });
-          } else if (tbtMs >= tbtWarnMs) {
+          } else if (burstCount >= 2 && clampedBurstTbtMs >= tbtWarnMs) {
             emit("long_task_burst", "Browser main-thread blocking burst exceeded threshold", {
-              tbtMs: Math.round(tbtMs),
-              repeats: recentLongTasks.length,
+              tbtMs: Math.round(clampedBurstTbtMs),
+              repeats: burstCount,
             });
           }
         });
@@ -150,8 +219,14 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
   return () => {
     globalThis.clearTimeout(bootTimer);
     globalThis.clearInterval(storageTimer);
-    if (hasDocument && typeof document.removeEventListener === "function") {
+    if (hasDocumentEvents) {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("freeze", markHidden);
+      document.removeEventListener("resume", markVisible);
+    }
+    if (hasWindowEvents) {
+      window.removeEventListener("pagehide", markHidden);
+      window.removeEventListener("pageshow", markVisible);
     }
     try {
       observer?.disconnect();
