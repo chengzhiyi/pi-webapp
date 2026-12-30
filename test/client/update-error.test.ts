@@ -15,6 +15,7 @@ test("busy update errors are localized without changing the Chinese original", (
   assert.equal(updateErrorMessage(cause, "en", "install"), "Wait for the current reply to finish before updating.");
   assert.equal(updateErrorMessage(cause, "zh", "install"), "请等待当前回复结束后再升级");
   assert.equal(updateErrorMessage(new HttpError("请等待所有聊天任务结束后再升级", 409), "en", "install"), "Wait for all chat tasks to finish before updating.");
+  assert.equal(updateErrorMessage(new HttpError("插件操作正在进行，请完成后再升级", 409), "en", "install"), "A plugin operation is in progress. Wait for it to finish before updating.");
 });
 
 test("other update errors keep their useful detail", () => {

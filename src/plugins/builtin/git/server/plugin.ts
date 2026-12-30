@@ -10,6 +10,7 @@ import { opaqueError } from "#contracts/telemetry.ts";
 
 export const gitPlugin: ServerPlugin = {
   metadata, routes: workspaceGitRoutes,
+  nonBlockingRoutes: workspaceGitRoutes.filter(route => !route.endsWith("/write")),
   coordinateStart: (cwd, operation) => withGitWorktreeLease(cwd, operation, true),
   requestFailure: error => error instanceof WorkspaceGitError ? { status: error.status, body: { error: error.message, errorCode: "validation_error", reason: error.reason } } : null,
   async handle({ path, body, snapshot, sessionMeta, busyWorkspaces, json }) {

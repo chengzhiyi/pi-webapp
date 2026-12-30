@@ -979,6 +979,7 @@ export function createHubPlugin(options?: HubPluginOptions): ServerPlugin {
   return {
     metadata,
     routes: HUB_ACTIONS.map((action) => `${HUB_ROUTE_PREFIX}/${action}`),
+    nonBlockingRoutes: [`${HUB_ROUTE_PREFIX}/status`],
     handle: (context) => controller.handle(context),
     disable: () => controller.disable(),
     close: () => controller.close(),
