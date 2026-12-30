@@ -2013,7 +2013,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     url: `${origin}/#${tokenText}`,
     publish(event) {
       if (event.type === "snapshot") remember(event.session);
-      if (event.type === "error" && !event.errorCode) event = { ...event, errorCode: "unexpected_error", errorId: telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }) };
+      if (event.type === "error" && !event.errorCode) {
+        const errorId = event.errorId ?? (event.errorReported ? undefined : telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }));
+        event = { ...event, errorCode: "unexpected_error", ...(errorId ? { errorId } : {}) };
+      }
       if (event.type === "error") event = { ...event, errorReported: event.errorReported ?? telemetry.enabled };
       if (event.type === "snapshot") for (const [id, attachment] of attachments) if (attachment.sessionId !== event.session.sessionId) attachments.delete(id);
       streams.publish(event);
