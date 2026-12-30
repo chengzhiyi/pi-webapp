@@ -611,6 +611,7 @@ const expectedMessages = new Set([
   "当前页面无法自动重启 Pi",
   "已在桌面菜单中暂停自动更新，当前保留本地内置业务包",
   "当前桌面应用不支持业务包在线更新，请先安装新版桌面应用",
+  "下载完成；当前聊天仍在运行，请结束任务后再升级",
 ]);
 
 const BROWSER_EXTENSION_SCHEME_RE = /(?:^|[\s(@])(?:chrome|moz|safari|safari-web|ms-browser)-extension:/i;

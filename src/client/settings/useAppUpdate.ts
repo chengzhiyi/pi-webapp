@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { UpdateStatus, UpdateChannel, UpdateRequest } from "#client/bridge/pi-bridge.ts";
 import { HttpError } from "#client/bridge/http-error.ts";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
-import { updateErrorMessage } from "./update-error.ts";
+import { isDeferredUpdateError, updateErrorMessage } from "./update-error.ts";
 import { markPageUnloading, reportError } from "#client/app/telemetry/telemetry.ts";
 
 export interface AppUpdateActions {
@@ -24,6 +24,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
   const [restartTimedOut, setRestartTimedOut] = useState(false);
   const [error, setError] = useState("");
   const [errorKind, setErrorKind] = useState<"check" | "install" | null>(null);
+  const [errorTone, setErrorTone] = useState<"info" | "error">("error");
   const installLock = useRef(false);
   const cancelLock = useRef(false);
   const checkSequence = useRef(0);
@@ -38,8 +39,8 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
     };
   }, []);
 
-  const clearError = () => { setError(""); setErrorKind(null); };
-  const recordError = (message: string, kind: "check" | "install") => { setError(message); setErrorKind(kind); };
+  const clearError = () => { setError(""); setErrorKind(null); setErrorTone("error"); };
+  const recordError = (message: string, kind: "check" | "install", tone: "info" | "error" = "error") => { setError(message); setErrorKind(kind); setErrorTone(tone); };
 
   const check = async () => {
     const sequence = ++checkSequence.current;
@@ -150,7 +151,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       if (mounted.current) setTargetVersion(result.version);
     }
     catch (cause) {
-      if (mounted.current) recordError(updateErrorMessage(cause, locale, "install"), "install");
+      if (mounted.current) recordError(updateErrorMessage(cause, locale, "install"), "install", isDeferredUpdateError(cause) ? "info" : "error");
       // A rejected checkpoint can leave recoverable staged state. Refresh status
       // without clearing the failure so its real cancellation action is visible.
       // Skip the follow-up probe when the backend already reported 503 (e.g. io_stalled)
@@ -161,5 +162,5 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
     }
     finally { installLock.current = false; if (mounted.current) setInstalling(false); }
   };
-  return { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, installError: errorKind === "install" ? error : "", check, install, changeChannel, cancel };
+  return { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, installError: errorKind === "install" ? error : "", installErrorTone: errorKind === "install" ? errorTone : "error" as const, check, install, changeChannel, cancel };
 }

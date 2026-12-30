@@ -183,3 +183,45 @@ test("background update-check failure does not show an update-failed toast outsi
     await expect(page.getByRole("region", { name: /^(应用更新|App updates)$/ }).getByRole("alert")).toContainText("npm 暂不可用");
   } finally { await bridge.close(); }
 });
+
+test("deferred 409 after download shows visible reason directly and switches action to restart-ready", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let prepared = false;
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      prepared = true;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "下载完成；当前聊天仍在运行，请结束任务后再升级",
+          reason: "update_busy_after_download",
+          errorCode: "validation_error",
+        }),
+      });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(prepared
+          ? { ...updateStatus, recovery: { version: "0.1.18", phase: "prepared", canCancel: true } }
+          : updateStatus),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "下载升级", exact: true }).click();
+
+    const toast = page.locator("[data-toast-viewport] [role='status']");
+    await expect(toast).toBeVisible();
+    await expect(toast.locator("p")).toHaveText("下载完成；当前聊天仍在运行，请结束任务后再升级");
+    await expect(toast.locator("details")).toHaveCount(0);
+    await expect(page.getByText(/升级未完成/)).toHaveCount(0);
+
+    await expect(page.getByRole("button", { name: "重启完成升级", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    await expect(page.getByRole("region", { name: "应用更新" }).getByRole("button", { name: "重启完成升级", exact: true })).toBeVisible();
+  } finally { await bridge.close(); }
+});
