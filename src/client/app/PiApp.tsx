@@ -563,26 +563,13 @@ export function PiApp() {
     }));
   }, [panel.shown, panel.snapshot.state.mode, layout.viewportWidth, pluginsOpen, !!subagent, !!resolvedRemoteTarget, showCoordination]);
   useEffect(() => { setLayout(previous => previous.rightbarFocus ? { ...previous, rightbarFocus: false } : previous); }, [bridge.session?.sessionId]);
+  const hasConversationActivity = (bridge.session?.messages.length ?? 0) > 0 || Boolean(bridge.streaming);
   useEffect(() => {
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let idleId: number | undefined;
-    // Defer speculative Markdown chunk warmup past initial boot fetches so blank
-    // sessions do not stall startup; non-empty sessions still load it on demand via Suspense.
-    const timer = window.setTimeout(() => {
-      if (typeof idleWindow.requestIdleCallback === "function") {
-        idleId = idleWindow.requestIdleCallback(() => { void loadMarkdownText(); }, { timeout: 2_000 });
-      } else {
-        void loadMarkdownText();
-      }
-    }, 1_500);
-    return () => {
-      window.clearTimeout(timer);
-      if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
-    };
-  }, []);
+    // Only preload the heavy Markdown chunk when the session actually has conversation
+    // activity (or on prompt send below), keeping blank-session cold boot and idle
+    // workspaces free of unsolicited chunk evaluation and <head> stylesheet injection.
+    if (hasConversationActivity) void loadMarkdownText();
+  }, [hasConversationActivity]);
   // The floating composer stands in for the conversation whenever the workspace covers it.
   const [floatingHost, setFloatingHost] = useState<HTMLDivElement | null>(null);
   const [floatingPanel, setFloatingPanel] = useState<HTMLElement | null>(null);
@@ -617,6 +604,7 @@ export function PiApp() {
     </MarkdownDelegateProvider>
   ), [markdownLabels]);
   const send: typeof bridge.send = async (...args) => {
+    void loadMarkdownText();
     const sessionId = bridge.session?.sessionId;
     setPreSendError("");
     try {
