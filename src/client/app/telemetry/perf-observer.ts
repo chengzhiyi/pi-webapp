@@ -5,6 +5,8 @@ export interface BrowserPerfObserverOptions {
   longTaskWarnMs?: number;
   tbtWindowMs?: number;
   tbtWarnMs?: number;
+  /** Ignore cold-boot long tasks before this navigation timestamp (covered by slow_boot). */
+  startupGraceMs?: number;
   bootWarnMs?: number;
   storageKeyWarnCount?: number;
   warningCooldownMs?: number;
@@ -29,9 +31,10 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
     return () => {};
   }
 
-  const longTaskWarnMs = options.longTaskWarnMs ?? 250;
+  const longTaskWarnMs = options.longTaskWarnMs ?? 350;
   const tbtWindowMs = options.tbtWindowMs ?? 5_000;
   const tbtWarnMs = options.tbtWarnMs ?? 600;
+  const startupGraceMs = options.startupGraceMs ?? 5_000;
   const bootWarnMs = options.bootWarnMs ?? 3_000;
   const storageKeyWarnCount = options.storageKeyWarnCount ?? 300;
   const warningCooldownMs = options.warningCooldownMs ?? 10 * 60 * 1000;
@@ -116,7 +119,7 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
             const duration = entry.duration;
             const startTime = entry.startTime;
             if (!Number.isFinite(duration) || duration <= 50 || !Number.isFinite(startTime) || startTime < 0) continue;
-            if (startTime < visibleSincePerfMs) continue;
+            if (startTime < startupGraceMs || startTime < visibleSincePerfMs) continue;
             const endTime = startTime + duration;
             if (endTime > maxEntryEnd) maxEntryEnd = endTime;
             validEntries.push({ startTime, endTime, duration });
@@ -171,7 +174,7 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
             });
           }
         });
-        observer.observe({ type: "longtask", buffered: true });
+        observer.observe({ type: "longtask" });
       } catch {
         observer = null;
       }

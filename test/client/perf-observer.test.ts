@@ -9,6 +9,7 @@ interface SyntheticLongTask {
 }
 
 interface PerfObserverHarness {
+  observeOptions: Array<{ type: string; buffered?: boolean }>;
   reports: Array<{ message: string; context: DiagnosticFields }>;
   setVisibility: (state: "visible" | "hidden") => void;
   advance: (ms: number) => void;
@@ -26,6 +27,7 @@ function createPerfObserverHarness(options: {
   longTaskWarnMs?: number;
   tbtWindowMs?: number;
   tbtWarnMs?: number;
+  startupGraceMs?: number;
   warningCooldownMs?: number;
 } = {}): PerfObserverHarness {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -46,13 +48,15 @@ function createPerfObserverHarness(options: {
   let wallNowMs = options.initialWallMs ?? 1_700_000_010_000;
 
   let observerCallback: ((list: { getEntries: () => SyntheticLongTask[] }) => void) | null = null;
+  const observeOptions: Array<{ type: string; buffered?: boolean }> = [];
   class FakePerformanceObserver {
     static supportedEntryTypes = ["longtask"];
     private readonly cb: (list: { getEntries: () => SyntheticLongTask[] }) => void;
     constructor(cb: (list: { getEntries: () => SyntheticLongTask[] }) => void) {
       this.cb = cb;
     }
-    observe(_opts: { type: string; buffered?: boolean }): void {
+    observe(opts: { type: string; buffered?: boolean }): void {
+      observeOptions.push(opts);
       observerCallback = this.cb;
     }
     disconnect(): void {
@@ -85,6 +89,7 @@ function createPerfObserverHarness(options: {
     ...(options.longTaskWarnMs !== undefined ? { longTaskWarnMs: options.longTaskWarnMs } : {}),
     ...(options.tbtWindowMs !== undefined ? { tbtWindowMs: options.tbtWindowMs } : {}),
     ...(options.tbtWarnMs !== undefined ? { tbtWarnMs: options.tbtWarnMs } : {}),
+    ...(options.startupGraceMs !== undefined ? { startupGraceMs: options.startupGraceMs } : {}),
     ...(options.warningCooldownMs !== undefined ? { warningCooldownMs: options.warningCooldownMs } : {}),
   });
 
@@ -94,6 +99,7 @@ function createPerfObserverHarness(options: {
   };
 
   return {
+    observeOptions,
     reports,
     setVisibility(state) {
       visibilityState = state;
@@ -127,6 +133,34 @@ function createPerfObserverHarness(options: {
   };
 }
 
+test("perf-observer does not replay buffered startup entries and ignores cold-boot long tasks within startupGraceMs", () => {
+  const harness = createPerfObserverHarness({ initialPerfMs: 450, initialWallMs: 1_700_000_000_450 });
+  try {
+    assert.equal(harness.observeOptions.length, 1);
+    assert.equal(harness.observeOptions[0]?.type, "longtask");
+    assert.notEqual(
+      harness.observeOptions[0]?.buffered,
+      true,
+      "observer must not replay buffered pre-bootstrap longtask entries",
+    );
+
+    // Reproduces the Linux aarch64 cold-boot sequence (99ms + 251ms) and heavier startup chunk eval.
+    harness.emitLongTasks([
+      { startTime: 220, duration: 99 },
+      { startTime: 400, duration: 251 },
+    ]);
+    harness.advance(750);
+    harness.emitLongTasks([{ startTime: 900, duration: 620 }]);
+    assert.equal(
+      harness.reports.length,
+      0,
+      `expected zero long_task warnings during initial startup grace window, got ${JSON.stringify(harness.reports)}`,
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
 test("buffered or queued historical longtask entries outside the sliding window do not inflate tbtMs into a false long_task_burst", () => {
   const harness = createPerfObserverHarness({ initialPerfMs: 900_000, initialWallMs: 1_700_000_900_000 });
   try {
@@ -148,10 +182,10 @@ test("buffered or queued historical longtask entries outside the sliding window 
 });
 
 test("a single long_task spike does not leak into a subsequent small task to emit a spurious long_task_burst", () => {
-  const harness = createPerfObserverHarness({ initialPerfMs: 21_850, initialWallMs: 1_700_000_021_850 });
+  const harness = createPerfObserverHarness({ initialPerfMs: 26_850, initialWallMs: 1_700_000_026_850 });
   try {
-    // Single 20.8s blocking task reports long_task with windowed tbtMs bounded to tbtWindowMs (5000ms).
-    harness.emitLongTasks([{ startTime: 1_000, duration: 20_800 }]);
+    // Single 20.8s steady-state blocking task reports long_task with windowed tbtMs bounded to tbtWindowMs (5000ms).
+    harness.emitLongTasks([{ startTime: 6_000, duration: 20_800 }]);
     assert.equal(harness.reports.length, 1);
     assert.equal(harness.reports[0]?.context.perfKind, "long_task");
     assert.equal(harness.reports[0]?.context.longTaskMs, 20_800);
@@ -162,7 +196,7 @@ test("a single long_task spike does not leak into a subsequent small task to emi
 
     // One small 186ms follow-up task 100ms later must NOT trigger long_task_burst with the prior 20.8s spike.
     harness.advance(100);
-    harness.emitLongTasks([{ startTime: 21_750, duration: 186 }]);
+    harness.emitLongTasks([{ startTime: 26_750, duration: 186 }]);
     assert.equal(
       harness.reports.filter((item) => item.context.perfKind === "long_task_burst").length,
       0,
@@ -215,12 +249,19 @@ test("OS suspend wall-clock jump while tab stays visible suppresses wake-up long
   }
 });
 
-test("genuine visible main-thread blocking burst and single long task still report accurately", () => {
+test("genuine visible main-thread blocking burst and single long task still report accurately while filtering 251ms jitter", () => {
   const harness = createPerfObserverHarness({ initialPerfMs: 10_000, initialWallMs: 1_700_000_010_000 });
   try {
+    // A single 251ms steady-state task (e.g. ARM64 GC or dynamic chunk eval) should not warn.
+    harness.emitLongTasks([{ startTime: 9_700, duration: 251 }]);
+    assert.equal(harness.reports.length, 0);
+
+    // Move past the 5s window before exercising a clean blocking burst.
+    harness.advance(6_000);
+
     // 4 genuine sub-threshold 200ms tasks (150ms blocking each = 600ms >= 600ms) inside a 2s window while visible.
     for (let i = 0; i < 4; i++) {
-      const startTime = 10_000 + i * 400;
+      const startTime = 16_000 + i * 400;
       harness.advance(400);
       harness.emitLongTasks([{ startTime, duration: 200 }]);
     }
@@ -228,9 +269,11 @@ test("genuine visible main-thread blocking burst and single long task still repo
     assert.equal(harness.reports[0]?.context.perfKind, "long_task_burst");
     assert.equal(harness.reports[0]?.context.tbtMs, 600);
 
-    // Genuine single 400ms long task still reports long_task.
+    // Genuine single 400ms long task still reports long_task and respects cooldown on repeat.
     harness.advance(500);
-    harness.emitLongTasks([{ startTime: 12_100, duration: 400 }]);
+    harness.emitLongTasks([{ startTime: 18_100, duration: 400 }]);
+    harness.advance(600);
+    harness.emitLongTasks([{ startTime: 18_600, duration: 700 }]);
     assert.equal(harness.reports.length, 2);
     assert.equal(harness.reports[1]?.context.perfKind, "long_task");
     assert.equal(harness.reports[1]?.context.longTaskMs, 400);
@@ -239,6 +282,26 @@ test("genuine visible main-thread blocking burst and single long task still repo
         && harness.reports[1].context.tbtMs >= 350
         && harness.reports[1].context.tbtMs <= 5_000,
     );
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("perf-observer respects custom startupGraceMs and longTaskWarnMs overrides", () => {
+  const harness = createPerfObserverHarness({
+    initialPerfMs: 1_500,
+    initialWallMs: 1_700_000_001_500,
+    startupGraceMs: 1_000,
+    longTaskWarnMs: 300,
+  });
+  try {
+    harness.emitLongTasks([{ startTime: 800, duration: 400 }]);
+    assert.equal(harness.reports.length, 0);
+
+    harness.emitLongTasks([{ startTime: 1_200, duration: 310 }]);
+    assert.equal(harness.reports.length, 1);
+    assert.equal(harness.reports[0]?.context.perfKind, "long_task");
+    assert.equal(harness.reports[0]?.context.longTaskMs, 310);
   } finally {
     harness.dispose();
   }

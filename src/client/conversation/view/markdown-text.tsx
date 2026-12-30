@@ -3,7 +3,8 @@ import type { MarkdownLabels, MarkdownPathImages } from "#ui/shared/primitives/m
 import { localize as t, useLocale } from "#ui/locale/preference.ts";
 
 // KaTeX, Shiki and the shared renderer load after startup instead of in the boot chunk.
-// PiApp preloads them once mounted, so the plain-text fallback is rarely seen.
+// PiApp warms them up once a session has activity or sends a prompt, and LazyMarkdownText
+// loads them on demand via Suspense for any other markdown surface.
 export const loadMarkdownText = () => import("#ui/shared/primitives/markdown/MarkdownText.tsx");
 const MarkdownText = lazy(() => loadMarkdownText().then((module) => ({ default: module.MarkdownText })));
 
