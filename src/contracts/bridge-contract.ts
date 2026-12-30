@@ -212,6 +212,39 @@ export interface SideChatView {
   error?: string;
 }
 
+export interface SessionSnapshotPatch {
+  schemaVersion: typeof SESSION_SCHEMA_VERSION;
+  sessionId: string;
+  /** Expected length of the client's current messages array before appending. */
+  baseMessageCount: number;
+  /** ID of the last message currently held by the client (null when baseMessageCount === 0). */
+  baseLastMessageId: string | null;
+  cwd: string;
+  name: string;
+  model: string | null;
+  thinkingLevel: string | null;
+  thinkingLevels: string[];
+  idle: boolean;
+  /** Increments on every agent run, distinguishing restarts within one chat. */
+  activityId?: number;
+  paused?: boolean;
+  /** Native SDK queue; pending prompts are not yet transcript messages. */
+  promptQueue?: PromptQueue;
+  /** Host-owned pending submissions remain editable until handed to Pi. */
+  queuedPrompts?: QueuedPrompt[];
+  /** TUI contexts expose only whether a native queue is pending. */
+  hasPendingPrompts?: boolean;
+  contextUsage: { tokens: number | null; contextWindow: number; percent: number | null } | null;
+  appendMessages: ViewMessage[];
+  /** Expected length of the client's current pluginEntries array when patching incrementally. */
+  basePluginEntryCount?: number;
+  appendPluginEntries?: PluginEntry[];
+  /** Full replacement when pluginEntries shrank or changed in-place. */
+  pluginEntries?: PluginEntry[];
+  interactions?: WebInteraction[];
+  streaming?: ViewMessage | null;
+}
+
 /** Bridge reload protocolVersion and plugin apiVersion are separate from session schema. */
 export type BridgeEvent =
   | { type: "shutdown"; reconnect?: boolean }
@@ -220,6 +253,7 @@ export type BridgeEvent =
   | { type: "session_activity"; event: HostedSessionActivityEvent }
   | { type: "plugin_state"; disabled: string[] }
   | { type: "snapshot"; session: SessionView }
+  | { type: "snapshot_patch"; patch: SessionSnapshotPatch }
   | { type: "stream"; message: ViewMessage | null }
   | { type: "side_chat"; chat: SideChatView }
   | { type: "side_chat_stream"; sideChatId: string; parentSessionId: string; message: ViewMessage | null }

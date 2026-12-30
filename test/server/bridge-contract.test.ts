@@ -4,6 +4,7 @@ import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import type { BridgeEvent, SessionView, ViewMessage, LoginEvent, LoginPrompt } from "../../src/contracts/bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "../../src/contracts/bridge-contract.ts";
 import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
+import { applySessionSnapshotPatch, createSessionSnapshotPatch, snapshotBase } from "../../src/contracts/session-patch.ts";
 
 const message: ViewMessage = {
   id: "assistant-1", role: "assistant", timestamp: "2026-10-18T00:00:00Z",
@@ -219,7 +220,89 @@ test("validates stream, workspace, error and shutdown payloads", () => {
 
 test("validation errors do not include wire content", () => {
   const secret = "private conversation and credential fragment";
-  for (const value of [{ type: secret }, { type: "snapshot", session: { schemaVersion: secret } }, { type: "stream", message: { text: secret } }]) {
+  for (const value of [
+    { type: secret },
+    { type: "snapshot", session: { schemaVersion: secret } },
+    { type: "snapshot_patch", patch: { schemaVersion: secret } },
+    { type: "stream", message: { text: secret } },
+  ]) {
     assert.throws(() => parseBridgeEvent(value), error => error instanceof Error && !error.message.includes(secret));
   }
+});
+
+test("validates snapshot_patch envelopes and applies incremental session deltas cleanly", () => {
+  const baseSession: SessionView = {
+    ...session,
+    idle: false,
+    activityId: 1,
+    paused: true,
+    streaming: message,
+    messages: [message],
+    pluginEntries: [{ id: "pe-1", pluginId: "plugin", kind: "plugin/card", timestamp: "now", data: { step: 1 }, afterMessageId: message.id }],
+  };
+  const appendedMessage: ViewMessage = {
+    id: "tool-1",
+    role: "tool",
+    timestamp: "now",
+    blocks: [{ kind: "text", text: "file contents" }],
+    toolCallId: "call-1",
+    toolName: "read",
+    isError: false,
+  };
+  const appendedPluginEntry = {
+    id: "pe-2",
+    pluginId: "plugin",
+    kind: "plugin/card",
+    timestamp: "now",
+    data: { step: 2 },
+    afterMessageId: appendedMessage.id,
+  };
+  const nextSession: SessionView = {
+    ...session,
+    idle: true,
+    activityId: 2,
+    streaming: null,
+    messages: [message, appendedMessage],
+    pluginEntries: [...baseSession.pluginEntries, appendedPluginEntry],
+  };
+
+  const patch = createSessionSnapshotPatch(snapshotBase(baseSession), nextSession);
+  assert.ok(patch);
+  const wire = roundtrip({ type: "snapshot_patch", patch });
+  assert.equal(wire.type, "snapshot_patch");
+  const applied = applySessionSnapshotPatch(baseSession, wire.patch);
+  assert.deepEqual(applied, nextSession);
+  assert.equal(applied!.messages[0], baseSession.messages[0], "existing message references must be preserved");
+  assert.equal(applied!.paused, undefined, "cleared optional fields must not leak from previous state");
+
+  // Metadata-only update preserves array references and replaces pluginEntries when truncated.
+  const replacedPlugins: SessionView = { ...nextSession, name: "Renamed", pluginEntries: [] };
+  const pluginReplacePatch = createSessionSnapshotPatch(snapshotBase(nextSession), replacedPlugins);
+  assert.ok(pluginReplacePatch);
+  assert.deepEqual(pluginReplacePatch.pluginEntries, []);
+  const appliedReplaced = applySessionSnapshotPatch(nextSession, pluginReplacePatch);
+  assert.deepEqual(appliedReplaced, replacedPlugins);
+  assert.equal(appliedReplaced!.messages, nextSession.messages, "empty append must preserve messages array reference");
+
+  // Session switch, history truncation, or in-place history edits force a full snapshot fallback.
+  assert.equal(createSessionSnapshotPatch(snapshotBase(nextSession), { ...nextSession, sessionId: "session-2" }), null);
+  assert.equal(createSessionSnapshotPatch(snapshotBase(nextSession), { ...nextSession, messages: [message] }), null);
+  assert.equal(
+    createSessionSnapshotPatch(snapshotBase(nextSession), {
+      ...nextSession,
+      messages: [{ ...message, blocks: [{ kind: "text", text: "mutated" }] }, appendedMessage],
+    }),
+    null,
+  );
+
+  // Client baseline mismatch returns null so the caller triggers a full resync.
+  assert.equal(applySessionSnapshotPatch(null, patch), null);
+  assert.equal(applySessionSnapshotPatch(nextSession, patch), null);
+  assert.equal(applySessionSnapshotPatch({ ...baseSession, sessionId: "other" }, patch), null);
+
+  // Schema and field validation for snapshot_patch.
+  assert.throws(() => parseBridgeEvent({ type: "snapshot_patch", patch: { ...patch, schemaVersion: 2 } }), /Unsupported session schema/);
+  assert.throws(() => parseBridgeEvent({ type: "snapshot_patch", patch: { ...patch, baseMessageCount: -1 } }), /Invalid session snapshot patch/);
+  assert.throws(() => parseBridgeEvent({ type: "snapshot_patch", patch: { ...patch, appendMessages: "bad" } }), /Invalid session snapshot patch/);
+  assert.throws(() => parseBridgeEvent({ type: "snapshot_patch" }), /Invalid session snapshot patch/);
 });
