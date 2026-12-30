@@ -1340,7 +1340,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     const recent = turns.slice(-20);
     if (recent.length === 0 && !activity) return <p className="pi-floating-transcript-empty">{t("还没有对话。", "No messages yet.")}</p>;
     return <div className="pi-floating-transcript">
-      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={onGetTree ? openTree : undefined} onSwitchModel={requestModelSwitch} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
       {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
     </div>;
   };
@@ -1385,14 +1385,36 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
 
   const canRetryTurn = Boolean(session && connection === "connected" && session.idle && !session.interactions?.length && modelsStatus === "ready" && models.some((model) => `${model.provider}/${model.id}` === session.model));
   const canBranchTurn = Boolean(onGetTree && session && connection === "connected" && summarizing === null);
+  const canRetryTurnRef = useRef(canRetryTurn);
+  canRetryTurnRef.current = canRetryTurn;
+  const sendWithEchoRef = useRef(sendWithEcho);
+  sendWithEchoRef.current = sendWithEcho;
   const retryTurn = useCallback((promptText: string) => {
-    if (!canRetryTurn || !promptText.trim()) return;
-    void sendWithEcho(promptText, [], []).catch(() => {});
-  }, [canRetryTurn, sendWithEcho]);
+    if (!canRetryTurnRef.current || !promptText.trim()) return;
+    void sendWithEchoRef.current(promptText, [], []).catch(() => {});
+  }, []);
+  const openTreeRef = useRef(openTree);
+  openTreeRef.current = openTree;
+  const branchTurn = useCallback((entryId: string) => {
+    openTreeRef.current(entryId);
+  }, []);
+  const turnBranch = onGetTree ? branchTurn : undefined;
   const requestModelSwitch = useCallback(() => {
     if (models.length === 0) { onConfigureModels(); return; }
     setModelSwitchSignal((value) => value + 1);
   }, [models.length, onConfigureModels]);
+  const requestModelSwitchRef = useRef(requestModelSwitch);
+  requestModelSwitchRef.current = requestModelSwitch;
+  const switchModel = useCallback(() => {
+    requestModelSwitchRef.current();
+  }, []);
+  const restoreSelectionRefCurrent = useRef(onRestoreSelectionRef);
+  restoreSelectionRefCurrent.current = onRestoreSelectionRef;
+  const stableRestoreSelectionRef = useCallback(
+    (ref: SelectionReference) => restoreSelectionRefCurrent.current!(ref),
+    [],
+  );
+  const turnRestoreSelectionRef = onRestoreSelectionRef ? stableRestoreSelectionRef : undefined;
 
   const handleSetEntryLabel = useCallback(async (entryId: string, label: string | undefined) => {
     if (!onSetEntryLabel) return;
@@ -1545,7 +1567,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                   {t(`显示更早的 ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} 轮对话（共剩余 ${hiddenTurnCount} 轮）`, `Show ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} earlier turns (${hiddenTurnCount} remaining)`)}
                 </button>
               </div>}
-              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={onGetTree ? openTree : undefined} onSwitchModel={requestModelSwitch} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
               {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
             </>
           </div></div></div> : <PiTrajectory messages={liveMessages} inspectCallId={inspectCallId} renderCallAction={renderCallAction} />}</div>}
