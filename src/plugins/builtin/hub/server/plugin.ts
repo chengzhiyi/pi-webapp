@@ -399,7 +399,9 @@ class HubPluginController {
       const reconcileEpoch = ++this.reconcileEpoch;
       if (!enabled) {
         this.resetTransientProvisionStatus();
-        await this.supervisor.stop();
+        await this.supervisor.stop({
+          reclaimConfigPath: updated.configOwnership === "managed" ? this.store.piLinkConfigPath : undefined,
+        });
       } else if (updated.capabilities?.remoteLink.enabled) {
         await this.reconcileRemoteLinkLocked(updated, cfgRes.value, lifeEpoch, reconcileEpoch, false);
       }
@@ -524,7 +526,12 @@ class HubPluginController {
     this.inFlightRefresh = null;
     this.lastUpgradeCheck = null;
     await this.runSerialized(async () => {
-      await this.supervisor.stop();
+      const stateRes = await this.store.readHubState();
+      const reclaimConfigPath =
+        stateRes.ok && stateRes.value?.configOwnership === "managed"
+          ? this.store.piLinkConfigPath
+          : undefined;
+      await this.supervisor.stop({ reclaimConfigPath });
       await this.store.clearLogoutState();
     });
     this.notifyRemotePolicyChanged();
@@ -645,7 +652,9 @@ class HubPluginController {
       this.reconcileEpoch += 1;
       this.resetTransientProvisionStatus();
       await this.runSerialized(async () => {
-        await this.supervisor.stop();
+        await this.supervisor.stop({
+          reclaimConfigPath: state.configOwnership === "managed" ? this.store.piLinkConfigPath : undefined,
+        });
       });
       const exposure = await this.supervisor.checkLocalExposure();
       return {
@@ -701,7 +710,9 @@ class HubPluginController {
         } else {
           this.reconcileEpoch += 1;
           this.resetTransientProvisionStatus();
-          await this.supervisor.stop();
+          await this.supervisor.stop({
+            reclaimConfigPath: merged.configOwnership === "managed" ? this.store.piLinkConfigPath : undefined,
+          });
         }
         return merged;
       });
@@ -769,8 +780,10 @@ class HubPluginController {
       return;
     }
 
-    // 1. Reuse matching external daemon or surface port conflict before resolving/downloading any binary.
-    const existingBridge = await this.supervisor.attachOrDetectConflict(config.machine_id);
+    // 1. Reuse matching external daemon, reclaim stale same-config pi-link, or surface port conflict before resolving/downloading any binary.
+    const existingBridge = await this.supervisor.attachOrDetectConflict(config.machine_id, {
+      configPath: this.store.piLinkConfigPath,
+    });
     if (this.closed || this.revoked || lifeEpoch !== this.lifecycleEpoch || recEpoch !== this.reconcileEpoch) {
       if (existingBridge?.mode === "managed") await this.supervisor.stop();
       return;
@@ -966,6 +979,7 @@ export function createHubPlugin(options?: HubPluginOptions): ServerPlugin {
   return {
     metadata,
     routes: HUB_ACTIONS.map((action) => `${HUB_ROUTE_PREFIX}/${action}`),
+    nonBlockingRoutes: [`${HUB_ROUTE_PREFIX}/status`],
     handle: (context) => controller.handle(context),
     disable: () => controller.disable(),
     close: () => controller.close(),

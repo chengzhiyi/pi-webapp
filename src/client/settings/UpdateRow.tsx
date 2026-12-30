@@ -23,6 +23,7 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
 
   const client = desktopClient(navigator.userAgent);
   const upToDate = Boolean(status?.latest && !status.available && !checking);
+  const preparedReady = Boolean(status?.recovery?.phase === "prepared" && (!status.latest || status.recovery.version === status.latest));
   const summary = status
     ? <>{t("当前版本", "Current version")} {status.current}{status.available && status.latest
       ? ` → ${status.latest}`
@@ -48,7 +49,7 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
         <p className={css.summary}>{summary}</p>
       </div>
       <div className={css.actions}>
-        {status?.available && status.canRestart && !targetVersion && !restartTimedOut && <Button variant="primary" disabled={installing || checking} onClick={() => { void install(); }}>{installing ? t("正在安装…", "Installing…") : status.downgrade ? t("切换到稳定版并重启", "Switch to stable and restart") : t("升级并重启", "Update and restart")}</Button>}
+        {status?.available && status.canRestart && !targetVersion && !restartTimedOut && <Button variant="primary" disabled={installing || checking} onClick={() => { void install(); }}>{installing ? t("正在安装…", "Installing…") : preparedReady ? t("重启完成升级", "Restart to update") : status.downgrade ? t("切换到稳定版并重启", "Switch to stable and restart") : t("升级并重启", "Update and restart")}</Button>}
         {(status?.recovery?.canCancel || installing) && props.cancelUpdate && !targetVersion && <Button variant="outline" disabled={cancelling} onClick={() => { void cancel(); }}>{cancelling ? t("正在取消…", "Cancelling…") : installing ? t("取消下载", "Cancel download") : t("取消未完成的升级", "Cancel unfinished update")}</Button>}
         <Button variant="outline" disabled={checking || installing || Boolean(targetVersion)} onClick={() => { void check(); }}>{checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</Button>
       </div>
@@ -64,6 +65,7 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
       <p>{t("以下插件在新版本中暂时不可用（不影响升级，数据保留）：", "These plugins will be unavailable on the new version (the update is not blocked; their data is kept):")}</p>
       <ul>{status.pluginWarnings.map(warning => <li key={warning.pluginId}>{warning.pluginId}: {warning.message}</li>)}</ul>
     </div>}
+    {preparedReady && !installing && !targetVersion && <p className={css.note}>{t(`版本 ${status!.recovery!.version} 已下载并校验完成，空闲时点击「重启完成升级」即可立即生效。`, `Version ${status!.recovery!.version} is downloaded and verified. Click "Restart to update" when idle to apply it immediately.`)}</p>}
     {status?.lastFailure && !installing && !targetVersion && <p className={css.note}>{t(`上次升级到 ${status.lastFailure.version} 未完成，已保留当前版本：`, `The last update to ${status.lastFailure.version} did not complete; the current version was kept: `)}{status.lastFailure.message}</p>}
     {status?.reason && <p className={css.note}>
       {status.reason}

@@ -3,7 +3,7 @@ import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
 import { attachMessageTiming, MessageTimingTracker } from "./message-timing.ts";
 import { projectSessionTree } from "./tree.ts";
@@ -113,6 +113,12 @@ export interface WorkspaceTelemetry {
   breadcrumb(category: string, context: DiagnosticFields): void;
   anonymize(value: string): string;
   resolvePluginId?(toolName: string): string | undefined;
+}
+
+function isPathInside(root: string, target: string): boolean {
+  if (!isAbsolute(target)) return false;
+  const rest = relative(resolve(root), resolve(target));
+  return rest === "" || (rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
 }
 
 /** Independent SDK runtimes; selection only controls the foreground view. */
@@ -453,10 +459,23 @@ export class WorkspaceSessions {
   private publishFor(runtime: WorkspaceRuntime, event: HostEvent): void {
     if (!this.disposed && this.active === runtime && !runtime.closing) this.publish(event);
   }
-  private diagnostic(runtime: WorkspaceRuntime, pluginId: string, stage: string, message: string) {
+  private diagnostic(
+    runtime: WorkspaceRuntime,
+    pluginId: string,
+    stage: string,
+    message: string,
+    options?: { errorCode?: string; errorId?: string; errorReported?: boolean },
+  ) {
     const detail = `plugin=${pluginId} session=${runtime.session.sessionManager.getSessionId()} generation=${runtime.generation} stage=${stage}: ${message}`;
     console.error(detail);
-    this.publishFor(runtime, { type: "error", message: detail });
+    this.publishFor(runtime, {
+      type: "error",
+      message: detail,
+      errorCode: options?.errorCode ?? "extension_error",
+      errorReported: options?.errorReported ?? true,
+      ...(options?.errorId ? { errorId: options.errorId } : {}),
+      ...runtime.operation,
+    });
   }
   private async replace(cwd: string, manager: SessionManager, reason: SessionShutdownEvent["reason"], detachedOwner?: string, delegatedSpec?: DelegatedOpenSpec): Promise<void> {
     const old = this.runtimes.get(manager.getSessionId());
@@ -720,8 +739,31 @@ export class WorkspaceSessions {
       const startupErrors: string[] = [];
       let initializing = true;
       await session.bindExtensions({ mode: "print", shutdownHandler: () => {}, onError: error => {
+        const matchedPlugin = catalog.plugins.find(plugin => isPathInside(plugin.root, error.extensionPath));
+        const isInlineHostExtension = error.extensionPath.startsWith("<inline:");
+        const stage = error.event ?? "runtime";
         if (initializing && !isConfiguredExtension(error.extensionPath)) startupErrors.push(error.error);
-        this.diagnostic(runtime, catalog.plugins.find(plugin => error.extensionPath.startsWith(plugin.root + "/"))?.id ?? error.extensionPath, error.event ?? "runtime", error.error);
+        this.telemetry.breadcrumb("extension_error", {
+          ...runtime.operation,
+          stage,
+          code: "extension_error",
+          ...(matchedPlugin ? { pluginId: matchedPlugin.id } : {}),
+        });
+        let errorId: string | undefined;
+        if (isInlineHostExtension) {
+          const cause = new Error(`Host extension error (${stage})`);
+          if (error.stack) cause.stack = `${cause.name}: ${cause.message}\n${error.stack.split("\n").slice(1).join("\n")}`;
+          errorId = this.reportError(cause, { ...runtime.operation, stage: "extension", code: "extension_error", piVersion: VERSION });
+        } else if (matchedPlugin) {
+          const cause = new Error(`Plugin extension error (${stage})`);
+          if (error.stack) cause.stack = `${cause.name}: ${cause.message}\n${error.stack.split("\n").slice(1).join("\n")}`;
+          errorId = this.reportError(cause, { ...runtime.operation, stage: "extension", pluginId: matchedPlugin.id, code: "extension_error", level: "warning", piVersion: VERSION });
+        }
+        this.diagnostic(runtime, matchedPlugin?.id ?? error.extensionPath, stage, error.error, {
+          errorCode: "extension_error",
+          errorId,
+          errorReported: true,
+        });
       } });
       initializing = false;
       if (startupErrors.length) throw new Error(startupErrors.join("; "));
@@ -967,7 +1009,7 @@ export class WorkspaceSessions {
     void session.sendCustomMessage(message, { triggerTurn: true }).catch(cause => {
       if (!this.disposed && !runtime.closing && !runtime.agentErrorReported) {
         const errorId = this.reportError(opaqueError(cause, "Agent resume failed"), { ...correlation, stage: "agent", code: "agent_failed" });
-        this.publishFor(runtime, { type: 'error', message: cause instanceof Error ? cause.message : '继续失败', errorId, ...correlation });
+        this.publishFor(runtime, { type: "error", message: cause instanceof Error ? cause.message : "继续失败", errorCode: "unexpected_error", errorId, ...correlation });
       }
     });
   }

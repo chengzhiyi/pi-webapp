@@ -18,6 +18,8 @@ export interface PluginRequestContext {
 export interface ServerPlugin {
   metadata: PluginMetadata;
   routes: readonly string[];
+  /** Passive/read-only routes that should not hard-block app update restarts while in flight. */
+  nonBlockingRoutes?: readonly string[];
   handle(context: PluginRequestContext): Promise<void>;
   /** Model-facing, session-owned operation; registry enforces enablement and toggle coordination. */
   agentAction?(cwd: string, sessionId: string, action: string, input: unknown, signal?: AbortSignal): unknown | Promise<unknown>;

@@ -104,3 +104,64 @@ test("download cancellation is available through authenticated same-session HTTP
     assert.equal((await post("/api/model", { sessionId: "terminal-a", provider: "example", id: "model" })).status, 202);
   } finally { rejectDownload(new Error("cleanup")); await bridge.close(); }
 });
+
+test("chat becoming busy during download returns 409 conflict without telemetry capture and allows idle retry", async () => {
+  const { host } = terminalHost();
+  const baseSnapshot = host.snapshot();
+  let idle = true;
+  host.snapshot = () => ({ ...baseSnapshot, idle });
+  let prepared = 0; let restarted = 0;
+  let downloading!: () => void;
+  let release!: () => void;
+  const downloadStarted = new Promise<void>(resolve => { downloading = resolve; });
+  const download = new Promise<void>(resolve => { release = resolve; });
+  host.selfUpdate = {
+    async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true }; },
+    async runningVersion() { return "0.1.0"; },
+    async prepare() {
+      prepared++;
+      if (prepared === 1) { downloading(); await download; }
+      return { version: "0.2.0", launcher: "/prepared" };
+    },
+    async requestRestart() { restarted++; },
+  };
+  const captured: unknown[] = [];
+  const { NodeTelemetry } = await import("../../src/platform/telemetry/telemetry.ts");
+  const telemetry = new NodeTelemetry({
+    env: { PI_WEB_TELEMETRY_ENABLED: "true" },
+    target: { hubUrl: "https://hub.example.test", deviceToken: "tok" },
+    monitor: false,
+    transport: async (events) => { captured.push(...events); return true; },
+  });
+  const bridge = await startBridge(host, webRoot, telemetry);
+  const url = new URL(bridge.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+  const post = (path: string, extra = {}) => fetch(`${url.origin}${path}`, { method: "POST", headers, body: JSON.stringify({ sessionId: "terminal-a", ...extra }) });
+  try {
+    const first = post("/api/update");
+    await downloadStarted;
+    // Simulate user starting a chat turn while the update package is downloading.
+    idle = false;
+    release();
+    const res = await first;
+    const body = await res.json();
+    assert.equal(res.status, 409);
+    assert.equal(body.reason, "update_busy_after_download");
+    assert.equal(body.errorCode, "validation_error");
+    assert.equal(body.errorId, undefined);
+    assert.match(body.error, /下载完成；当前聊天仍在运行/);
+    assert.equal(restarted, 0);
+    await telemetry.flush();
+    assert.equal(captured.length, 0);
+
+    // Once the chat finishes, retrying reuses the prepared update and restarts cleanly.
+    idle = true;
+    const retry = await post("/api/update");
+    assert.equal(retry.status, 202);
+    assert.equal(restarted, 1);
+  } finally {
+    release();
+    await telemetry.close();
+    await bridge.close();
+  }
+});

@@ -1962,3 +1962,28 @@ test("workspace lock contention returns HTTP 409 without reporting an unexpected
     await bridge.close();
   }
 });
+
+test("bridge.publish does not double-capture synthetic Agent execution failed telemetry for already-reported or correlated error events", async () => {
+  const reported: DiagnosticEventPayload[] = [];
+  const telemetry = new NodeTelemetry({
+    env: {},
+    target: { hubUrl: "https://hub.example.com", deviceToken: "dev-tok" },
+    monitor: false,
+    transport: async (batch) => { reported.push(...batch); return true; },
+  });
+  const bridge = await startBridge({
+    ...capabilities,
+    snapshot: () => ({ ...fixture(), idle: true }),
+    send() {},
+    abort() {},
+    async newSession() {},
+  }, webRoot, telemetry);
+  try {
+    bridge.publish({ type: "error", message: "already reported extension diagnostic", errorReported: true });
+    bridge.publish({ type: "error", message: "already correlated resume error", errorId: "a".repeat(32) });
+    await telemetry.flush();
+    assert.equal(reported.length, 0, `expected zero synthetic Agent execution failed events, got: ${JSON.stringify(reported)}`);
+  } finally {
+    await bridge.close();
+  }
+});

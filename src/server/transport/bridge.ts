@@ -1642,7 +1642,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             try {
               prepared = await host.selfUpdate.prepare(hasTarget ? { channel: input.channel as "stable" | "alpha", version: input.version as string, allowDowngrade: input.allowDowngrade as boolean | undefined } : undefined);
               const changedBlocker = pluginRegistry.restartBlocker();
-              if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || changedBlocker) throw new Error(changedBlocker ?? "下载完成；当前聊天仍在运行，请结束任务后再升级");
+              if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || changedBlocker) {
+                json(res, 409, { error: changedBlocker ?? "下载完成；当前聊天仍在运行，请结束任务后再升级", reason: "update_busy_after_download" });
+                return;
+              }
               const changedPending = pluginRegistry.restartConfirmations();
               if (changedPending.length && !force) { confirm(changedPending); return; }
               if (force) await pluginRegistry.releaseForRestart();
@@ -2010,7 +2013,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     url: `${origin}/#${tokenText}`,
     publish(event) {
       if (event.type === "snapshot") remember(event.session);
-      if (event.type === "error" && !event.errorCode) event = { ...event, errorCode: "unexpected_error", errorId: telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }) };
+      if (event.type === "error" && !event.errorCode) {
+        const errorId = event.errorId ?? (event.errorReported ? undefined : telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }));
+        event = { ...event, errorCode: "unexpected_error", ...(errorId ? { errorId } : {}) };
+      }
       if (event.type === "error") event = { ...event, errorReported: event.errorReported ?? telemetry.enabled };
       if (event.type === "snapshot") for (const [id, attachment] of attachments) if (attachment.sessionId !== event.session.sessionId) attachments.delete(id);
       streams.publish(event);
