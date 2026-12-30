@@ -563,7 +563,26 @@ export function PiApp() {
     }));
   }, [panel.shown, panel.snapshot.state.mode, layout.viewportWidth, pluginsOpen, !!subagent, !!resolvedRemoteTarget, showCoordination]);
   useEffect(() => { setLayout(previous => previous.rightbarFocus ? { ...previous, rightbarFocus: false } : previous); }, [bridge.session?.sessionId]);
-  useEffect(() => { void loadMarkdownText(); }, []);
+  useEffect(() => {
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | undefined;
+    // Defer speculative Markdown chunk warmup past initial boot fetches so blank
+    // sessions do not stall startup; non-empty sessions still load it on demand via Suspense.
+    const timer = window.setTimeout(() => {
+      if (typeof idleWindow.requestIdleCallback === "function") {
+        idleId = idleWindow.requestIdleCallback(() => { void loadMarkdownText(); }, { timeout: 2_000 });
+      } else {
+        void loadMarkdownText();
+      }
+    }, 1_500);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
+    };
+  }, []);
   // The floating composer stands in for the conversation whenever the workspace covers it.
   const [floatingHost, setFloatingHost] = useState<HTMLDivElement | null>(null);
   const [floatingPanel, setFloatingPanel] = useState<HTMLElement | null>(null);

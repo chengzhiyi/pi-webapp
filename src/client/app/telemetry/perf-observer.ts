@@ -5,6 +5,8 @@ export interface BrowserPerfObserverOptions {
   longTaskWarnMs?: number;
   tbtWindowMs?: number;
   tbtWarnMs?: number;
+  /** Ignore cold-boot long tasks before this navigation timestamp (covered by slow_boot). */
+  startupGraceMs?: number;
   bootWarnMs?: number;
   storageKeyWarnCount?: number;
   warningCooldownMs?: number;
@@ -21,9 +23,10 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
     return () => {};
   }
 
-  const longTaskWarnMs = options.longTaskWarnMs ?? 250;
+  const longTaskWarnMs = options.longTaskWarnMs ?? 500;
   const tbtWindowMs = options.tbtWindowMs ?? 5_000;
-  const tbtWarnMs = options.tbtWarnMs ?? 600;
+  const tbtWarnMs = options.tbtWarnMs ?? 1_000;
+  const startupGraceMs = options.startupGraceMs ?? 5_000;
   const bootWarnMs = options.bootWarnMs ?? 3_000;
   const storageKeyWarnCount = options.storageKeyWarnCount ?? 300;
   const warningCooldownMs = options.warningCooldownMs ?? 10 * 60 * 1000;
@@ -44,6 +47,20 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
 
   let observer: PerformanceObserver | null = null;
   const recentLongTasks: Array<{ at: number; blockingMs: number }> = [];
+  let lastResumedAt = 0;
+  const hasDocument = typeof document !== "undefined";
+  const onVisibilityChange = () => {
+    if (!hasDocument) return;
+    if (document.visibilityState === "hidden") {
+      recentLongTasks.length = 0;
+    } else if (document.visibilityState === "visible") {
+      lastResumedAt = typeof performance.now === "function" ? performance.now() : 0;
+    }
+  };
+  if (hasDocument && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
   if (typeof PerformanceObserver !== "undefined") {
     const supported = Array.isArray(PerformanceObserver.supportedEntryTypes)
       ? PerformanceObserver.supportedEntryTypes
@@ -51,14 +68,24 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
     if (supported.includes("longtask")) {
       try {
         observer = new PerformanceObserver((list) => {
+          if (hasDocument && document.visibilityState === "hidden") {
+            recentLongTasks.length = 0;
+            return;
+          }
           const now = Date.now();
           let maxTaskMs = 0;
           for (const entry of list.getEntries()) {
             const duration = entry.duration;
             if (!Number.isFinite(duration) || duration <= 50) continue;
+            const startTime = entry.startTime;
+            if (Number.isFinite(startTime) && (startTime < startupGraceMs || startTime < lastResumedAt)) {
+              continue;
+            }
             if (duration > maxTaskMs) maxTaskMs = duration;
             recentLongTasks.push({ at: now, blockingMs: duration - 50 });
           }
+          if (maxTaskMs === 0) return;
+
           const cutoff = now - tbtWindowMs;
           while (recentLongTasks.length > 0 && recentLongTasks[0]!.at < cutoff) {
             recentLongTasks.shift();
@@ -78,7 +105,7 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
             });
           }
         });
-        observer.observe({ type: "longtask", buffered: true });
+        observer.observe({ type: "longtask" });
       } catch {
         observer = null;
       }
@@ -123,6 +150,9 @@ export function installBrowserPerfObserver(options: BrowserPerfObserverOptions):
   return () => {
     globalThis.clearTimeout(bootTimer);
     globalThis.clearInterval(storageTimer);
+    if (hasDocument && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
     try {
       observer?.disconnect();
     } catch {
