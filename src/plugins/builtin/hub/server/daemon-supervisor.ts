@@ -1,8 +1,12 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { readFile, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { LocalExposureState } from "../contract/types.ts";
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_BRIDGE_PORT = 47920;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
@@ -58,7 +62,16 @@ export interface HubDaemonSupervisorOptions {
   maxRestarts?: number;
   stabilityMs?: number;
   isPidAlive?: (pid: number) => boolean;
+  inspectProcessCommand?: (pid: number) => Promise<string | null>;
+  killPid?: (pid: number, signal: NodeJS.Signals) => void;
   getSecrets?: () => readonly string[];
+}
+
+interface BridgeDiscoveryRecord {
+  url: string;
+  token: string | null;
+  pid: number | null;
+  configPath: string | null;
 }
 
 type BridgeProbeResult =
@@ -86,6 +99,64 @@ function defaultIsPidAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException | undefined)?.code === "EPERM";
   }
+}
+
+async function defaultInspectProcessCommand(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0 || process.platform === "win32") return null;
+  try {
+    const { stdout } = await execFileAsync("ps", ["-ww", "-o", "command=", "-p", String(pid)], {
+      timeout: 1_500,
+    });
+    const trimmed = stdout.trim();
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultKillPid(pid: number, signal: NodeJS.Signals): void {
+  process.kill(pid, signal);
+}
+
+async function normalizeComparablePath(filePath: string): Promise<string> {
+  const abs = resolve(filePath);
+  try {
+    return await realpath(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function extractConfigFlagFromCommand(commandLine: string): string | null {
+  const eqMatch = commandLine.match(/(?:^|\s)--config=("([^"]+)"|'([^']+)'|(\S+))/);
+  if (eqMatch) return (eqMatch[2] ?? eqMatch[3] ?? eqMatch[4] ?? "").trim() || null;
+  const spMatch = commandLine.match(/(?:^|\s)--config\s+("([^"]+)"|'([^']+)'|(.+?))(?=\s+--|\s*$)/);
+  if (spMatch) return (spMatch[2] ?? spMatch[3] ?? spMatch[4] ?? "").trim() || null;
+  return null;
+}
+
+async function isPiLinkDaemonCommandForConfig(
+  commandLine: string,
+  targetConfigPath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const trimmed = commandLine.trim();
+  if (!trimmed) return false;
+  // Require `daemon` subcommand and a `pi-link` executable (direct binary or node script).
+  if (!/(?:^|\s)daemon(?:\s|$)/.test(trimmed)) return false;
+  const tokens = trimmed.match(/"[^"]+"|'[^']+'|\S+/g) ?? [];
+  const headTokens = tokens.slice(0, 3).map((tok) => basename(tok.replace(/^["']|["']$/g, "")).toLowerCase());
+  const hasPiLinkBin = headTokens.some((name) => name === "pi-link" || name === "pi-link.exe");
+  if (!hasPiLinkBin) return false;
+
+  const explicitConfig = extractConfigFlagFromCommand(trimmed);
+  const candidateConfig = explicitConfig
+    ?? join(env.PI_HUB_DIR?.trim() || join(homedir(), ".pi-hub"), "pi-link.json");
+  const [normCandidate, normTarget] = await Promise.all([
+    normalizeComparablePath(candidateConfig),
+    normalizeComparablePath(targetConfigPath),
+  ]);
+  return normCandidate === normTarget;
 }
 
 function isConnectionRefused(error: unknown, seen = new Set<unknown>()): boolean {
@@ -154,6 +225,8 @@ export class HubDaemonSupervisor {
   private readonly maxRestarts: number;
   private readonly stabilityMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
+  private readonly inspectProcessCommand: (pid: number) => Promise<string | null>;
+  private readonly killPid: (pid: number, signal: NodeJS.Signals) => void;
   private readonly getSecrets?: () => readonly string[];
 
   private opChain: Promise<void> = Promise.resolve();
@@ -187,6 +260,8 @@ export class HubDaemonSupervisor {
     this.maxRestarts = options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
     this.stabilityMs = options.stabilityMs ?? DEFAULT_STABILITY_MS;
     this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+    this.inspectProcessCommand = options.inspectProcessCommand ?? defaultInspectProcessCommand;
+    this.killPid = options.killPid ?? defaultKillPid;
     this.getSecrets = options.getSecrets;
   }
 
@@ -223,8 +298,11 @@ export class HubDaemonSupervisor {
     return this.exposure;
   }
 
-  /** Probes bridge port and attaches external daemon or records conflict without spawning. */
-  attachOrDetectConflict(expectedMachineId: string): Promise<DaemonSupervisorSnapshot | null> {
+  /** Probes bridge port and attaches external daemon, reclaims stale same-config pi-link, or records conflict without spawning. */
+  attachOrDetectConflict(
+    expectedMachineId: string,
+    options: { configPath?: string } = {},
+  ): Promise<DaemonSupervisorSnapshot | null> {
     return this.runExclusive(async () => {
       await this.checkLocalExposure();
       if (this.mode === "managed" && this.isManagedChildAlive()) {
@@ -247,6 +325,17 @@ export class HubDaemonSupervisor {
         this.bridgeReachable = true;
         this.error = null;
         return this.snapshot();
+      }
+      if (probe.kind === "pi_link" && options.configPath) {
+        const reclaimed = await this.reclaimStalePiLink(probe, options.configPath);
+        if (reclaimed) {
+          this.clearTimers();
+          this.mode = "none";
+          this.bridgeReachable = false;
+          this.state = "stopped";
+          this.error = null;
+          return null;
+        }
       }
       if (probe.kind === "auth_rejected") {
         this.clearTimers();
@@ -276,12 +365,12 @@ export class HubDaemonSupervisor {
     return this.runExclusive(() => this.ensureRunningInternal(target, gen));
   }
 
-  stop(): Promise<DaemonSupervisorSnapshot> {
+  stop(options: { reclaimConfigPath?: string } = {}): Promise<DaemonSupervisorSnapshot> {
     this.desired = null;
     this.generation += 1;
     this.restartAttempts = 0;
     this.clearTimers();
-    return this.runExclusive(() => this.stopInternal());
+    return this.runExclusive(() => this.stopInternal(options.reclaimConfigPath));
   }
 
   async openRemoteMachine(targetMachineId: string): Promise<RemoteMachineOpenResult> {
@@ -417,27 +506,118 @@ export class HubDaemonSupervisor {
     }
   }
 
-  private async readBridgeAuthHeader(): Promise<string | null> {
+  private async readBridgeDiscovery(): Promise<BridgeDiscoveryRecord | null> {
     const envUrl = this.env.PI_PEER_ADAPTER_URL?.trim();
     if (envUrl) {
       if (!this.isLoopbackMatchingBridgePort(envUrl)) return null;
-      const envToken = this.env.PI_PEER_ADAPTER_TOKEN?.trim();
-      return envToken ? `Bearer ${envToken}` : null;
+      const envToken = this.env.PI_PEER_ADAPTER_TOKEN?.trim() || null;
+      return { url: envUrl, token: envToken, pid: null, configPath: null };
     }
     const discoveryPath = this.env.PI_PEER_ADAPTER_FILE?.trim()
       || join(this.resolveAgentDir(), "pi-web", "peer-adapter.json");
     try {
       const raw = await readFile(discoveryPath, "utf8");
       const parsed: unknown = JSON.parse(raw);
-      if (!isRecord(parsed) || typeof parsed.url !== "string" || typeof parsed.token !== "string") {
+      if (!isRecord(parsed) || typeof parsed.url !== "string") {
         return null;
       }
       if (!this.isLoopbackMatchingBridgePort(parsed.url)) return null;
-      const token = parsed.token.trim();
-      return token ? `Bearer ${token}` : null;
+      const token = typeof parsed.token === "string" && parsed.token.trim() ? parsed.token.trim() : null;
+      const pid = typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+      const configPath = typeof parsed.config_path === "string" && parsed.config_path.trim()
+        ? parsed.config_path.trim()
+        : null;
+      return { url: parsed.url, token, pid, configPath };
     } catch {
       return null;
     }
+  }
+
+  private async readBridgeAuthHeader(): Promise<string | null> {
+    const discovery = await this.readBridgeDiscovery();
+    return discovery?.token ? `Bearer ${discovery.token}` : null;
+  }
+
+  private async waitForBridgeFree(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const probe = await this.probeBridge();
+      if (probe.kind === "free") return true;
+      await delay(50);
+    }
+    return (await this.probeBridge()).kind === "free";
+  }
+
+  /**
+   * Cleanly shuts down a stale `pi-link` occupying `this.bridgePort` ONLY when ownership of
+   * `targetConfigPath` is verified via `peer-adapter.json` (authenticated `/local/shutdown`, or
+   * legacy `SIGTERM` fallback verified against process argv `--config`). Never touches a daemon
+   * running a different config file or an unrelated process.
+   */
+  private async reclaimStalePiLink(
+    probe: { machineId: string; machineName: string },
+    targetConfigPath: string,
+  ): Promise<boolean> {
+    const discovery = await this.readBridgeDiscovery();
+    if (!discovery) return false;
+
+    if (discovery.configPath) {
+      const [normDisc, normTarget] = await Promise.all([
+        normalizeComparablePath(discovery.configPath),
+        normalizeComparablePath(targetConfigPath),
+      ]);
+      if (normDisc !== normTarget) return false;
+    }
+
+    // 1. Prefer authenticated POST /local/shutdown (supported by pi-link >= 0.3.2).
+    if (discovery.token) {
+      try {
+        const resp = await this.fetchFn(`http://127.0.0.1:${this.bridgePort}/local/shutdown`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${discovery.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ expected_machine_id: probe.machineId }),
+          signal: AbortSignal.timeout(this.probeTimeoutMs),
+        });
+        if (resp.ok) {
+          if (await this.waitForBridgeFree(this.stopGraceMs)) return true;
+        }
+      } catch {
+        // Fall through to legacy PID-verified SIGTERM check if connection dropped or unsupported.
+        if ((await this.probeBridge()).kind === "free") return true;
+      }
+    }
+
+    // 2. Fallback for already-installed older pi-link binaries without /local/shutdown:
+    // verify the PID in peer-adapter.json is actually a `pi-link daemon` for this exact configPath.
+    const pid = discovery.pid;
+    if (!pid || pid === process.pid || !this.isPidAlive(pid)) return false;
+    const cmdLine = await this.inspectProcessCommand(pid);
+    if (!cmdLine || !(await isPiLinkDaemonCommandForConfig(cmdLine, targetConfigPath, this.env))) {
+      return false;
+    }
+    try {
+      this.killPid(pid, "SIGTERM");
+    } catch {
+      // Process may have exited concurrently.
+    }
+    if (await this.waitForBridgeFree(this.stopGraceMs)) return true;
+
+    // Re-verify PID before SIGKILL to avoid PID-reuse races.
+    if (this.isPidAlive(pid)) {
+      const cmdLineAfter = await this.inspectProcessCommand(pid);
+      if (cmdLineAfter && (await isPiLinkDaemonCommandForConfig(cmdLineAfter, targetConfigPath, this.env))) {
+        try {
+          this.killPid(pid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+        if (await this.waitForBridgeFree(1_000)) return true;
+      }
+    }
+    return false;
   }
 
   private async probeBridge(): Promise<BridgeProbeResult> {
@@ -522,6 +702,11 @@ export class HubDaemonSupervisor {
         this.error = null;
         return this.snapshot();
       }
+      const reclaimed = await this.reclaimStalePiLink(probe, target.configPath);
+      if (this.generation !== gen || !this.desired) return this.snapshot();
+      if (reclaimed) {
+        return this.spawnManagedChild(target, gen);
+      }
       this.mode = "none";
       this.state = "port_conflict";
       this.bridgeReachable = false;
@@ -571,8 +756,8 @@ export class HubDaemonSupervisor {
           String(this.bridgePort),
         ],
         {
-          env: { ...process.env, ...this.env },
-          stdio: ["ignore", "ignore", "pipe"],
+          env: { ...process.env, ...this.env, PI_LINK_EXIT_ON_STDIN_EOF: "1" },
+          stdio: ["pipe", "ignore", "pipe"],
           windowsHide: true,
         },
       );
@@ -585,6 +770,7 @@ export class HubDaemonSupervisor {
     }
 
     this.child = child;
+    child.stdin?.on("error", () => {});
     child.stderr?.on("data", (chunk: Buffer | string) => {
       const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
       const combined = this.stderrTail + text;
@@ -719,9 +905,14 @@ export class HubDaemonSupervisor {
     this.restartTimer.unref?.();
   }
 
-  private async stopInternal(): Promise<DaemonSupervisorSnapshot> {
+  private async stopInternal(reclaimConfigPath?: string): Promise<DaemonSupervisorSnapshot> {
     if (this.mode === "managed") {
       await this.terminateManagedChild();
+    } else if (reclaimConfigPath) {
+      const probe = await this.probeBridge();
+      if (probe.kind === "pi_link") {
+        await this.reclaimStalePiLink(probe, reclaimConfigPath);
+      }
     }
     this.child = null;
     this.childStarting = false;
@@ -738,6 +929,11 @@ export class HubDaemonSupervisor {
     if (this.stabilityTimer) {
       clearTimeout(this.stabilityTimer);
       this.stabilityTimer = null;
+    }
+    try {
+      child.stdin?.end();
+    } catch {
+      // Already closed.
     }
     if (child.exitCode === null && child.signalCode === null) {
       try {
