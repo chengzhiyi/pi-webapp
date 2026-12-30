@@ -56,9 +56,9 @@ export function dismissToast(key: string) {
   if (toasts.some(item => item.key === key)) emit(toasts.filter(item => item.key !== key))
 }
 
-/** Raise an error toast whenever `message` changes to a new non-empty value. */
-export function useErrorToast(key: string, message: string | null | undefined, detail?: string, detailLabel?: string) {
-  useEffect(() => { if (message) showToast({ key, message, detail: detail && detail !== message ? detail : undefined, detailLabel }) }, [key, message, detail, detailLabel])
+/** Raise a toast whenever `message` changes to a new non-empty value. */
+export function useErrorToast(key: string, message: string | null | undefined, detail?: string, detailLabel?: string, tone: ToastTone = 'error') {
+  useEffect(() => { if (message) showToast({ key, tone, message, detail: detail && detail !== message ? detail : undefined, detailLabel }) }, [key, message, detail, detailLabel, tone])
 }
 
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
