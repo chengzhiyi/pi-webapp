@@ -1949,3 +1949,405 @@ test("machine_toggle_persists_disabled_machines_blocks_open_and_notifies_remote_
   const blockedGlobalOpen = await dispatchPlugin(plugin, "/api/hub/machine-open", { targetMachineId: OTHER_MACHINE_ID });
   assert.equal(blockedGlobalOpen.status, 409);
 });
+
+test("reclaims_stale_same_config_pi_link_via_local_shutdown_and_starts_new_daemon", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-reclaim-http-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "spawned.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath });
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url, MACHINE_ID));
+  await store.writeHubState(sampleState(hub.url, { configOwnership: "managed" }));
+
+  const adapterToken = "stale_bridge_adapter_token_123456";
+  let shutdownCalledWith: { auth: string | undefined; origin: string | undefined; body: unknown } | null = null;
+  let staleServerClosed = false;
+  const staleServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: OTHER_MACHINE_ID,
+        machine_name: "stale-old-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: hub.url,
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/shutdown") {
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
+      shutdownCalledWith = {
+        auth: req.headers.authorization,
+        origin: req.headers.origin,
+        body: parsed,
+      };
+      if (req.headers.authorization !== `Bearer ${adapterToken}`) {
+        sendJson(res, 401, { error: "unauthorized" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, shutting_down: true, machine_id: OTHER_MACHINE_ID });
+      if (!staleServerClosed) {
+        staleServerClosed = true;
+        staleServer.closeAllConnections?.();
+        staleServer.close();
+      }
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  await new Promise<void>((resolve) => staleServer.listen(0, "127.0.0.1", resolve));
+  const bridgePort = (staleServer.address() as AddressInfo).port;
+  t.after(() => {
+    if (!staleServerClosed) {
+      staleServer.closeAllConnections?.();
+      return new Promise<void>((resolve) => staleServer.close(() => resolve()));
+    }
+  });
+
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "peer-adapter.json"),
+    JSON.stringify({
+      url: `http://127.0.0.1:${bridgePort}`,
+      token: adapterToken,
+      pid: 999999,
+      config_path: store.piLinkConfigPath,
+    }),
+    "utf8",
+  );
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
+  });
+  t.after(() => plugin.close?.());
+
+  const res = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(res.status, 200);
+  const view = res.body as HubStatusView;
+  assert.equal(view.daemon.state, "running");
+  assert.equal(view.daemon.bridgeReachable, true);
+  assert.equal(view.daemon.error, null);
+  assert.ok(view.daemon.pid && isPidAlive(view.daemon.pid));
+  assert.deepEqual(shutdownCalledWith, {
+    auth: `Bearer ${adapterToken}`,
+    origin: undefined,
+    body: { expected_machine_id: OTHER_MACHINE_ID },
+  });
+
+  await plugin.close?.();
+  await waitForPidExit(view.daemon.pid);
+});
+
+test("reclaims_legacy_stale_same_config_pi_link_via_sigterm_when_shutdown_endpoint_absent", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const hubDir = await makeTempDir("pi-hub-reclaim-legacy-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "spawned.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath });
+  const bridgePort = await getFreePort();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  // Start a legacy fake pi-link (no /local/shutdown endpoint) with OLD machine_id on store.piLinkConfigPath.
+  await store.writePiLinkConfig(sampleConfig(hub.url, OTHER_MACHINE_ID));
+  const legacyChild = spawn(
+    fakeBin,
+    ["daemon", "--config", store.piLinkConfigPath, "--agent-dir", agentDir, "--bridge-port", String(bridgePort)],
+    { stdio: "ignore" },
+  );
+  t.after(() => {
+    if (legacyChild.pid && isPidAlive(legacyChild.pid)) {
+      try { process.kill(legacyChild.pid, "SIGKILL"); } catch {}
+    }
+  });
+  assert.ok(legacyChild.pid);
+  // Wait for legacy fake pi-link to listen on bridgePort.
+  const readyDeadline = Date.now() + 5000;
+  while (Date.now() < readyDeadline) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${bridgePort}/local/status`);
+      if (r.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 30));
+  }
+
+  // Write legacy peer-adapter.json (no config_path field, just url/token/pid like pi-link 0.3.1).
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "peer-adapter.json"),
+    JSON.stringify({
+      url: `http://127.0.0.1:${bridgePort}`,
+      token: "legacy_adapter_token_123456",
+      pid: legacyChild.pid,
+    }),
+    "utf8",
+  );
+
+  // User re-logs in with NEW machine_id overwriting pi-link.json.
+  await store.writePiLinkConfig(sampleConfig(hub.url, MACHINE_ID));
+  await store.writeHubState(sampleState(hub.url, { configOwnership: "managed" }));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
+  });
+  t.after(() => plugin.close?.());
+
+  const res = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(res.status, 200);
+  const view = res.body as HubStatusView;
+  assert.equal(view.daemon.state, "running");
+  assert.equal(view.daemon.bridgeReachable, true);
+  assert.equal(view.daemon.error, null);
+  assert.ok(view.daemon.pid && view.daemon.pid !== legacyChild.pid);
+
+  await waitForPidExit(legacyChild.pid);
+  const liveStatus = await (await fetch(`http://127.0.0.1:${bridgePort}/local/status`)).json() as { machine_id: string };
+  assert.equal(liveStatus.machine_id, MACHINE_ID);
+
+  await plugin.close?.();
+  await waitForPidExit(view.daemon.pid);
+});
+
+test("refuses_to_reclaim_different_config_pi_link_and_preserves_port_conflict", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-diff-cfg-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const pidLogPath = join(binDir, "spawned.pids");
+  const fakeBin = await writeFakePiLink(binDir, { pidLogPath });
+  let shutdownCalled = false;
+  const otherBridge = await startHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: OTHER_MACHINE_ID,
+        machine_name: "other-work-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: "https://hub.pi.emath.top",
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/shutdown") {
+      shutdownCalled = true;
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  t.after(() => otherBridge.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig("https://hub.pi.emath.top", MACHINE_ID));
+
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "peer-adapter.json"),
+    JSON.stringify({
+      url: `http://127.0.0.1:${otherBridge.port}`,
+      token: "other_config_token",
+      pid: 999998,
+      config_path: join(hubDir, "other-profile-pi-link.json"),
+    }),
+    "utf8",
+  );
+
+  const supervisor = new HubDaemonSupervisor({
+    agentDir,
+    bridgePort: otherBridge.port,
+    env: { PI_HUB_BRIDGE_PORT: String(otherBridge.port) },
+  });
+  t.after(() => supervisor.stop());
+
+  const snap = await supervisor.ensureRunning({
+    binaryPath: fakeBin,
+    configPath: store.piLinkConfigPath,
+    machineId: MACHINE_ID,
+  });
+  assert.equal(shutdownCalled, false, "must never shut down a daemon running a different config file");
+  assert.equal(snap.state, "port_conflict");
+  assert.equal(snap.mode, "none");
+  assert.match(snap.error ?? "", /已被其他实例占用/);
+  await assert.rejects(() => stat(pidLogPath), { code: "ENOENT" });
+});
+
+test("managed_spawn_enables_exit_on_stdin_eof_and_managed_logout_stops_orphaned_same_config_daemon", async (t) => {
+  const hubDir = await makeTempDir("pi-hub-stdin-managed-");
+  const agentDir = await makeTempDir("pi-hub-agent-");
+  const binDir = await makeTempDir("pi-hub-bin-");
+  t.after(async () => {
+    await rm(hubDir, { recursive: true, force: true });
+    await rm(agentDir, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
+
+  const envLogPath = join(binDir, "env.log");
+  const fakeBin = join(binDir, "pi-link");
+  await writeFile(
+    fakeBin,
+    `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+const args = process.argv.slice(2);
+const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const cfg = JSON.parse(readFileSync(flag("--config"), "utf8"));
+const port = Number(flag("--bridge-port"));
+writeFileSync(${JSON.stringify(envLogPath)}, JSON.stringify({
+  exitOnStdinEof: process.env.PI_LINK_EXIT_ON_STDIN_EOF ?? null,
+  stdinReadable: !process.stdin.readableEnded,
+}));
+const server = createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/local/status") {
+    const body = JSON.stringify({
+      running: true,
+      machine_id: cfg.machine_id,
+      machine_name: cfg.machine_name,
+      iroh_node_id: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      hub_url: cfg.hub_url,
+      active_proxies: [],
+    });
+    res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+    res.end(body);
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+server.listen(port, "127.0.0.1");
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+    "utf8",
+  );
+  await chmod(fakeBin, 0o755);
+
+  const bridgePort = await getFreePort();
+  const hubState = { meStatus: 200, meCalls: 0, machinesCalls: 0, hubUrl: "" };
+  const hub = await startHttpServer(createMockHubHandler(hubState));
+  hubState.hubUrl = hub.url;
+  t.after(() => hub.close());
+
+  const store = new HubStateStore(hubDir);
+  await store.writePiLinkConfig(sampleConfig(hub.url, MACHINE_ID));
+  await store.writeHubState(sampleState(hub.url, { configOwnership: "managed" }));
+
+  const plugin = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(bridgePort), PI_LINK_BIN: fakeBin },
+  });
+  t.after(() => plugin.close?.());
+
+  const initial = await dispatchPlugin(plugin, "/api/hub/status");
+  assert.equal(initial.status, 200);
+  const view = initial.body as HubStatusView;
+  assert.equal(view.daemon.state, "running");
+  assert.ok(view.daemon.pid);
+
+  const envCaptured = JSON.parse(await readFile(envLogPath, "utf8")) as { exitOnStdinEof: string | null };
+  assert.equal(envCaptured.exitOnStdinEof, "1", "managed spawn must set PI_LINK_EXIT_ON_STDIN_EOF=1");
+  await plugin.close?.();
+  await waitForPidExit(view.daemon.pid);
+
+  // Part 2: Orphaned managed daemon attached as external is still stopped on managed logout.
+  let orphanShutdownCalled = false;
+  let orphanClosed = false;
+  const orphanToken = "orphan_managed_token_1234";
+  const orphanServer = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/local/status") {
+      sendJson(res, 200, {
+        running: true,
+        machine_id: MACHINE_ID,
+        machine_name: "dev-mac",
+        iroh_node_id: deriveIrohEd25519PublicKeyHex(SECRET_IROH_KEY),
+        hub_url: hub.url,
+        active_proxies: [],
+      });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/local/shutdown" && req.headers.authorization === `Bearer ${orphanToken}`) {
+      orphanShutdownCalled = true;
+      sendJson(res, 200, { ok: true, shutting_down: true });
+      if (!orphanClosed) {
+        orphanClosed = true;
+        orphanServer.closeAllConnections?.();
+        orphanServer.close();
+      }
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  });
+  await new Promise<void>((resolve) => orphanServer.listen(0, "127.0.0.1", resolve));
+  const orphanPort = (orphanServer.address() as AddressInfo).port;
+  t.after(() => {
+    if (!orphanClosed) {
+      orphanServer.closeAllConnections?.();
+      return new Promise<void>((resolve) => orphanServer.close(() => resolve()));
+    }
+  });
+
+  await store.writePiLinkConfig(sampleConfig(hub.url, MACHINE_ID));
+  await store.writeHubState(sampleState(hub.url, { configOwnership: "managed" }));
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "peer-adapter.json"),
+    JSON.stringify({
+      url: `http://127.0.0.1:${orphanPort}`,
+      token: orphanToken,
+      pid: 999997,
+      config_path: store.piLinkConfigPath,
+    }),
+    "utf8",
+  );
+
+  const plugin2 = createHubPlugin({
+    hubDir,
+    agentDir,
+    bridgePort: orphanPort,
+    env: { PI_HUB_DIR: hubDir, PI_HUB_BRIDGE_PORT: String(orphanPort), PI_LINK_BIN: fakeBin },
+  });
+  t.after(() => plugin2.close?.());
+
+  const attached = await dispatchPlugin(plugin2, "/api/hub/status");
+  assert.equal((attached.body as HubStatusView).daemon.state, "running");
+
+  const loggedOut = await dispatchPlugin(plugin2, "/api/hub/logout");
+  assert.equal(loggedOut.status, 200);
+  assert.equal(orphanShutdownCalled, true, "managed logout must cleanly shut down an orphaned same-config daemon");
+});
