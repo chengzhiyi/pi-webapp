@@ -10,10 +10,10 @@ const text = {
     deny: "拒绝",
   },
   en: {
-    title: "Plugin requests execute permission",
+    title: "A plugin requests permission to execute",
     body: (plugin: string, title: string) => `Plugin ${plugin} wants background task "${title}" to gain file write and command access.`,
     scope: "This task was read-only until now. Consent applies once and is never remembered.",
-    allow: "Allow once",
+    allow: "Allow",
     deny: "Deny",
   },
 };
