@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { build } from "esbuild";
 import { HostedPluginManager } from "../../src/server/plugins/hosted/lifecycle/manager.ts";
 import { ServerPluginRegistry } from "../../src/server/plugins/registry/registry.ts";
+import { filesPlugin } from "../../src/plugins/builtin/files/server/plugin.ts";
+import { gitPlugin } from "../../src/plugins/builtin/git/server/plugin.ts";
+import { createHubPlugin } from "../../src/plugins/builtin/hub/server/plugin.ts";
 import { SelfUpdater } from "../../src/server/updates/self-update.ts";
 import { pairRoot, readPair } from "../../src/server/updates/hosted-pair.ts";
 import { integrationFixture, hostedId, integrity } from "../helpers/hosted-integration-fixture.ts";
@@ -80,4 +83,62 @@ test("open terminals are a confirmation, released only after the user confirms",
   assert.deepEqual(registry.restartConfirmations(), ["有 2 个终端正在运行，升级会关闭它们"]);
   await registry.releaseForRestart();
   assert.equal(released, 1); assert.deepEqual(registry.restartConfirmations(), []);
+});
+
+test("in-flight passive/read-only plugin routes never block update restarts while mutating routes still do", async () => {
+  let markStatusStarted!: () => void;
+  let releaseStatus!: () => void;
+  let releaseWrite!: () => void;
+  const statusStarted = new Promise<void>(resolve => { markStatusStarted = resolve; });
+  const statusDone = new Promise<void>(resolve => { releaseStatus = resolve; });
+  const writeDone = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const plugin = {
+    metadata: { id: "sample" },
+    routes: ["/api/sample/status", "/api/sample/write"],
+    nonBlockingRoutes: ["/api/sample/status"],
+    async handle(context: { path: string }) {
+      if (context.path === "/api/sample/status") { markStatusStarted(); await statusDone; return; }
+      await writeDone;
+    },
+  } as unknown as ServerPlugin;
+  const registry = new ServerPluginRegistry([plugin], { enabled: () => true } as never);
+  const ctx = (path: string) => ({
+    path, body: { sessionId: "s1" }, res: {} as never,
+    snapshot: () => ({} as never), busyWorkspaces: () => [], json: () => {},
+  });
+
+  const pendingStatus = registry.dispatch(ctx("/api/sample/status"));
+  await statusStarted;
+  assert.equal(registry.restartBlocker(), null, "passive status route must not hard-block update restarts");
+  await assert.rejects(
+    registry.toggle("sample", false, "rev", () => {}),
+    /插件操作正在进行，请等待完成/,
+    "toggling the same plugin still waits for its in-flight request",
+  );
+  releaseStatus();
+  await pendingStatus;
+
+  const pendingWrite = registry.dispatch(ctx("/api/sample/write"));
+  assert.equal(registry.restartBlocker(), "插件操作正在进行，请完成后再升级", "mutating route must still block update restarts until done");
+  releaseWrite();
+  await pendingWrite;
+  assert.equal(registry.restartBlocker(), null);
+});
+
+test("builtin hub, files, and git plugins mark passive read routes as non-blocking while keeping write routes blocking", () => {
+  const hub = createHubPlugin();
+  assert.ok(hub.nonBlockingRoutes?.includes("/api/hub/status"), "hub status polling must not block updates");
+  assert.ok(!hub.nonBlockingRoutes?.includes("/api/hub/logout"), "hub mutations must remain blocking");
+  assert.ok(!hub.nonBlockingRoutes?.includes("/api/hub/capability-toggle"), "hub capability toggles must remain blocking");
+
+  assert.ok(filesPlugin.nonBlockingRoutes?.includes("/api/workspace/files/list"));
+  assert.ok(filesPlugin.nonBlockingRoutes?.includes("/api/workspace/files/preview"));
+  assert.ok(filesPlugin.nonBlockingRoutes?.includes("/api/workspace/files/status"));
+  assert.ok(filesPlugin.nonBlockingRoutes?.includes("/api/workspace/files/search"));
+  assert.ok(!filesPlugin.nonBlockingRoutes?.includes("/api/workspace/files/write"), "file writes must remain blocking");
+
+  assert.ok(gitPlugin.nonBlockingRoutes?.includes("/api/workspace/git/status"));
+  assert.ok(gitPlugin.nonBlockingRoutes?.includes("/api/workspace/git/diff"));
+  assert.ok(gitPlugin.nonBlockingRoutes?.includes("/api/workspace/git/control"));
+  assert.ok(!gitPlugin.nonBlockingRoutes?.includes("/api/workspace/git/write"), "git writes must remain blocking");
 });

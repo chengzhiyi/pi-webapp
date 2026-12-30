@@ -9,6 +9,7 @@ import { handleNativeFileRequest } from "./native-file-request.ts";
 export const filesPlugin: ServerPlugin = {
   metadata,
   routes: ["/api/workspace/files/list", "/api/workspace/files/preview", "/api/workspace/files/raw", "/api/workspace/files/write", "/api/workspace/files/status", "/api/workspace/files/search", localFileActionRoute],
+  nonBlockingRoutes: ["/api/workspace/files/list", "/api/workspace/files/preview", "/api/workspace/files/raw", "/api/workspace/files/status", "/api/workspace/files/search"],
   async handle(context) {
     const { path, body, snapshot, sessionMeta, json, res } = context;
     if (path === localFileActionRoute) return handleNativeFileRequest(context);

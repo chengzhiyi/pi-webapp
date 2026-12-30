@@ -7,6 +7,7 @@ import { PluginManagementError, PluginPreferences } from "./preferences.ts";
 export class ServerPluginRegistry {
   readonly routes: string[];
   private readonly running = new Map<string, number>();
+  private restartBlockingCount = 0;
   private changing = false;
   readonly plugins: readonly ServerPlugin[];
   readonly preferences: PluginPreferences;
@@ -50,9 +51,14 @@ export class ServerPluginRegistry {
     if (this.changing) { context.json(409, { error: "插件配置正在保存，请稍后重试" }); return true; }
     if (!this.preferences.enabled(plugin.metadata.id)) { context.json(403, { error: "插件已停用", errorCode: "plugin_disabled" }); return true; }
     const id = plugin.metadata.id;
+    const blocksRestart = !plugin.nonBlockingRoutes?.includes(context.path);
     this.running.set(id, (this.running.get(id) ?? 0) + 1);
+    if (blocksRestart) this.restartBlockingCount += 1;
     try { await plugin.handle(context); }
-    finally { this.running.set(id, this.running.get(id)! - 1); }
+    finally {
+      this.running.set(id, this.running.get(id)! - 1);
+      if (blocksRestart) this.restartBlockingCount -= 1;
+    }
     return true;
   }
   async runAgentAction(id: string, cwd: string, sessionId: string, action: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -60,29 +66,37 @@ export class ServerPluginRegistry {
     if (!plugin?.agentAction || !this.preferences.enabled(id)) throw new PluginManagementError("插件不可用或已停用", 403);
     if (this.changing) throw new PluginManagementError("插件配置正在保存，请稍后重试");
     this.running.set(id, (this.running.get(id) ?? 0) + 1);
+    this.restartBlockingCount += 1;
     try { return await plugin.agentAction(cwd, sessionId, action, input, signal); }
-    finally { this.running.set(id, this.running.get(id)! - 1); }
+    finally {
+      this.running.set(id, this.running.get(id)! - 1);
+      this.restartBlockingCount -= 1;
+    }
   }
   async coordinateStart<T>(cwd: string, operation: () => Promise<T>): Promise<T> {
     if (this.changing) throw new PluginManagementError("插件配置正在保存，请稍后重试");
     const key = "@host/start";
     this.running.set(key, (this.running.get(key) ?? 0) + 1);
+    this.restartBlockingCount += 1;
     let run = operation;
     for (const plugin of this.plugins) if (plugin.coordinateStart && this.preferences.enabled(plugin.metadata.id)) {
       const next = run;
       run = () => plugin.coordinateStart!(cwd, next);
     }
     try { return await run(); }
-    finally { this.running.set(key, this.running.get(key)! - 1); }
+    finally {
+      this.running.set(key, this.running.get(key)! - 1);
+      this.restartBlockingCount -= 1;
+    }
   }
   requestFailure(error: unknown) {
     if (error instanceof PluginManagementError) return { status: error.status, body: { error: error.message, errorCode: "validation_error", reason: "plugin_busy" } };
     for (const plugin of this.plugins) { const failure = plugin.requestFailure?.(error); if (failure) return failure; }
     return null;
   }
-  /** Short-lived plugin operations only; these finish on their own. */
+  /** Short-lived mutating plugin operations only; passive read/status routes never block updates. */
   restartBlocker() {
-    return this.changing || [...this.running.values()].some(count => count > 0) ? "插件操作正在进行，请完成后再升级" : null;
+    return this.changing || this.restartBlockingCount > 0 ? "插件操作正在进行，请完成后再升级" : null;
   }
   /** Things the user confirms away (open terminals); a plugin never refuses an update outright. */
   restartConfirmations(): string[] {
