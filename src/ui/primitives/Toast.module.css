@@ -13,10 +13,11 @@
 }
 .toast {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  width: 100%;
-  padding: 10px 10px 10px 14px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 9px 10px 9px 14px;
   border-radius: 10px;
   background: var(--dsw-alias-toast-bg);
   color: var(--dsw-static-neutral-bluish-00);
@@ -26,19 +27,21 @@
   pointer-events: auto;
   animation: toast-in 160ms var(--ds-ease-in-out);
 }
-.toast[data-tone='error'] { border-left: 3px solid var(--dsw-alias-state-error-secondary); }
+.toast[data-tone='error'] { align-items: flex-start; width: 100%; border-left: 3px solid var(--dsw-alias-state-error-secondary); }
 .body { flex: 1; min-width: 0; }
+.bodyInline { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
 .message { margin: 0; overflow-wrap: anywhere; }
 .detail { margin-top: 4px; opacity: 0.75; font-size: 12px; }
 .detail summary { cursor: pointer; }
 .detail pre { margin: 4px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .action { margin-top: 6px; padding: 2px 8px; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
-.action:hover { background: rgba(255, 255, 255, 0.12); }
+.actionInline { flex: none; padding: 2px 9px; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.action:hover, .actionInline:hover { background: rgba(255, 255, 255, 0.12); }
 .close { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: 0.7; cursor: pointer; font-size: 16px; line-height: 20px; }
 .close:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
-/* Near full width on narrow screens, a top toast would sit over page headers (back links, toolbars), so dock it at the bottom. */
-@media (max-width: 767px) {
+/* Near full width on narrow/tablet screens, a top toast would sit over page headers (back links, tabs, toolbars), so dock it at the bottom. */
+@media (max-width: 820px) {
   .viewport { top: auto; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); flex-direction: column-reverse; }
   .toast { animation-name: toast-in-up; }
 }

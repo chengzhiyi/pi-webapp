@@ -784,13 +784,37 @@ export function useHostedPlugins(connected: boolean, sessionId: string | undefin
     window.addEventListener("pi:hosted-catalog-changed", reconnect);
     void hostedApi.catalog(abort.signal).then(catalog => { if (alive) {
       setCards(previous => retainHostedCards(catalog.plugins, previous));
-      setCardsById(new Map(catalog.plugins.map(card => [card.pluginId, card])));
+      setCardsById(previous => {
+        if (
+          previous.size === catalog.plugins.length
+          && catalog.plugins.every(card => {
+            const old = previous.get(card.pluginId);
+            return old !== undefined && JSON.stringify(old) === JSON.stringify(card);
+          })
+        ) {
+          return previous;
+        }
+        return new Map(catalog.plugins.map(card => [card.pluginId, card]));
+      });
       setCatalogOffline(Boolean(catalog.offline));
       setCatalogLoaded(true);
-      setApprovals(catalog.approvals ?? []);
+      const nextApprovals = catalog.approvals ?? [];
+      setApprovals(previous =>
+        previous.length === nextApprovals.length
+        && (previous.length === 0 || JSON.stringify(previous) === JSON.stringify(nextApprovals))
+          ? previous
+          : nextApprovals
+      );
       // Only authoritative disabled/uninstalled state retires owned tabs. Pending
       // updates and failed reads must leave the mounted editor and undo intact.
-      if (!catalog.offline) setInactivePlugins(catalog.plugins.filter(card => !card.installed || !card.enabled).map(card => card.pluginId));
+      if (!catalog.offline) {
+        const nextInactive = catalog.plugins.filter(card => !card.installed || !card.enabled).map(card => card.pluginId);
+        setInactivePlugins(previous =>
+          previous.length === nextInactive.length && previous.every((id, index) => id === nextInactive[index])
+            ? previous
+            : nextInactive
+        );
+      }
       setError("");
     } }).catch(() => { /* Read failures are owned by the plugin management page; a global banner would only repeat them outside the layout. Previous cards stay mounted. */ });
     return () => { alive = false; abort.abort(); window.removeEventListener("pi:hosted-catalog-changed", reconnect); };

@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TurnReference, WebSlotName } from "@chengzhiyi/pi-web-protocol";
 import type { LoadedPlugin } from "../../plugins/plugin-runtime.tsx";
-import { HeroShell } from "#client/conversation/view/EmptyHero.tsx";
-import { StateDot, IconPlusOutline16, dismissToast, showToast } from "#ui/primitives/index.ts";
+import { HeroShell, workspaceLabel } from "#client/conversation/view/EmptyHero.tsx";
+import { StateDot, IconFolderOpen16, IconPlusOutline16, dismissToast, showToast } from "#ui/primitives/index.ts";
 import { PiProjectPicker, type ProjectPickerOptions, type ProjectTarget } from "../../workspace/PiProjectPicker.tsx";
 import conversationCss from "#client/conversation/view/ConversationRoot.module.css";
 import inputCss from "#client/conversation/composer/InputBar.module.css";
@@ -14,7 +14,7 @@ import type { CommandOption, ModelOption } from "../../bridge/pi-bridge.ts";
 import { PiMarkdown } from "./PiMarkdown.tsx";
 import { ReasoningRow } from "#client/conversation/message/ReasoningRow.tsx";
 import { AgentActivity } from "#client/conversation/message/AgentActivity.tsx";
-import { conversationActivity, conversationIsWorking } from "../model/conversation-activity.ts";
+import { conversationActivity, conversationActivityDetail, conversationIsWorking } from "../model/conversation-activity.ts";
 import { useActivityElapsed } from "../model/use-activity-elapsed.ts";
 import { StreamingSpeedRow, ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
 import { useHostedTranscript } from "../../plugins/hosted/ui/transcript.ts";
@@ -213,7 +213,7 @@ const PiMessage = memo(function PiMessage({ message, results, loadImage, running
   return (
     <div className="pi-message" data-message-role={message.role}>
       {message.blocks.map((block, index) => {
-        if (block.kind === "thinking") return <ReasoningRow key={index} text={block.text} running={running} />;
+        if (block.kind === "thinking") return block.text.trim() ? <ReasoningRow key={index} text={block.text} running={running} /> : null;
         if (block.kind === "toolCall") return <PiToolRow key={block.toolCallId || index} block={block} result={block.toolCallId ? results.get(block.toolCallId) : undefined} running={running} cwd={cwd} onInspect={onInspect} />;
         if (block.kind === "image") return <div className="pi-image-note" key={index}>{block.text}</div>;
         return <PiMarkdown key={index} text={block.text} streaming={running} />;
@@ -222,7 +222,7 @@ const PiMessage = memo(function PiMessage({ message, results, loadImage, running
   );
 });
 
-function ModelErrorCard({ error, onDismiss }: { error: string; onDismiss: () => void }) {
+function ModelErrorCard({ error, onDismiss, onRetry, onSwitchModel }: { error: string; onDismiss: () => void; onRetry?: () => void; onSwitchModel?: () => void }) {
   const [copied, setCopied] = useState(false);
   const parsed = parseModelError(error);
   const meta = [parsed.status && `HTTP ${parsed.status}`, parsed.type].filter(Boolean).join(" · ");
@@ -230,15 +230,22 @@ function ModelErrorCard({ error, onDismiss }: { error: string; onDismiss: () => 
   return <div className="pi-model-error" role="alert">
     <div className="pi-model-error-title"><strong>{t("模型请求失败", "Model request failed")}</strong>{meta && <span className="pi-model-error-meta">{meta}</span>}<button type="button" className="pi-error-dismiss" aria-label={t("关闭错误", "Dismiss error")} onClick={onDismiss}>×</button></div>
     <p className="pi-model-error-message">{parsed.usageLimit ? t("模型服务的使用额度已耗尽。请切换模型或等待额度恢复后重试。", "The model service usage limit has been reached. Switch models or try again after the limit resets.") : parsed.message}</p>
-    <div className="pi-model-error-footer">{parsed.requestId && <span className="pi-model-error-request" title={t("请求 ID", "Request ID")}>{parsed.requestId}</span>}<button type="button" className="pi-model-error-copy" onClick={copy}>{copied ? t("已复制", "Copied") : t("复制详情", "Copy details")}</button></div>
+    <div className="pi-model-error-footer">
+      {parsed.requestId && <span className="pi-model-error-request" title={t("请求 ID", "Request ID")}>{parsed.requestId}</span>}
+      <div className="pi-model-error-actions">
+        {onRetry && <button type="button" className={parsed.usageLimit ? "pi-model-error-action" : "pi-model-error-action pi-model-error-action-primary"} data-model-error-retry="" onClick={onRetry}>{t("重试", "Retry")}</button>}
+        {onSwitchModel && <button type="button" className={parsed.usageLimit ? "pi-model-error-action pi-model-error-action-primary" : "pi-model-error-action"} data-model-error-switch="" onClick={onSwitchModel}>{t("切换模型", "Switch model")}</button>}
+        <button type="button" className="pi-model-error-copy" onClick={copy}>{copied ? t("已复制", "Copied") : t("复制详情", "Copy details")}</button>
+      </div>
+    </div>
   </div>;
 }
 
 interface PiTurnProps {
-  turn: ConversationTurn; results: Map<string, ViewMessage>; model: string | null; loadImage: Props["onLoadImage"]; onInspect: (id: string) => void; onRestoreSelectionRef?: Props["onRestoreSelectionRef"]; renderPluginSlot: Props["renderPluginSlot"]; renderToolView: Props["renderToolView"]; artifactTools: readonly string[]; viewTools: readonly string[]; hasTurnTailSlot?: boolean; running?: boolean; cwd?: string; superseded?: boolean;
+  turn: ConversationTurn; results: Map<string, ViewMessage>; model: string | null; loadImage: Props["onLoadImage"]; onInspect: (id: string) => void; onRestoreSelectionRef?: Props["onRestoreSelectionRef"]; onRetryTurn?: (promptText: string) => void; onBranchTurn?: (entryId: string) => void; onSwitchModel?: () => void; canRetryTurn?: boolean; canBranchTurn?: boolean; renderPluginSlot: Props["renderPluginSlot"]; renderToolView: Props["renderToolView"]; artifactTools: readonly string[]; viewTools: readonly string[]; hasTurnTailSlot?: boolean; running?: boolean; cwd?: string; superseded?: boolean;
 }
 
-const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect, onRestoreSelectionRef, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false }: PiTurnProps) {
+const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect, onRestoreSelectionRef, onRetryTurn, onBranchTurn, onSwitchModel, canRetryTurn = false, canBranchTurn = false, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false }: PiTurnProps) {
   useLocale();
   const lastAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant" && message.blocks.some((block) => block.kind === "text" && block.text.trim()));
   const answerBlocks = lastAssistant?.blocks.filter((block) => block.kind === "text") ?? [];
@@ -263,6 +270,12 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
   const failures = recovered ? [] : failedMessages.filter((message) => !dismissedFailures.has(message.id));
   const streamingMessage = running ? turn.messages.find((message) => message.id === "stream") : undefined;
   const timedCallCount = turn.messages.filter((message) => message.role === "assistant" && message.usage?.ttftMs !== undefined).length;
+  const userMessage = turn.messages.find((message) => message.role === "user");
+  const rawUserText = userMessage?.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n") ?? "";
+  const retryPrompt = rawUserText ? displayUserMessage(rawUserText).text.trim() : "";
+  const branchEntryId = userMessage && !userMessage.id.startsWith("pending-") ? userMessage.id : undefined;
+  const handleRetry = onRetryTurn && canRetryTurn && retryPrompt ? () => onRetryTurn(retryPrompt) : undefined;
+  const handleBranch = onBranchTurn && canBranchTurn && branchEntryId ? () => onBranchTurn(branchEntryId) : undefined;
   return <div className="pi-turn" data-turn={turn.index}>
     {turn.messages.filter((message) => message.role === "user" || message.role === "notice").map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} onRestoreSelectionRef={onRestoreSelectionRef} />)}
     {process.length > 0 && <>
@@ -274,9 +287,9 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
     {toolViewCalls(turn.messages, viewTools).map(({ key, call }) => <div key={key} data-tool-view={call.toolName}>{renderToolView?.(call, call.toolCallId ? results.get(call.toolCallId) : undefined, running && !results.has(call.toolCallId ?? ""))}</div>)}
     {answerBlocks.length > 0 && lastAssistant && <PiMessage message={{ ...lastAssistant, blocks: answerBlocks }} results={results} loadImage={loadImage} running={lastAssistant.id === "stream"} />}
     {turn.messages.filter((message) => message.role === "tool" && (!message.toolCallId || !results.has(message.toolCallId))).map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} />)}
-    {failures.map((message) => <ModelErrorCard key={`${message.id}-error`} error={message.error!} onDismiss={() => setDismissedFailures(current => new Set(current).add(message.id))} />)}
+    {failures.map((message) => <ModelErrorCard key={`${message.id}-error`} error={message.error!} onDismiss={() => setDismissedFailures(current => new Set(current).add(message.id))} onRetry={handleRetry} onSwitchModel={canRetryTurn ? onSwitchModel : undefined} />)}
     {running && streamingMessage?.liveTokPerSec !== undefined && <StreamingSpeedRow tokPerSec={streamingMessage.liveTokPerSec} />}
-    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} timedCallCount={timedCallCount} />}
+    {!running && failures.length === 0 && (lastAssistant || (turn.usage && turn.usage.totalTokens > 0)) && <TurnActions text={answer} timestamp={lastAssistant?.timestamp} usage={turn.usage} model={lastAssistant?.model ?? model} timedCallCount={timedCallCount} onRetry={!superseded ? handleRetry : undefined} onBranch={handleBranch} />}
     {renderPluginSlot("turn.tail", { id: turn.id, completed: !running, messageIds: turn.messages.map((message) => message.id), toolCallIds: turn.messages.flatMap((message) => message.blocks.filter((block) => block.kind === "toolCall" && block.toolCallId).map((block) => block.toolCallId!)) })}
   </div>;
 }, (previous, next) => {
@@ -284,11 +297,16 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
     || previous.superseded !== next.superseded
     || previous.model !== next.model
     || previous.cwd !== next.cwd
+    || previous.canRetryTurn !== next.canRetryTurn
+    || previous.canBranchTurn !== next.canBranchTurn
     || previous.hasTurnTailSlot !== next.hasTurnTailSlot
     || previous.viewTools !== next.viewTools
     || previous.artifactTools !== next.artifactTools
     || previous.onInspect !== next.onInspect
-    || previous.onRestoreSelectionRef !== next.onRestoreSelectionRef) {
+    || previous.onRestoreSelectionRef !== next.onRestoreSelectionRef
+    || previous.onRetryTurn !== next.onRetryTurn
+    || previous.onBranchTurn !== next.onBranchTurn
+    || previous.onSwitchModel !== next.onSwitchModel) {
     return false;
   }
   if (!sameTurn(previous.turn, next.turn)) return false;
@@ -366,7 +384,7 @@ const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], selectionRefs: [
  * (draft, uploads, commands, send rules) into the floating shell instead of the
  * docked card, so nothing is copied between two composers.
  */
-function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerFill, composerSelectionAttach, composerNotice, externalDraft, onOpenTree, session, fleet, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction, onWorkbenchCommand }: Pick<Props, "session" | "fleet" | "composerFill" | "composerSelectionAttach" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction" | "onWorkbenchCommand"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; composerNotice?: ReactNode; externalDraft?: { id: number; sessionId: string; text: string } | null; onOpenTree?: () => void; onSend: ComposerSend }) {
+function PiInputBar({ hero, projectPicker, suspended = false, floating = null, floatingStatus, renderTranscript, latestTurnHasCard = false, interaction, composerFill, composerSelectionAttach, composerNotice, externalDraft, externalModelOpenSignal = 0, onOpenTree, session, fleet, connection, onSend, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, plugins, onPluginAction, onWorkbenchCommand }: Pick<Props, "session" | "fleet" | "composerFill" | "composerSelectionAttach" | "connection" | "projectPicker" | "onUpdateQueuedPrompt" | "onUpload" | "onDiscardAttachment" | "onStop" | "onResume" | "onCompact" | "onNewSession" | "commands" | "models" | "modelsStatus" | "onConfigureModels" | "onSetModel" | "onSetThinkingLevel" | "renderPluginSlot" | "plugins" | "onPluginAction" | "onWorkbenchCommand"> & { hero: boolean; suspended?: boolean; floating?: FloatingTarget | null; floatingStatus: FloatingStatus; renderTranscript?: () => ReactNode; latestTurnHasCard?: boolean; interaction?: ReactNode; composerNotice?: ReactNode; externalDraft?: { id: number; sessionId: string; text: string } | null; externalModelOpenSignal?: number; onOpenTree?: () => void; onSend: ComposerSend }) {
   const locale = useLocale();
   // Keep unsent text and uploads scoped to their session for this tab's lifetime.
   // Setters capture the originating key, so late async replies cannot edit another chat.
@@ -992,9 +1010,16 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
               : <button className={inputCss.primary} type="submit" aria-label={t("发送消息", "Send message")} disabled={!canSend}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" /></svg></button>;
   const modelControl = noModels
     ? <button className="pi-model-setup-trigger" type="button" onClick={onConfigureModels}>{t("配置模型", "Set up a model")}</button>
-    : <PiModelSelect compact={isFloating} openSignal={modelOpenSignal} current={session?.model ?? null} models={models} disabled={!ready || !session?.idle} onSelect={onSetModel} thinkingLevel={session?.thinkingLevel ?? null} thinkingLevels={session?.thinkingLevels ?? []} onSelectThinkingLevel={onSetThinkingLevel} />;
+    : <PiModelSelect compact={isFloating} openSignal={modelOpenSignal + externalModelOpenSignal} current={session?.model ?? null} models={models} disabled={!ready || !session?.idle} onSelect={onSetModel} thinkingLevel={session?.thinkingLevel ?? null} thinkingLevels={session?.thinkingLevels ?? []} onSelectThinkingLevel={onSetThinkingLevel} />;
   const slashHint = running && draft.trimStart().startsWith("/") && !workbenchCommand && !(commandMenu === "slash" && visibleCommands.length > 0)
     && <div className="pi-prompt-hint">{t("运行中仅支持侧边工具指令（如 /btw），其他指令请等待当前回复结束", "Only side-tool commands (such as /btw) can run while busy; wait for the reply for other commands")}</div>;
+  const steerChord = /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘Enter" : "Ctrl+Enter";
+  const runningHint = running && !slashHint && !isFloating && draft.trim().length > 0 && !workbenchCommand
+    && <span className="pi-running-hint" data-running-hint="">
+      <kbd>Enter</kbd><span>{t("排队", "Queue")}</span>
+      <span className="pi-running-hint-sep" aria-hidden="true">·</span>
+      <kbd>{steerChord}</kbd><span>{t("插话引导", "Steer")}</span>
+    </span>;
 
   if (floating) {
     const latest = floatingStatus.latestReply;
@@ -1136,6 +1161,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
           <div className={inputCss.tools}>
             <button className={inputCss.add} type="button" aria-label={t("添加指令", "Add command")} title={t("添加指令", "Add command")} aria-haspopup="listbox" aria-expanded={commandMenu !== null} disabled={!canAttach} onMouseDown={(event) => event.preventDefault()} onClick={() => { setCommandMenu(commandMenu === null ? "button" : null); setActiveCommand(0); textarea.current?.focus(); }}><IconPlusOutline16 size={16} /></button>
             {renderPluginSlot("composer.controls")}
+            {runningHint}
           </div>
           <div className={inputCss.trailing}>
             {modelControl}
@@ -1170,8 +1196,10 @@ function floatingSummary(session: SessionView | null, streaming: ViewMessage | n
 }
 
 export function PiConversation({ floating = null, composerFill, composerSelectionAttach, leadingControl, rightbarControl, composerInteraction, heroStarters, projectPicker, session, fleet, streaming, connection, error, onDismissError, onSend, onRestoreSelectionRef, onLoadImage, onUpload, onDiscardAttachment, onStop, onResume, onCompact, onGetTree, onNavigateTree, onAbortTreeSummary, onSetEntryLabel, onNewSession, commands, models, modelsStatus, onConfigureModels, onSetModel, onSetThinkingLevel, onUpdateQueuedPrompt, renderPluginSlot, renderToolView, renderCallAction, plugins, onPluginAction, onWorkbenchCommand }: Props) {
+  const locale = useLocale();
   const [activeTab, setActiveTab] = useState<"chat" | "trajectory">("chat");
   const [inspectCallId, setInspectCallId] = useState<string | null>(null);
+  const [modelSwitchSignal, setModelSwitchSignal] = useState(0);
   const [treeOpen, setTreeOpen] = useState(false);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState("");
@@ -1200,6 +1228,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     localFiles: optimistic.files,
   } : null), [optimistic, confirmed, session?.sessionId]);
   const activity = conversationActivity(session, streaming, connection, pending !== null);
+  const activityDetail = useMemo(() => conversationActivityDetail(session, streaming, pending !== null, locale), [session, streaming, pending, locale]);
   const working = conversationIsWorking(session, streaming, connection, pending !== null);
   const elapsedSeconds = useActivityElapsed(working, session?.sessionId, session?.activityId);
   const sending = pending !== null;
@@ -1311,8 +1340,8 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     const recent = turns.slice(-20);
     if (recent.length === 0 && !activity) return <p className="pi-floating-transcript-empty">{t("还没有对话。", "No messages yet.")}</p>;
     return <div className="pi-floating-transcript">
-      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} />)}
-      {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} />}
+      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={onGetTree ? openTree : undefined} onSwitchModel={requestModelSwitch} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+      {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
     </div>;
   };
   // A finished turn whose tool card still awaits the user (a proposal to apply) opens to that card;
@@ -1353,6 +1382,17 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
       setTreeError(cause instanceof Error ? cause.message : t("无法读取会话树", "Could not load session tree"));
     });
   }, [onGetTree, session, connection, summarizing]);
+
+  const canRetryTurn = Boolean(session && connection === "connected" && session.idle && !session.interactions?.length && modelsStatus === "ready" && models.some((model) => `${model.provider}/${model.id}` === session.model));
+  const canBranchTurn = Boolean(onGetTree && session && connection === "connected" && summarizing === null);
+  const retryTurn = useCallback((promptText: string) => {
+    if (!canRetryTurn || !promptText.trim()) return;
+    void sendWithEcho(promptText, [], []).catch(() => {});
+  }, [canRetryTurn, sendWithEcho]);
+  const requestModelSwitch = useCallback(() => {
+    if (models.length === 0) { onConfigureModels(); return; }
+    setModelSwitchSignal((value) => value + 1);
+  }, [models.length, onConfigureModels]);
 
   const handleSetEntryLabel = useCallback(async (entryId: string, label: string | undefined) => {
     if (!onSetEntryLabel) return;
@@ -1449,7 +1489,16 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
             {session && !empty && (
               <>
                 <div className={conversationCss.crumbs}>
-                  <span className={`${conversationCss.crumb} ${conversationCss.crumbCurrent}`}>{session.name || t("新会话", "New chat")}</span>
+                  {session.cwd && (
+                    <span className={conversationCss.crumbSeg} data-header-workspace="">
+                      <span className={conversationCss.crumbWorkspace} title={session.cwd}>
+                        <IconFolderOpen16 size={13} className={conversationCss.crumbWorkspaceIcon} />
+                        <span className={conversationCss.crumbWorkspaceLabel}>{workspaceLabel(session.cwd)}</span>
+                      </span>
+                      <span className={conversationCss.crumbSep} aria-hidden="true">/</span>
+                    </span>
+                  )}
+                  <span className={`${conversationCss.crumb} ${conversationCss.crumbCurrent}`} title={session.name || t("新会话", "New chat")}>{session.name || t("新会话", "New chat")}</span>
                 </div>
                 <div className={conversationCss.tabs} role="tablist" aria-label={t("会话视图", "Session views")}>
                   <button className={`${conversationCss.tab} ${activeTab === "chat" ? conversationCss.tabActive : ""}`} role="tab" aria-selected={activeTab === "chat"} type="button" onClick={() => setActiveTab("chat")}>{t("对话", "Chat")}</button>
@@ -1465,7 +1514,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                 className="pi-tree-trigger"
                 disabled={connection !== "connected" || summarizing !== null}
                 aria-label={t("打开会话树 (/tree)", "Open session tree (/tree)")}
-                title={t("打开会话树 (/tree)", "Open session tree (/tree)")}
+                title={t("浏览与切换对话分支 (/tree)", "Browse and switch conversation branches (/tree)")}
                 onClick={() => openTree()}
               >
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
@@ -1474,7 +1523,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                   <circle cx="11.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.35" />
                   <path d="M4.5 5v6M4.5 8.5c0-1.4 1.3-2 5.5-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
                 </svg>
-                <span>/tree</span>
+                <span>{t("分支", "Branches")}</span>
               </button>
             )}
             {rightbarControl}
@@ -1496,15 +1545,15 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                   {t(`显示更早的 ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} 轮对话（共剩余 ${hiddenTurnCount} 轮）`, `Show ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} earlier turns (${hiddenTurnCount} remaining)`)}
                 </button>
               </div>}
-              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} />)}
-              {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} />}
+              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={onRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={onGetTree ? openTree : undefined} onSwitchModel={requestModelSwitch} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+              {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
             </>
           </div></div></div> : <PiTrajectory messages={liveMessages} inspectCallId={inspectCallId} renderCallAction={renderCallAction} />}</div>}
           <div ref={composer} className={conversationCss.composerSeat} data-composer-seat="">
             <div className={`${conversationCss.composerStack} ${empty ? conversationCss.composerHero : ""}`}>
               {empty && <HeroShell t={heroText} renderSlot={(_key: string, _props: unknown, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null} />}
               {!floating && composerInteraction}
-              <PiInputBar composerFill={composerFill} composerSelectionAttach={composerSelectionAttach} projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} fleet={fleet} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} onWorkbenchCommand={onWorkbenchCommand} />
+              <PiInputBar composerFill={composerFill} composerSelectionAttach={composerSelectionAttach} projectPicker={projectPicker} interaction={floating ? composerInteraction : undefined} composerNotice={composerNotice} externalDraft={externalDraft} externalModelOpenSignal={modelSwitchSignal} onOpenTree={() => openTree()} floating={floating} floatingStatus={floatingStatus} renderTranscript={renderFloatingTranscript} latestTurnHasCard={latestTurnHasCard} suspended={composerInteraction !== undefined && composerInteraction !== null} hero={empty} session={session} fleet={fleet} connection={connection} onSend={sendWithEcho} onUpdateQueuedPrompt={onUpdateQueuedPrompt} onUpload={onUpload} onDiscardAttachment={onDiscardAttachment} onStop={onStop} onResume={onResume} onCompact={onCompact} onNewSession={onNewSession} commands={commands} models={models} modelsStatus={modelsStatus} onConfigureModels={onConfigureModels} onSetModel={onSetModel} onSetThinkingLevel={onSetThinkingLevel} renderPluginSlot={renderPluginSlot} plugins={plugins} onPluginAction={onPluginAction} onWorkbenchCommand={onWorkbenchCommand} />
               {empty && !floating && heroStarters}
             </div>
           </div>

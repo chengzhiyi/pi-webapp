@@ -119,12 +119,13 @@ export function usePluginPanel(sessionId: string | undefined, disabledPlugins: r
   return { controller, snapshot, panelId, owners, contexts, contextVersion, breadcrumbs: owned.breadcrumbs, focusHints: owned.focusHints, navVersion, reporterFor, resourceFor, expand, openContent, shown: snapshot.state.expanded && Object.keys(snapshot.state.tabs).length > 0 };
 }
 
-export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, attachSelectionRef, hostedCards, openWorkspaceFile, matchingFileHandlers }: {
+export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins, props, cwd, fillComposer, attachSelectionRef, hostedCards, openWorkspaceFile, matchingFileHandlers, onOpenDiscoverPlugins }: {
   fillComposer?: WorkbenchPanelProps["fillComposer"];
   attachSelectionRef?: (pluginId: string, panelKind: string, contentId: string, input: SelectionReferenceInput, options?: AttachSelectionRefOptions) => Promise<SelectionReference>;
   hostedCards?: ReadonlyMap<string, HostedPluginCard>;
   openWorkspaceFile?(path: string, options?: WorkbenchOpenFileOptions): boolean;
   matchingFileHandlers?(path: string): readonly WorkbenchFileOpenOption[];
+  onOpenDiscoverPlugins?: () => void;
   panel: ReturnType<typeof usePluginPanel>; width: number; narrow: boolean; focus: boolean; onExitFocus: () => void;
   plugins: readonly LoadedPlugin[]; props: PluginHostProps; cwd?: string;
 }) {
@@ -218,6 +219,20 @@ export function PluginPanel({ panel, width, narrow, focus, onExitFocus, plugins,
               </div>;
             })}
             {!groups.length && <p className={filesCss.state}>{t("guide.empty")}</p>}
+            {onOpenDiscoverPlugins && (
+              <button
+                type="button"
+                className={filesCss.guideDiscover}
+                data-guide-discover-cta=""
+                onClick={onOpenDiscoverPlugins}
+              >
+                <span className={filesCss.guideDiscoverCopy}>
+                  <span className={filesCss.guideDiscoverTitle}>{t("guide.discoverTitle")}</span>
+                  <span className={filesCss.guideDiscoverDesc}>{t("guide.discoverDesc")}</span>
+                </span>
+                <span className={filesCss.guideDiscoverArrow} aria-hidden="true"><IconChevronRightOutlineMedium size={14} /></span>
+              </button>
+            )}
           </div>
         </div>;
         const registered = panels.find(item => item.contribution.kind === tab.kind);

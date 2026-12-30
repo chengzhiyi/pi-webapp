@@ -1,18 +1,61 @@
-.controls { display: flex; flex: none; align-items: center; gap: 8px; }
-.action {
+.controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Shared 34px circular footprint matching InputBar's .primary Send circle so
+   Stop and Send sit on the exact same baseline and carry balanced visual weight. */
+.stopPrimary,
+.stopSecondary {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  corner-shape: round;
   cursor: pointer;
   transform: translateY(-2px);
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
 }
-.action:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-.action:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
-.action:disabled { opacity: .45; cursor: default; }
+
+/* Sole running action (no draft): crisp ink circle (dark in light mode, light in
+   dark mode) — unmistakably distinct from Send's brand-blue forward affordance. */
+.stopPrimary {
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+}
+
+.stopPrimary:hover:not(:disabled) {
+  opacity: 0.84;
+}
+
+/* Paired beside primary Send while drafting a follow-up: calm circular tonal
+   surface with hairline stroke, shifting to a gentle danger cue on hover. */
+.stopSecondary {
+  background: var(--dsw-specific-selector);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.stopSecondary:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-error-primary) 34%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.stopPrimary:focus-visible,
+.stopSecondary:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
+.stopPrimary:disabled,
+.stopSecondary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

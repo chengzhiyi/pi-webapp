@@ -90,16 +90,41 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 340px;
+  max-width: 484px;
   overflow: hidden;
   white-space: nowrap;
 }
 
 .crumbSeg {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 140px;
+}
+
+.crumbWorkspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.crumbWorkspaceIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.crumbWorkspaceLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .crumbSep {
@@ -134,6 +159,10 @@
 }
 
 .crumbCurrent {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 340px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   cursor: default;
@@ -515,6 +544,10 @@
   .crumbs {
     flex: 1 1 auto;
     max-width: none;
+  }
+
+  .crumbSeg {
+    display: none;
   }
 
   .headerActions {

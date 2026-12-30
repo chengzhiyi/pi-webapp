@@ -149,7 +149,7 @@ export class HostedDevSources {
 }
 
 type RootState = "waiting-build" | "switching" | "synced" | "pending" | "not-installed" | "error";
-interface WatchedRoot { seen?: string; applied?: string; retry?: boolean; state: RootState; message?: string; code?: string; version?: string; at: string; root: string }
+interface WatchedRoot { seen?: string; applied?: string; attempted?: string; retry?: boolean; state: RootState; message?: string; code?: string; version?: string; at: string; root: string }
 export interface DevSwitcher {
   /** Install-if-needed is NOT done here: a plugin the user never installed is left alone. */
   update(pluginId: string): Promise<HostedPluginCatalog>;
@@ -181,6 +181,10 @@ export class HostedDevWatcher {
   private lastStatus = "";
   private lastNotices = "";
   constructor(options: HostedDevWatcherOptions) { this.options = options; }
+  /** Next poll delay in ms (reflects backoff tier when `pollMs` is not pinned). */
+  get nextPollDelayMs(): number {
+    return this.options.pollMs ?? (this.idleTicks < 5 ? 700 : this.idleTicks < 10 ? 1500 : 3000);
+  }
   start(): void {
     if (this.running) return;
     this.running = true; this.stopped = false; this.idleTicks = 0;
@@ -189,8 +193,7 @@ export class HostedDevWatcher {
       this.current = this.tick().catch(error => { if (this.running) this.log(`poll failed: ${failure(error).message}`); })
         .finally(() => {
           if (!this.running) return;
-          const delayMs = this.options.pollMs ?? (this.idleTicks < 5 ? 700 : this.idleTicks < 10 ? 1500 : 3000);
-          this.timer = setTimeout(loop, delayMs);
+          this.timer = setTimeout(loop, this.nextPollDelayMs);
           this.timer.unref?.();
         });
     };
@@ -198,12 +201,13 @@ export class HostedDevWatcher {
   }
   stop(): void { this.running = false; this.stopped = true; clearTimeout(this.timer); }
   /** Forget what was last applied for a plugin so the next poll re-evaluates it (cheap when nothing changed). */
-  invalidate(id: string): void { const state = this.roots.get(id); if (state) state.applied = undefined; this.idleTicks = 0; }
+  invalidate(id: string): void { const state = this.roots.get(id); if (state) { state.applied = undefined; state.attempted = undefined; } this.idleTicks = 0; }
   /** Re-arm a plugin whose last dev switch stopped on a view barrier once its views clear. */
   invalidateIfBlocked(id: string): boolean {
     const state = this.roots.get(id);
     if (state?.state !== "error" || state.code !== "view_barrier") return false;
     state.applied = undefined;
+    state.attempted = undefined;
     this.idleTicks = 0;
     return true;
   }
@@ -240,27 +244,33 @@ export class HostedDevWatcher {
       if (this.stopped) continue;
       // Dev switches reopen editors, so a parked (pending) build only ever waited on in-flight work, such
       // as an editor mid-save: apply it again on each poll instead of waiting for a click that never comes.
-      if (signature === state.applied) { if (state.retry && this.options.switcher.retry) { active = true; await this.apply(id, state, signature, true); } continue; }
-      active = true;
-      await this.apply(id, state, signature);
+      if (signature === state.applied) {
+        if (state.retry && this.options.switcher.retry && await this.apply(id, state, signature, true)) active = true;
+        continue;
+      }
+      if (await this.apply(id, state, signature)) active = true;
     }
     this.idleTicks = active ? 0 : this.idleTicks + 1;
     await this.publish();
   }
-  private set(id: string, state: WatchedRoot, next: RootState, detail: { message?: string; code?: string; version?: string } = {}) {
+  private set(id: string, state: WatchedRoot, next: RootState, detail: { message?: string; code?: string; version?: string } = {}): boolean {
     const changed = state.state !== next || state.message !== detail.message || state.version !== detail.version;
     state.state = next; state.message = detail.message; state.code = detail.code; state.version = detail.version ?? state.version;
     if (changed) { state.at = new Date().toISOString(); this.log(`${id}: ${next}${detail.version ? ` ${detail.version}` : ""}${detail.message ? ` — ${detail.message}` : ""}`); }
+    return changed;
   }
-  private async apply(id: string, state: WatchedRoot, signature: string, retry = false): Promise<void> {
-    if (!retry) this.set(id, state, "switching"); // a retry stays "pending" until it lands, without flapping the status
+  private async apply(id: string, state: WatchedRoot, signature: string, retry = false): Promise<boolean> {
+    const repeatSameBuild = retry || state.attempted === signature;
+    state.attempted = signature;
+    let changed = false;
+    if (!repeatSameBuild) changed = this.set(id, state, "switching") || changed; // retries of the same build stay in their current state without flapping
     try {
       const catalog = await (retry ? this.options.switcher.retry!(id) : this.options.switcher.update(id));
       const card = catalog.plugins.find(p => p.pluginId === id);
       state.applied = signature; state.retry = !!card?.installed && !!card.pendingVersion;
-      if (!card?.installed) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
-      else if (card.pendingVersion) this.set(id, state, "pending", { version: card.version, message: `Waiting for editors to close before switching to ${card.pendingVersion}` });
-      else this.set(id, state, "synced", { version: card.version });
+      if (!card?.installed) changed = this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" }) || changed;
+      else if (card.pendingVersion) changed = this.set(id, state, "pending", { version: card.version, message: `Waiting for editors to close before switching to ${card.pendingVersion}` }) || changed;
+      else changed = this.set(id, state, "synced", { version: card.version }) || changed;
     } catch (error) {
       const detail = failure(error);
       // Busy/shutdown conditions say nothing about the files, so try again; validation failures wait for the next save.
@@ -271,16 +281,18 @@ export class HostedDevWatcher {
       if (retry) { state.applied = signature; state.retry = transient; }
       else if (!transient) state.applied = signature;
       const notInstalled = detail.code === "not_installed";
-      if (saving) this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" });
-      else if (notInstalled) this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" });
-      else if (detail.code === "view_barrier") this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+      if (saving) changed = this.set(id, state, "pending", { message: "An open editor is saving; switching once it finishes" }) || changed;
+      else if (notInstalled) changed = this.set(id, state, "not-installed", { message: "Not installed; install it from the plugin page to start using this source" }) || changed;
+      else if (detail.code === "view_barrier") changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` }) || changed;
       else if (DEV_RECOVERY_ERROR_CODES.has(detail.code)) {
-        this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` });
+        changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code})` }) || changed;
         this.options.onError?.(error, { stage: "hosted_dev_sync", pluginId: id, code: detail.code });
       }
-      else this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` });
+      else changed = this.set(id, state, "error", { code: detail.code, message: `${detail.message} (${detail.code}). Fix and save again.` }) || changed;
     }
-    state.at = new Date().toISOString(); // tooling waits for "an outcome newer than my build", even when the outcome text repeats
+    // Tooling waits for "an outcome newer than my build" on fresh builds; no-op retries of the same build must not churn status timestamps.
+    if (!repeatSameBuild || changed) state.at = new Date().toISOString();
+    return changed;
   }
   private async publish(): Promise<void> {
     const info = this.info(), notices = JSON.stringify(info);

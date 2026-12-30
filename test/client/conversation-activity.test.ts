@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationActivity, conversationIsWorking } from "../../src/client/conversation/model/conversation-activity.ts";
+import { conversationActivity, conversationActivityDetail, conversationIsWorking } from "../../src/client/conversation/model/conversation-activity.ts";
 import type { SessionView, ViewMessage } from "../../src/client/bridge/pi-bridge.ts";
 import { formatElapsedSeconds } from "../../src/client/conversation/message/format-elapsed.ts";
 
@@ -26,6 +26,31 @@ test("bridges optimistic sending, backend work, and empty stream snapshots", () 
   assert.equal(conversationActivity(busy, stream([]), "connected", false), "working");
   assert.equal(conversationActivity(busy, stream([{ kind: "text", text: "  " }]), "connected", false), "working");
   assert.equal(conversationActivity(busy, stream([{ kind: "thinking", text: "" }]), "connected", false), "working");
+});
+
+test("derives stage details for thinking start and post-tool processing while preserving plain waiting", () => {
+  const busy = { ...session, idle: false };
+  assert.equal(conversationActivityDetail(busy, null, false, "zh"), undefined);
+  assert.equal(conversationActivityDetail(busy, stream([{ kind: "thinking", text: "" }]), false, "zh"), "正在思考");
+  assert.equal(conversationActivityDetail(busy, stream([{ kind: "thinking", text: "" }]), false, "en"), "Thinking");
+  const afterTool: SessionView = {
+    ...busy,
+    messages: [
+      { id: "u1", role: "user", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "Check" }] },
+      { id: "t1", role: "tool", toolCallId: "c1", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "ok" }] },
+    ],
+  };
+  assert.equal(conversationActivityDetail(afterTool, null, false, "zh"), "正在分析工具结果");
+  assert.equal(conversationActivityDetail(afterTool, null, false, "en"), "Analyzing tool output");
+  const runningTool: SessionView = {
+    ...busy,
+    messages: [
+      { id: "u1", role: "user", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "Check" }] },
+      { id: "a1", role: "assistant", timestamp: "2026-01-01", blocks: [{ kind: "toolCall", toolName: "read", toolCallId: "c1", text: "{}" }] },
+    ],
+  };
+  assert.equal(conversationActivityDetail(runningTool, null, false, "zh"), "正在执行 读取文件");
+  assert.equal(conversationActivityDetail(runningTool, null, false, "en"), "Running reading file");
 });
 
 test("live answers, reasoning, and tool calls replace the placeholder", () => {

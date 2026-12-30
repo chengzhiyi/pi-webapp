@@ -117,6 +117,7 @@ interface Props {
   onMatchCountChange(count: number): void;
   onInstalledCountChange(count: number): void;
   onOpenDiscover(): void;
+  onOpenPlugin?: (pluginId: string) => void;
 }
 
 /** Unified minimalist card grid for Installed and Discover tabs; technical details stay in the detail page. */
@@ -135,6 +136,7 @@ export function HostedPluginManagement({
   onMatchCountChange,
   onInstalledCountChange,
   onOpenDiscover,
+  onOpenPlugin,
 }: Props) {
   const t = (zh: string, en: string) => locale === "zh" ? zh : en;
   const seeded = Boolean(initialCards && initialCards.length > 0);
@@ -182,31 +184,51 @@ export function HostedPluginManagement({
     });
     return () => { clearTimeout(timer); abort.abort(); };
   }, [generation, reload, retryRead]);
-  const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false, targetVersion?: string) => {
+  const operate = async (card: HostedPluginCard, operation: HostedManageOperation, reopenEditors = false, targetVersion?: string, options?: { autoEnable?: boolean }) => {
     if (locked.current || disabled || reading) return;
     locked.current = true; ++readEpoch.current; setConfirm(null);
     const downloadId = ["install", "update", "check"].includes(operation) ? crypto.randomUUID() : undefined;
     setDownload(downloadId ? { pluginId: card.pluginId, id: downloadId } : null);
     setBusy(true); onBusyChange(true); setOperationError(null); setNotice("");
     try {
-      const next = await hostedApi.manage({
+      let next = await hostedApi.manage({
         pluginId: card.pluginId,
         operation,
         ...(downloadId ? { downloadId } : {}),
         ...(reopenEditors ? { reopenEditors: true } : {}),
         ...(targetVersion ? { targetVersion } : {}),
       });
+      let enabledNow = operation === "enable";
+      const afterPrimary = next.plugins.find(p => p.pluginId === card.pluginId);
+      if (operation === "install" && options?.autoEnable && afterPrimary?.installed && !afterPrimary.enabled) {
+        try {
+          next = await hostedApi.manage({ pluginId: card.pluginId, operation: "enable" });
+          enabledNow = true;
+        } catch {
+          // Keep the committed installation intact; user can still enable it manually.
+        }
+      }
       setCatalog(next); setKnown(true); setError(null);
-      const pending = next.plugins.some(p => p.pendingVersion);
-      const msg = pending
-        ? t("更新已准备好，关闭编辑器后生效。", "Update ready. Close editors to apply.")
-        : operation === "install"
-          ? t(`已安装 ${card.name}，可在「已安装」中开启。`, `Installed ${card.name}. Enable it under Installed.`)
-          : t("操作完成。", "Done.");
-      setNotice(msg);
-      showToast({ key: `hosted-ok-${card.pluginId}`, tone: "info", message: msg });
       const updatedCard = next.plugins.find(p => p.pluginId === card.pluginId);
-      if (operation === "enable" && (updatedCard?.overlay || card.overlay)) {
+      const pending = next.plugins.some(p => p.pendingVersion);
+      const canOpen = Boolean(enabledNow && onOpenPlugin && updatedCard?.contribution?.entry);
+      const msg = pending
+        ? t("更新已准备好，保存或关闭已打开的画布后生效。", "Update ready. Save or close open canvases to apply.")
+        : operation === "install" && enabledNow
+          ? t(`已安装并启用 ${card.name}。`, `Installed and enabled ${card.name}.`)
+          : operation === "install"
+            ? t(`已安装 ${card.name}，可在「已安装」中开启。`, `Installed ${card.name}. Enable it under Installed.`)
+            : operation === "enable"
+              ? t(`已启用 ${card.name}。`, `Enabled ${card.name}.`)
+              : t("操作完成。", "Done.");
+      setNotice(msg);
+      showToast({
+        key: `hosted-ok-${card.pluginId}`,
+        tone: "info",
+        message: msg,
+        ...(canOpen ? { action: { label: t("立即打开", "Open now"), onClick: () => onOpenPlugin!(card.pluginId) } } : {}),
+      });
+      if (enabledNow && (updatedCard?.overlay || card.overlay)) {
         try { window.localStorage.removeItem(`pi:overlay-minimized:${card.pluginId}`); } catch {}
         window.dispatchEvent(new CustomEvent("pi:hosted-overlay-restore", { detail: { pluginId: card.pluginId } }));
       }
@@ -219,7 +241,7 @@ export function HostedPluginManagement({
   const installOfficialById = async (pluginId: string) => {
     const card = cards.find(c => c.pluginId === pluginId);
     if (!card) return;
-    await operate(card, "install");
+    await operate(card, "install", false, undefined, { autoEnable: true });
   };
   const registerExternalById = async (pkg: string, version?: string) => {
     if (!pkg || locked.current || disabled || reading) return;
@@ -233,7 +255,12 @@ export function HostedPluginManagement({
       const installed = next.plugins.find(p => p.pluginId === pkg);
       const msg = t(`已安装 ${installed?.name ?? pkg}，可在「已安装」中开启。`, `Installed ${installed?.name ?? pkg}. Enable it under Installed.`);
       setNotice(msg);
-      showToast({ key: `hosted-ext-${pkg}`, tone: "info", message: msg });
+      showToast({
+        key: `hosted-ext-${pkg}`,
+        tone: "info",
+        message: msg,
+        ...(installed && !installed.enabled ? { action: { label: t("立即启用", "Enable now"), onClick: () => { void operate(installed, "enable"); } } } : {}),
+      });
       window.dispatchEvent(new Event("pi:hosted-catalog-changed"));
     } catch (cause) {
       setOperationError({ id: pkg, problem: problem(cause) });
@@ -405,9 +432,9 @@ export function HostedPluginManagement({
       </div>}
     </>}
     {notice && <p className={css.notice} role="status">{notice}</p>}
-    {download && <Button variant="outline" onClick={() => {
-      void hostedApi.manage({ pluginId: download.pluginId, operation: "cancel-download", downloadId: download.id }).then(() => setNotice(t("已请求取消，已完成的安装不会回滚。", "Cancellation requested; committed installations are not rolled back."))).catch(cause => setOperationError({ id: download.pluginId, problem: problem(cause) }));
-    }}>{t("取消下载（不回滚已提交安装）", "Cancel download (no rollback after commit)")}</Button>}
+    {download && <Button variant="outline" title={t("已提交的安装不会回滚", "Committed installations are not rolled back")} onClick={() => {
+      void hostedApi.manage({ pluginId: download.pluginId, operation: "cancel-download", downloadId: download.id }).then(() => setNotice(t("已请求取消下载。", "Download cancellation requested."))).catch(cause => setOperationError({ id: download.pluginId, problem: problem(cause) }));
+    }}>{t("取消下载", "Cancel download")}</Button>}
 
     {selected ? (() => {
       const rollbackTargets = rollbackTargetsFor(selected);
@@ -425,7 +452,7 @@ export function HostedPluginManagement({
             {selected.version && <span className={rows.tag}>v{selected.runningVersion ?? selected.version}</span>}
             {selected.availableVersion && selected.availableVersion !== selected.version && <span className={rows.tag} data-tone="info">{selected.availableVersion}</span>}
             {devTag(selected)}
-            {selected.viewBarrierPending && <span className={rows.tag} data-tone="danger" data-hosted-view-barrier>{t("等待视图保存", "View barrier")}</span>}
+            {selected.viewBarrierPending && <span className={rows.tag} data-tone="danger" data-hosted-view-barrier>{t("有未保存画布", "Unsaved canvas")}</span>}
             {failureFor(selected) && <span className={rows.tag} data-tone="danger">{t("需要处理", "Needs attention")}</span>}
           </div>
           <p className={rows.detailName}>{status(selected)}</p>
@@ -434,7 +461,7 @@ export function HostedPluginManagement({
         {failureView(selected, true)}
         {(selected.viewBarrierPending || failureFor(selected)?.code === "view_barrier") && <PendingViews pluginId={selected.pluginId} t={t} onResolved={() => refreshAfterViewResolve(selected.pluginId)} />}
         {selected.viewBarrierPending && failureFor(selected)?.code !== "view_barrier" && <div className={css.barrierWarning} role="status" data-hosted-barrier-warning>
-          <span>{t("有打开的视图正在等待保存/切换屏障完成。", "Open views are holding a plugin switch barrier.")}</span>
+          <span>{t("有打开的画布尚未确认保存，请先保存或关闭后再更新。", "Some open canvases haven't confirmed saving yet. Save or close them before updating.")}</span>
           {!selected.pendingVersion && <Button variant="outline" size="sm" disabled={unavailableControls} onClick={() => void operate(selected, "refresh", true)}>{t("重新打开并刷新", "Reopen and refresh")}</Button>}
         </div>}
         <SecretsSection card={selected} t={t} disabled={unavailableControls} onCatalog={next => { setCatalog(next); window.dispatchEvent(new Event("pi:hosted-catalog-changed")); }} />

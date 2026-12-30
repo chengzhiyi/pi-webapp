@@ -18,6 +18,8 @@ export interface PreparedExtensionSet {
   additionalExtensionPaths: string[];
   extensionFactories: InlineExtension[];
   extensionsOverride?: (result: LoadExtensionsResult) => LoadExtensionsResult;
+  /** Paths served from the reusable factory cache on this prepare() call. */
+  cachedPaths: ReadonlySet<string>;
 }
 
 const RUNTIME_SNAPSHOT_PREFIX = ".pi-web-runtime-";
@@ -68,6 +70,7 @@ function buildHostAliases(piEntry: string, piRequire: NodeJS.Require): Record<st
  */
 export class ExtensionFactoryCache {
   private readonly entries = new Map<string, CachedFactory>();
+  private readonly uncacheable = new Map<string, string>();
   private readonly pending = new Map<string, Promise<ExtensionFactory | null>>();
   private loaderPromise: Promise<{ createJiti: CreateJiti; piEntry: string; alias: Record<string, string> } | null> | null = null;
   private generation = 0;
@@ -88,38 +91,68 @@ export class ExtensionFactoryCache {
     return this.loaderPromise;
   }
 
-  async loadFactory(extPath: string): Promise<ExtensionFactory | null> {
+  private async importFreshFactory(extPath: string): Promise<ExtensionFactory | null> {
+    const loader = await this.getLoader();
+    if (!loader) return null;
+    try {
+      const jiti = loader.createJiti(loader.piEntry, { moduleCache: false, alias: loader.alias });
+      const exported = await jiti.import(extPath, { default: true });
+      return typeof exported === "function" ? exported as ExtensionFactory : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadFactoryDetailed(extPath: string): Promise<{ factory: ExtensionFactory; fromCache: boolean } | null> {
     if (basename(extPath).startsWith(RUNTIME_SNAPSHOT_PREFIX)) return null;
     const fingerprint = await fileFingerprint(extPath);
     if (!fingerprint) return null;
+    const uncacheableFingerprint = this.uncacheable.get(extPath);
+    if (uncacheableFingerprint === fingerprint) {
+      const factory = await this.importFreshFactory(extPath);
+      return factory ? { factory, fromCache: false } : null;
+    }
+    if (uncacheableFingerprint !== undefined) {
+      this.uncacheable.delete(extPath);
+    }
     const cached = this.entries.get(extPath);
-    if (cached && cached.fingerprint === fingerprint) return cached.factory;
+    if (cached && cached.fingerprint === fingerprint) {
+      return { factory: cached.factory, fromCache: true };
+    }
 
     const inflightKey = `${this.generation}\0${extPath}\0${fingerprint}`;
     const inflight = this.pending.get(inflightKey);
-    if (inflight) return inflight;
+    if (inflight) {
+      const factory = await inflight;
+      return factory ? { factory, fromCache: true } : null;
+    }
 
     const generation = this.generation;
     const work = (async (): Promise<ExtensionFactory | null> => {
-      const loader = await this.getLoader();
-      if (!loader) return null;
-      try {
-        const jiti = loader.createJiti(loader.piEntry, { moduleCache: false, alias: loader.alias });
-        const exported = await jiti.import(extPath, { default: true });
-        if (typeof exported !== "function") return null;
-        const factory = exported as ExtensionFactory;
-        if (this.generation === generation) {
-          this.entries.set(extPath, { fingerprint, factory });
-        }
-        return factory;
-      } catch {
-        return null;
+      const factory = await this.importFreshFactory(extPath);
+      if (factory && this.generation === generation && this.uncacheable.get(extPath) !== fingerprint) {
+        this.entries.set(extPath, { fingerprint, factory });
       }
+      return factory;
     })().finally(() => {
       this.pending.delete(inflightKey);
     });
     this.pending.set(inflightKey, work);
-    return work;
+    const factory = await work;
+    return factory ? { factory, fromCache: false } : null;
+  }
+
+  async loadFactory(extPath: string): Promise<ExtensionFactory | null> {
+    const loaded = await this.loadFactoryDetailed(extPath);
+    return loaded?.factory ?? null;
+  }
+
+  /** Evict a stateful extension and bypass factory reuse until the file changes or the cache clears. */
+  async markUncacheable(extPath: string): Promise<void> {
+    const cached = this.entries.get(extPath);
+    this.entries.delete(extPath);
+    const fingerprint = cached?.fingerprint ?? await fileFingerprint(extPath);
+    if (fingerprint) this.uncacheable.set(extPath, fingerprint);
   }
 
   /** Split runtime extension paths into cached inline factories (preserving real paths) and native fallback paths. */
@@ -127,24 +160,27 @@ export class ExtensionFactoryCache {
     const fallbackPaths: string[] = [];
     const cachedFactories: InlineExtension[] = [];
     const syntheticToReal = new Map<string, string>();
+    const cachedPaths = new Set<string>();
     for (let i = 0; i < paths.length; i++) {
       const extPath = paths[i]!;
-      const factory = await this.loadFactory(extPath);
-      if (!factory) {
+      const loaded = await this.loadFactoryDetailed(extPath);
+      if (!loaded) {
         fallbackPaths.push(extPath);
         continue;
       }
       const inlineName = `pi-web-cached:${i}`;
       syntheticToReal.set(`<inline:${inlineName}>`, extPath);
-      cachedFactories.push({ name: inlineName, factory });
+      if (loaded.fromCache) cachedPaths.add(extPath);
+      cachedFactories.push({ name: inlineName, factory: loaded.factory });
     }
     const extensionFactories: InlineExtension[] = [...cachedFactories, ...extraFactories];
     if (syntheticToReal.size === 0) {
-      return { additionalExtensionPaths: fallbackPaths, extensionFactories };
+      return { additionalExtensionPaths: fallbackPaths, extensionFactories, cachedPaths };
     }
     return {
       additionalExtensionPaths: fallbackPaths,
       extensionFactories,
+      cachedPaths,
       extensionsOverride: (result: LoadExtensionsResult): LoadExtensionsResult => {
         for (const ext of result.extensions) {
           const realPath = syntheticToReal.get(ext.path);
@@ -182,6 +218,7 @@ export class ExtensionFactoryCache {
   clear(): void {
     this.generation++;
     this.entries.clear();
+    this.uncacheable.clear();
     this.pending.clear();
   }
 

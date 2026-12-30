@@ -1522,13 +1522,19 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
               if (current.sessionId !== body.sessionId) throw new PluginManagementError("会话已切换");
               if (!current.idle || (host.busyGitWorkspaces?.() ?? []).length) throw new PluginManagementError("请等待所有聊天空闲后修改全局插件开关");
             };
+            const beforeDisabled = pluginState().disabled;
             try {
               await pluginRegistry.toggle(input.id, input.enabled, input.expected, guard);
               json(res, 200, pluginRegistry.inventory(await externalCatalog()));
             } catch (error) {
               if (error instanceof PluginManagementError) json(res, error.status, { error: error.message });
               else throw error;
-            } finally { publishPluginState(); }
+            } finally {
+              const afterDisabled = pluginState().disabled;
+              if (afterDisabled.length !== beforeDisabled.length || afterDisabled.some((id, index) => id !== beforeDisabled[index])) {
+                publishPluginState();
+              }
+            }
             return;
           }
           if (pluginRegistry.mutating && path !== "/api/abort") { json(res, 409, { error: "插件配置正在保存，请稍后重试" }); return; }
