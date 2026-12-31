@@ -107,7 +107,9 @@ export class HostedViewCoordinator {
     return () => { view.activeActions!--; };
   }
   private enqueue(view: View, type: HostedViewCommand["type"], id = ++this.sequence) {
-    view.commands.push({ id, type, generation: this.generation }); view.waiter?.(); return id;
+    view.commands.push({ id, type, generation: this.generation });
+    if (view.waiter) { view.seenAt = Date.now(); view.waiter(); }
+    return id;
   }
   private retainForRecovery(view: View) {
     view.waiter?.();
@@ -228,7 +230,7 @@ export class HostedViewCoordinator {
         if (view.waiter) throw fail("Only one poll per view is allowed");
         if (input.immediate !== undefined && typeof input.immediate !== "boolean") throw fail("Invalid poll mode");
         if (!input.immediate && !view.commands.some(command => command.id > input.after)) await new Promise<void>(resolve => {
-          const timer = setTimeout(done, Math.min(25_000, Math.max(50, this.pollMs)));
+          const timer = setTimeout(() => { view!.seenAt = Date.now(); done(); }, Math.min(25_000, Math.max(50, this.pollMs)));
           function done() { clearTimeout(timer); view!.waiter = undefined; resolve(); }
           view.waiter = done;
         });

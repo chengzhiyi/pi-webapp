@@ -302,3 +302,67 @@ test("manager.suspendForRestart honors mode=app_update for wedged worker tool ca
   assert.equal(supervisor.phase, "active");
   assert.deepEqual(await supervisor.invoke({ requestId: "after-resume", scope: { cwd: root, sessionId: "s1", workspaceId: "ws" }, kind: "action", action: "ok", input: {} }), { ok: true });
 });
+
+test("freezeForAppUpdate treats live views whose long-poll just returned after >15s as live, not stale", async t => {
+  let fakeNow = 1_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+
+  const scope = { ownerId: "owner", workspaceId: "ws", sessionId: "s1" };
+  const coordinator = new HostedViewCoordinator(hostedId, 1, 60, 15_000, 120_000);
+  t.after(() => coordinator.dispose());
+
+  const registerView = async (mountId: string, dirty: boolean) => {
+    const reg = await coordinator.handle({ pluginId: hostedId, sessionId: "s1", generation: 1, mountId, operation: "register", kind: "editor" }, scope);
+    const view = { pluginId: hostedId, sessionId: "s1", generation: 1, mountId, viewToken: reg.viewToken };
+    await coordinator.handle({ ...view, operation: "change", dirty, busy: false }, scope);
+    return view;
+  };
+
+  // Case 1: long-poll expires via setTimeout after >15s; client is in its reconnect gap.
+  const cleanView = await registerView("reconnecting-clean", false);
+  const dirtyView = await registerView("reconnecting-dirty", true);
+  const cleanPoll = coordinator.handle({ ...cleanView, operation: "poll", after: 0 }, scope);
+  const dirtyPoll = coordinator.handle({ ...dirtyView, operation: "poll", after: 0 }, scope);
+  fakeNow = 1_020_000;
+  assert.deepEqual((await cleanPoll).commands, []);
+  assert.deepEqual((await dirtyPoll).commands, []);
+
+  // 50ms reconnect gap after the 20s long-poll returned.
+  fakeNow = 1_020_050;
+  const freezing = coordinator.freezeForAppUpdate({ staleGraceMs: 15_000, freezeMs: 500, now: fakeNow });
+  const cleanNext = await coordinator.handle({ ...cleanView, operation: "poll", after: 0, immediate: true }, scope);
+  const dirtyNext = await coordinator.handle({ ...dirtyView, operation: "poll", after: 0, immediate: true }, scope);
+  const cleanFreeze = cleanNext.commands.find(cmd => cmd.type === "freeze");
+  const dirtyFreeze = dirtyNext.commands.find(cmd => cmd.type === "freeze");
+  assert.ok(cleanFreeze, "clean live view must receive freeze instead of being retired as stale");
+  assert.ok(dirtyFreeze, "dirty live view must receive freeze instead of being evicted as stale");
+  await coordinator.handle({ ...cleanView, operation: "ack", commandId: cleanFreeze.id, ok: true }, scope);
+  await coordinator.handle({ ...dirtyView, operation: "ack", commandId: dirtyFreeze.id, ok: true }, scope);
+  const summary = await freezing;
+  assert.equal(summary.prunedClean, 0);
+  assert.equal(summary.recovered.length, 0);
+  assert.equal(summary.timedOut.length, 0);
+  assert.equal(coordinator.hasRetainedViews(), false);
+
+  // Case 2: long-poll woken by enqueue() after >15s refreshes seenAt as well.
+  await coordinator.resume();
+  const wokenPoll = coordinator.handle({ ...dirtyView, operation: "poll", after: dirtyFreeze.id }, scope);
+  // Drain the resume command that was already queued, then wait on a fresh long-poll.
+  await wokenPoll;
+  const resumeSeen = (await coordinator.handle({ ...dirtyView, operation: "poll", after: 0, immediate: true }, scope)).commands.at(-1)!.id;
+  fakeNow = 1_040_000;
+  await coordinator.handle({ ...dirtyView, operation: "change", dirty: true, busy: false }, scope);
+  const freshPoll = coordinator.handle({ ...dirtyView, operation: "poll", after: resumeSeen }, scope);
+  fakeNow = 1_060_000;
+  await coordinator.resume();
+  const woken = await freshPoll;
+  assert.ok(woken.commands.some(cmd => cmd.type === "resume"));
+  // Clean view is now genuinely disconnected past staleGraceMs (last seen at 1_020_050),
+  // whereas dirtyView was just woken at 1_060_000 and must get its freeze attempt (timedOut, not recovered).
+  fakeNow = 1_060_050;
+  const second = await coordinator.freezeForAppUpdate({ staleGraceMs: 15_000, freezeMs: 120, now: fakeNow });
+  assert.equal(second.prunedClean, 1);
+  assert.equal(second.recovered.length, 0);
+  assert.equal(second.timedOut.length, 1);
+  assert.deepEqual(second.timedOut, ["editor:reconnecting-dirty"]);
+});
