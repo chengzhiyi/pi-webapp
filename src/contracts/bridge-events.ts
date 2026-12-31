@@ -1,4 +1,4 @@
-import type { BridgeEvent, SessionView, SideChatView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
+import type { BridgeEvent, SessionView, SideChatView, UpdateStatus, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
 import type { FleetSnapshotView } from "./fleet.ts";
 import type { HostedSessionActivityEvent } from "./voice-companion.ts";
@@ -146,6 +146,39 @@ function fleetSnapshot(value: unknown): value is FleetSnapshotView {
     && optional(value, "delegations", array(peerDelegation));
 }
 
+function updateStatus(value: unknown): value is UpdateStatus {
+  return record(value)
+    && string(value.current)
+    && nullable(string)(value.latest)
+    && boolean(value.available)
+    && boolean(value.canRestart)
+    && optional(value, "channel", channel => channel === "stable" || channel === "alpha")
+    && optional(value, "downgrade", boolean)
+    && optionalStrings(value, ["reason", "stagedVersion", "lastCheckedAt", "backgroundError", "skippedFailedVersion"])
+    && optional(value, "updatesPaused", boolean)
+    && optional(value, "requiresDesktopUpgrade", boolean)
+    && optional(value, "desktopShell", shell => record(shell) && strings(shell, ["version", "build"]))
+    && optional(value, "launcher", launcher => record(launcher)
+      && string(launcher.version)
+      && record(launcher.desktopShell)
+      && strings(launcher.desktopShell, ["version", "build"])
+      && boolean(launcher.packageUpdates)
+      && boolean(launcher.releaseChannels)
+      && number(launcher.handoffProtocol))
+    && optional(value, "launcherHandoff", handoff => record(handoff) && boolean(handoff.supported) && boolean(handoff.required))
+    && optional(value, "recovery", recovery => record(recovery) && strings(recovery, ["version", "phase"]) && boolean(recovery.canCancel))
+    && optional(value, "pluginWarnings", array(warning => record(warning) && strings(warning, ["pluginId", "message"])))
+    && optional(value, "lastFailure", failure => record(failure) && strings(failure, ["version", "message"]))
+    && optional(value, "stage", stage => string(stage) && ["idle", "checking", "staging", "ready", "scheduled", "restarting"].includes(stage as string))
+    && optional(value, "scheduled", scheduled => record(scheduled)
+      && string(scheduled.version)
+      && boolean(scheduled.canForce)
+      && array(blocker => record(blocker)
+        && string(blocker.kind)
+        && ["chat", "plugin_write", "login", "workflow_job", "terminal"].includes(blocker.kind as string)
+        && string(blocker.message))(scheduled.blockers));
+}
+
 /** Reject malformed events before they enter UI state; errors never echo wire content. */
 export function parseBridgeEvent(value: unknown): BridgeEvent {
   if (!record(value) || !string(value.type)) throw new Error("Invalid stream event");
@@ -175,6 +208,9 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       break;
     case "fleet":
       if (fleetSnapshot(value.snapshot)) return { type: "fleet", snapshot: value.snapshot };
+      break;
+    case "update_state":
+      if (updateStatus(value.status)) return { type: "update_state", status: value.status };
       break;
     case "shutdown":
       if (optional(value, "reconnect", boolean)) return { type: "shutdown", ...(value.reconnect === undefined ? {} : { reconnect: value.reconnect as boolean }) };

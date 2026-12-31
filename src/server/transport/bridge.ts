@@ -6,7 +6,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { builtinServerPlugins } from "#builtin/server.ts";
 import { ServerPluginRegistry } from "../plugins/registry/registry.ts";
 import { PluginPreferences, PluginManagementError } from "../plugins/registry/preferences.ts";
-import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult } from "#contracts/bridge-contract.ts";
+import type { SessionView, SideChatMode, SideChatView, BridgeEvent, ConfigView, ConfigChange, WorkspaceListView, SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult, UpdateBlocker, UpdateChannel, UpdateStatus } from "#contracts/bridge-contract.ts";
 import type {
   FleetSnapshotView,
   PeerDelegatedSessionInput,
@@ -32,7 +32,7 @@ import { ProviderLoginController, type LoginMethod, type ProviderView } from "..
 import { validCustomProviderInput, type CustomProviderInput } from "../models/custom-provider.ts";
 import { validModelChange, type ModelChange, type ProviderModelsView } from "../models/provider-model-config.ts";
 import { isPackageSource } from "#contracts/config-source.ts";
-import type { SelfUpdater } from "../updates/self-update.ts";
+import type { PreparedUpdate, SelfUpdater } from "../updates/self-update.ts";
 import type { WebPluginCatalogView } from "../plugins/registry/web-plugins.ts";
 import { NodeTelemetry } from "#platform/telemetry/telemetry.ts";
 import { ServerPerfMonitor } from "#platform/telemetry/perf-monitor.ts";
@@ -71,7 +71,7 @@ export interface BridgeHost {
   plugins?(): WebPluginCatalogView | Promise<WebPluginCatalogView>;
   pluginAsset?(path: string): Promise<{ bytes: Buffer; type: string } | null>;
   invokePluginAction?(sessionId: string, pluginId: string, action: string, input: unknown): Promise<unknown>;
-  selfUpdate?: Pick<SelfUpdater, "check" | "runningVersion" | "prepare" | "requestRestart"> & Partial<Pick<SelfUpdater, "setChannel" | "cancel" | "requestLauncherHandoff" | "launcherIdentity">>;
+  selfUpdate?: Pick<SelfUpdater, "check" | "runningVersion" | "prepare" | "requestRestart"> & Partial<Pick<SelfUpdater, "status" | "setChannel" | "cancel" | "requestLauncherHandoff" | "launcherIdentity">>;
   resolvePluginInteraction?(sessionId: string, pluginId: string, requestId: string, value: unknown): Promise<void>;
   snapshot(): SessionView;
   /** Lightweight active-session identity and idle state for request guards. */
@@ -545,7 +545,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     })();
     const activeLogins = Boolean(logins.getActive());
     const subscriberCount = streams.size;
-    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || hasActiveHostedJobs || activeLogins || restarting || preparingUpdate;
+    const busy = !currentIdle || busyWorkspaces > 0 || hasPluginBlocker || hasActiveHostedViews || hasActiveHostedJobs || activeLogins || restarting || stagingInBridge;
     return { idle: !busy, currentIdle, busyWorkspaces, hasPluginBlocker, hasActiveHostedViews, hasActiveHostedJobs, activeLogins, subscriberCount };
   };
   const remember = (session: SessionView) => telemetry.setState({ nodeVersion: process.version, platform: process.platform, session: telemetry.session(session.sessionId), idle: session.idle, model: session.model, thinkingLevel: session.thinkingLevel, messageCount: session.messages.length });
@@ -579,9 +579,369 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     json(res, 503, { error, code: "io_stalled", idle: activity.idle, subscriberCount: activity.subscriberCount });
   };
   const nativeGrant = listenHost === "127.0.0.1" ? options.localFileGrant : undefined;
+  const UPDATE_IDLE_DEBOUNCE_MS = 2_000;
+  const UPDATE_SCHEDULE_POLL_MS = 250;
+  interface UpdateTarget { channel: UpdateChannel; version: string; allowDowngrade?: boolean }
+  interface CachedPreparedUpdate { version: string; channel?: UpdateChannel; allowDowngrade?: boolean; prepared: PreparedUpdate }
+  interface ScheduledUpdateState { version: string; target?: UpdateTarget; blockers: UpdateBlocker[]; canForce: boolean; prepared?: PreparedUpdate }
+  interface ActivePrepareState { channel?: UpdateChannel; version?: string; allowDowngrade?: boolean; resolvedChannel?: UpdateChannel; resolvedVersion?: string; epoch: number; force: boolean; promise: Promise<PreparedUpdate> }
+
   let origin = "";
+  let closed = false;
   let restarting = false;
-  let preparingUpdate = false;
+  let stagingInBridge = false;
+  let scheduledUpdate: ScheduledUpdateState | null = null;
+  let cachedPrepared: CachedPreparedUpdate | null = null;
+  let activePrepare: ActivePrepareState | null = null;
+  let pendingActivation: { force: boolean; epoch: number } | null = null;
+  let lastStagingError: string | undefined;
+  let scheduleEpoch = 0;
+  let idleSince: number | null = null;
+  let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
+  let activatingSchedule = false;
+
+  const canForceBlockers = (blockers: readonly UpdateBlocker[]) =>
+    blockers.length > 0 && blockers.every(b => b.kind === "terminal");
+  const sameBlockers = (a: readonly UpdateBlocker[], b: readonly UpdateBlocker[]) =>
+    a.length === b.length && a.every((item, i) => item.kind === b[i]!.kind && item.message === b[i]!.message);
+  const matchesTarget = (
+    candidate: { version: string; channel?: UpdateChannel; downgrade?: boolean },
+    target?: UpdateTarget,
+  ) => {
+    if (!target) return !candidate.downgrade;
+    return candidate.version === target.version
+      && (!candidate.channel || candidate.channel === target.channel)
+      && Boolean(candidate.downgrade) === Boolean(target.allowDowngrade);
+  };
+  const matchesActivePrepare = (active: ActivePrepareState, target?: UpdateTarget) => {
+    if (!target) return !active.allowDowngrade;
+    if (Boolean(target.allowDowngrade) !== Boolean(active.allowDowngrade)) return false;
+    if (active.channel === undefined && active.version === undefined) {
+      return active.resolvedVersion === undefined || (active.resolvedVersion === target.version && (!active.resolvedChannel || active.resolvedChannel === target.channel));
+    }
+    return (active.channel === target.channel && active.version === target.version)
+      || (active.resolvedChannel === target.channel && active.resolvedVersion === target.version);
+  };
+  const collectUpdateBlockers = (): UpdateBlocker[] => {
+    const blockers: UpdateBlocker[] = [];
+    const currentIdle = (() => { try { return meta().idle; } catch { return false; } })();
+    if (!currentIdle) blockers.push({ kind: "chat", message: "当前聊天仍在运行" });
+    const busyWorkspaces = (() => { try { return host.busyGitWorkspaces?.() ?? []; } catch { return ["unknown"]; } })();
+    if (busyWorkspaces.length > 0) {
+      blockers.push({ kind: "chat", message: `有 ${busyWorkspaces.length} 个后台聊天任务仍在运行` });
+    }
+    const pluginBlocker = (() => {
+      try { return pluginRegistry.restartBlocker(); }
+      catch { return "插件操作正在进行，请完成后再升级"; }
+    })();
+    if (pluginBlocker) blockers.push({ kind: "plugin_write", message: pluginBlocker });
+    if (logins.getActive()) blockers.push({ kind: "login", message: "登录流程正在进行中" });
+    const hasJobs = (() => {
+      try { return host.hosted?.hasActiveJobs?.() ?? false; }
+      catch { return true; }
+    })();
+    if (hasJobs) blockers.push({ kind: "workflow_job", message: "后台工作流任务正在运行" });
+    const confirmations = (() => {
+      try { return pluginRegistry.restartConfirmations(); }
+      catch { return ["插件资源尚未确认关闭"]; }
+    })();
+    for (const message of confirmations) blockers.push({ kind: "terminal", message });
+    return blockers;
+  };
+  const enrichUpdateStatus = (raw: UpdateStatus): UpdateStatus => {
+    const next: UpdateStatus = { ...raw };
+    if (scheduledUpdate) {
+      next.scheduled = {
+        version: scheduledUpdate.version,
+        blockers: scheduledUpdate.blockers,
+        canForce: scheduledUpdate.canForce,
+      };
+    } else {
+      delete next.scheduled;
+    }
+    if (restarting) next.stage = "restarting";
+    else if (scheduledUpdate) next.stage = "scheduled";
+    else if (stagingInBridge) next.stage = "staging";
+    else if (!next.stage) next.stage = next.stagedVersion ? "ready" : "idle";
+    if (lastStagingError && !next.backgroundError) next.backgroundError = lastStagingError;
+    return next;
+  };
+  const readCachedUpdateStatus = async (knownCurrent?: string | null): Promise<UpdateStatus> => {
+    if (!host.selfUpdate) return { current: "", latest: null, available: false, canRestart: false, reason: "当前扩展不支持在线升级", stage: "idle" };
+    if (host.selfUpdate.status) return enrichUpdateStatus(await host.selfUpdate.status());
+    const current = knownCurrent ?? await host.selfUpdate.runningVersion().catch(() => "");
+    return enrichUpdateStatus({
+      current,
+      latest: cachedPrepared?.version ?? scheduledUpdate?.version ?? null,
+      available: Boolean(cachedPrepared || scheduledUpdate),
+      canRestart: true,
+      ...(cachedPrepared ? { stagedVersion: cachedPrepared.version } : {}),
+    });
+  };
+  const stopScheduleTimer = () => {
+    if (scheduleTimer) {
+      clearTimeout(scheduleTimer);
+      scheduleTimer = undefined;
+    }
+  };
+  const clearSchedule = (bumpEpoch = false) => {
+    if (bumpEpoch) scheduleEpoch++;
+    scheduledUpdate = null;
+    pendingActivation = null;
+    idleSince = null;
+    stopScheduleTimer();
+  };
+  const emitUpdateState = async () => {
+    if (closed || !host.selfUpdate) return;
+    try {
+      const status = await readCachedUpdateStatus();
+      if (!closed) streams.publish({ type: "update_state", status });
+    } catch {
+      if (closed) return;
+      if (scheduledUpdate || restarting || stagingInBridge || lastStagingError) {
+        streams.publish({
+          type: "update_state",
+          status: enrichUpdateStatus({
+            current: "",
+            latest: scheduledUpdate?.version ?? cachedPrepared?.version ?? null,
+            available: Boolean(scheduledUpdate || cachedPrepared),
+            canRestart: true,
+            ...(cachedPrepared ? { stagedVersion: cachedPrepared.version } : {}),
+          }),
+        });
+      }
+    }
+  };
+  const armScheduleTimer = (delayMs = UPDATE_SCHEDULE_POLL_MS) => {
+    if (closed || restarting || !scheduledUpdate) {
+      stopScheduleTimer();
+      return;
+    }
+    stopScheduleTimer();
+    scheduleTimer = setTimeout(() => {
+      scheduleTimer = undefined;
+      void tickScheduledUpdate();
+    }, delayMs);
+    scheduleTimer.unref?.();
+  };
+  const performRestart = async (
+    prepared: PreparedUpdate,
+    options: { force: boolean; target?: UpdateTarget },
+  ): Promise<{ ok: true; status: "restarting"; version: string } | { ok: false; status: "scheduled"; version: string; blockers: UpdateBlocker[]; canForce: boolean } | { ok: false; status: "confirm"; error: string }> => {
+    if (!host.selfUpdate) throw new Error("当前扩展不支持在线升级");
+    let blockers = collectUpdateBlockers();
+    if (blockers.length > 0 && canForceBlockers(blockers) && options.force) {
+      await pluginRegistry.releaseForRestart();
+      blockers = collectUpdateBlockers();
+    }
+    if (blockers.length > 0) {
+      const canForce = canForceBlockers(blockers);
+      scheduledUpdate = { version: prepared.version, target: options.target, blockers, canForce, prepared };
+      pendingActivation = null;
+      idleSince = null;
+      armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+      await emitUpdateState();
+      return { ok: false, status: "scheduled", version: prepared.version, blockers, canForce };
+    }
+    const previousSchedule = scheduledUpdate;
+    restarting = true;
+    lastStagingError = undefined;
+    clearSchedule(true);
+    await emitUpdateState();
+    try {
+      await host.selfUpdate.requestRestart(prepared, { force: options.force });
+      return { ok: true, status: "restarting", version: prepared.version };
+    } catch (error) {
+      restarting = false;
+      const code = (error as { code?: unknown })?.code;
+      if (!options.force && (code === "view_barrier" || code === "drain_pending")) {
+        const message = "部分插件视图未确认保存（未保存内容会保留在插件视图恢复记录中），插件后台任务也可能被中断";
+        scheduledUpdate = previousSchedule ?? {
+          version: prepared.version,
+          target: options.target,
+          blockers: [{ kind: "terminal", message }],
+          canForce: true,
+          prepared,
+        };
+        await emitUpdateState();
+        return { ok: false, status: "confirm", error: message };
+      }
+      lastStagingError = error instanceof Error ? error.message : String(error);
+      await emitUpdateState();
+      throw error;
+    }
+  };
+  const tickScheduledUpdate = async () => {
+    if (closed || restarting || !scheduledUpdate) {
+      stopScheduleTimer();
+      return;
+    }
+    if (activatingSchedule) {
+      armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+      return;
+    }
+    const blockers = collectUpdateBlockers();
+    const canForce = canForceBlockers(blockers);
+    if (blockers.length > 0) {
+      const changed = scheduledUpdate.canForce !== canForce || !sameBlockers(scheduledUpdate.blockers, blockers);
+      idleSince = null;
+      scheduledUpdate.blockers = blockers;
+      scheduledUpdate.canForce = canForce;
+      if (changed) await emitUpdateState();
+      armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+      return;
+    }
+    const now = Date.now();
+    if (idleSince === null) {
+      idleSince = now;
+      const changed = scheduledUpdate.blockers.length > 0 || scheduledUpdate.canForce;
+      scheduledUpdate.blockers = [];
+      scheduledUpdate.canForce = false;
+      if (changed) await emitUpdateState();
+      armScheduleTimer(Math.min(UPDATE_SCHEDULE_POLL_MS, UPDATE_IDLE_DEBOUNCE_MS));
+      return;
+    }
+    const elapsed = now - idleSince;
+    if (elapsed < UPDATE_IDLE_DEBOUNCE_MS) {
+      armScheduleTimer(Math.max(10, Math.min(UPDATE_SCHEDULE_POLL_MS, UPDATE_IDLE_DEBOUNCE_MS - elapsed)));
+      return;
+    }
+    const targetSchedule = scheduledUpdate;
+    const epoch = scheduleEpoch;
+    activatingSchedule = true;
+    try {
+      let prepared = targetSchedule.prepared;
+      if (!prepared && cachedPrepared && matchesTarget({ version: cachedPrepared.version, channel: cachedPrepared.channel, downgrade: cachedPrepared.allowDowngrade }, targetSchedule.target)) {
+        prepared = cachedPrepared.prepared;
+      }
+      if (!prepared) {
+        if (activePrepare) {
+          armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+          return;
+        }
+        if (!host.selfUpdate) return;
+        prepared = await host.selfUpdate.prepare(targetSchedule.target);
+        if (closed || restarting || epoch !== scheduleEpoch || !scheduledUpdate) return;
+        cachedPrepared = {
+          version: prepared.version,
+          channel: targetSchedule.target?.channel,
+          allowDowngrade: targetSchedule.target?.allowDowngrade,
+          prepared,
+        };
+        scheduledUpdate.prepared = prepared;
+      }
+      // Rapid idle/busy oscillation guard: re-verify zero blockers immediately before handoff.
+      const finalBlockers = collectUpdateBlockers();
+      if (finalBlockers.length > 0) {
+        idleSince = null;
+        scheduledUpdate.blockers = finalBlockers;
+        scheduledUpdate.canForce = canForceBlockers(finalBlockers);
+        await emitUpdateState();
+        armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+        return;
+      }
+      await performRestart(prepared, { force: false, target: targetSchedule.target });
+    } catch (error) {
+      if (!closed && !restarting) {
+        lastStagingError = error instanceof Error ? error.message : String(error);
+        if (!isExpectedError(error)) telemetry.capture(error, { route: "/api/update", method: "POST", stage: "scheduled_update" });
+        if (scheduledUpdate && !scheduledUpdate.canForce) clearSchedule(true);
+        await emitUpdateState();
+      }
+    } finally {
+      activatingSchedule = false;
+      if (!closed && !restarting && scheduledUpdate) armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+    }
+  };
+  const startOrCoalescePrepare = (
+    target: UpdateTarget | undefined,
+    force: boolean,
+    cachedStatus: UpdateStatus | null,
+    correlation: ErrorCorrelation,
+  ): { coalesced: boolean; error?: string } => {
+    if (activePrepare) {
+      if (!matchesActivePrepare(activePrepare, target)) return { coalesced: false, error: "升级准备正在进行中" };
+      if (force) activePrepare.force = true;
+      if (pendingActivation) pendingActivation.force = pendingActivation.force || force;
+      return { coalesced: true };
+    }
+    const epoch = scheduleEpoch;
+    lastStagingError = undefined;
+    stagingInBridge = true;
+    const promise = host.selfUpdate!.prepare(target);
+    activePrepare = {
+      channel: target?.channel,
+      version: target?.version,
+      allowDowngrade: target?.allowDowngrade,
+      resolvedChannel: cachedStatus?.channel,
+      resolvedVersion: cachedStatus?.latest ?? cachedStatus?.stagedVersion ?? undefined,
+      epoch,
+      force,
+      promise,
+    };
+    void promise.then(async (prepared) => {
+      const isCurrent = activePrepare?.epoch === epoch;
+      const effectiveForce = isCurrent ? (activePrepare?.force ?? force) : force;
+      if (isCurrent) {
+        activePrepare = null;
+        stagingInBridge = false;
+      }
+      if (closed || restarting || epoch !== scheduleEpoch) return;
+      lastStagingError = undefined;
+      cachedPrepared = {
+        version: prepared.version,
+        channel: target?.channel ?? cachedStatus?.channel,
+        allowDowngrade: target?.allowDowngrade,
+        prepared,
+      };
+      if (scheduledUpdate) {
+        scheduledUpdate.prepared = prepared;
+        scheduledUpdate.version = prepared.version;
+        const blockers = collectUpdateBlockers();
+        if (blockers.length > 0) {
+          const canForce = canForceBlockers(blockers);
+          if (canForce && effectiveForce) {
+            await performRestart(prepared, { force: true, target }).catch(() => {});
+            return;
+          }
+          idleSince = null;
+          scheduledUpdate.blockers = blockers;
+          scheduledUpdate.canForce = canForce;
+          armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+          await emitUpdateState();
+          return;
+        }
+        if (idleSince === null) idleSince = Date.now();
+        scheduledUpdate.blockers = [];
+        scheduledUpdate.canForce = false;
+        armScheduleTimer(Math.min(UPDATE_SCHEDULE_POLL_MS, UPDATE_IDLE_DEBOUNCE_MS));
+        await emitUpdateState();
+        return;
+      }
+      if (pendingActivation && pendingActivation.epoch === epoch) {
+        const activateForce = pendingActivation.force || effectiveForce;
+        pendingActivation = null;
+        await performRestart(prepared, { force: activateForce, target }).catch(() => {});
+        return;
+      }
+      await emitUpdateState();
+    }, async (error) => {
+      const stale = closed || restarting || epoch !== scheduleEpoch;
+      if (activePrepare?.epoch === epoch) {
+        activePrepare = null;
+        stagingInBridge = false;
+      }
+      if (stale) return;
+      pendingActivation = null;
+      if (scheduledUpdate && !scheduledUpdate.prepared) clearSchedule(false);
+      lastStagingError = error instanceof Error ? error.message : String(error);
+      if (!isExpectedError(error)) {
+        telemetry.capture(error, { ...correlation, route: "/api/update", method: "POST", stage: "update_prepare" });
+      }
+      await emitUpdateState();
+    });
+    return { coalesced: true };
+  };
   const webAssets = await WebAssetStore.create(webRoot);
   const server = createServer(async (req, res) => {
     const styleNonce = randomBytes(18).toString("base64");
@@ -1331,7 +1691,15 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再检查更新。");
             return;
           }
-          json(res, 200, await host.selfUpdate?.check() ?? { canRestart: false, reason: "当前扩展不支持在线升级" });
+          if (!host.selfUpdate) {
+            json(res, 200, { canRestart: false, reason: "当前扩展不支持在线升级" });
+            return;
+          }
+          const refresh = new URL(req.url ?? path, origin).searchParams.get("refresh") === "1";
+          const status = refresh
+            ? enrichUpdateStatus(await host.selfUpdate.check())
+            : await readCachedUpdateStatus(probe.current);
+          json(res, 200, status);
         }
         catch (error) { fail(error, 503, error instanceof Error ? error.message : "检查更新失败"); }
         return;
@@ -1501,7 +1869,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             const input = body as { nonce?: unknown; requestId?: unknown } | null;
             if (!input || typeof input.nonce !== "string" || typeof input.requestId !== "string") { json(res, 400, { error: "交接身份无效" }); return; }
             if (!host.selfUpdate?.requestLauncherHandoff) { json(res, 409, { error: "请先在稳定版通道升级业务包，再重试启动器交接" }); return; }
-            if (restarting || preparingUpdate || logins.getActive()) { json(res, 409, { error: "更新、登录或启动器交接正在进行中" }); return; }
+            if (restarting || stagingInBridge || logins.getActive()) { json(res, 409, { error: "更新、登录或启动器交接正在进行中" }); return; }
             const blocker = pluginRegistry.restartBlocker() ?? pluginRegistry.restartConfirmations()[0];
             if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || blocker) { json(res, 409, { error: blocker ?? "请等待所有聊天任务空闲后再交接启动器；运行状态已保留" }); return; }
             restarting = true;
@@ -1600,72 +1968,124 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             if (!host.selfUpdate?.setChannel) { json(res, 409, { error: "当前后台不支持更新偏好，请先升级" }); return; }
             const probe = await probeVersionIo(path, correlation);
             if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
-            json(res, 200, await host.selfUpdate.setChannel(body.channel));
-            return;
+            const previousSchedule = scheduledUpdate;
+            const previousCached = cachedPrepared;
+            const previousError = lastStagingError;
+            if (!restarting && !stagingInBridge) {
+              clearSchedule(true);
+              cachedPrepared = null;
+              lastStagingError = undefined;
+            }
+            let result: { channel: UpdateChannel };
+            try {
+              result = await host.selfUpdate.setChannel(body.channel);
+            } catch (error) {
+              if (!restarting && !stagingInBridge) {
+                scheduledUpdate = previousSchedule;
+                cachedPrepared = previousCached;
+                lastStagingError = previousError;
+                if (scheduledUpdate) armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+              }
+              throw error;
+            }
+            if (!restarting) {
+              clearSchedule(true);
+              cachedPrepared = null;
+              lastStagingError = undefined;
+            }
+            await emitUpdateState();
+            json(res, 200, result); return;
           }
           if (path === "/api/update/cancel") {
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
+            const input = body as Record<string, unknown>;
+            const scope = input.scope === undefined ? "all" : input.scope;
+            if (scope !== "all" && scope !== "schedule") { json(res, 400, { error: "取消范围无效" }); return; }
+            if (scope === "schedule") {
+              clearSchedule(true);
+              await emitUpdateState();
+              json(res, 200, { cancelled: true, scope: "schedule", dataPreserved: true }); return;
+            }
             if (!host.selfUpdate?.cancel) { json(res, 409, { error: "当前后台不支持取消更新" }); return; }
-            if (!preparingUpdate) {
+            if (!stagingInBridge) {
               const probe = await probeVersionIo(path, correlation);
               if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后重试。"); return; }
             }
+            if (!restarting) {
+              clearSchedule(true);
+              cachedPrepared = null;
+              lastStagingError = undefined;
+            }
             await host.selfUpdate.cancel();
-            json(res, 200, { cancelled: true, dataPreserved: true }); return;
+            await emitUpdateState();
+            json(res, 200, { cancelled: true, scope: "all", dataPreserved: true }); return;
           }
           if (path === "/api/update") {
-            if (preparingUpdate) { json(res, 409, { error: "更新下载和验证正在进行中" }); return; }
-            const current = meta();
-            if (body.sessionId !== current.sessionId) { json(res, 409, { error: "会话已切换" }); return; }
-            if (!current.idle) { json(res, 409, { error: "请等待当前回复结束后再升级" }); return; }
             if (!host.selfUpdate) { json(res, 409, { error: "当前扩展不支持在线升级" }); return; }
-            const blocker = pluginRegistry.restartBlocker();
-            if ((host.busyGitWorkspaces?.() ?? []).length || blocker) { json(res, 409, { error: blocker ?? "请等待所有聊天任务结束后再升级" }); return; }
             const input = body as Record<string, unknown>;
             const hasTarget = "channel" in input || "version" in input || "allowDowngrade" in input;
             if (hasTarget && ((input.channel !== "stable" && input.channel !== "alpha") || typeof input.version !== "string" || (input.allowDowngrade !== undefined && typeof input.allowDowngrade !== "boolean"))) { json(res, 400, { error: "更新参数无效" }); return; }
             if (input.force !== undefined && typeof input.force !== "boolean") { json(res, 400, { error: "更新参数无效" }); return; }
-            // Plugins never refuse an update. What they hold (open terminals, unconfirmed views) is
-            // shown to the user once; a confirmed retry (force) releases it and proceeds.
             const force = input.force === true;
-            const confirm = (reasons: string[]) => json(res, 409, { error: reasons.join("；"), reason: "update_confirm_required" });
-            const pending = pluginRegistry.restartConfirmations();
-            if (pending.length && !force) { confirm(pending); return; }
-            // Probe disk I/O before entering preparingUpdate so a stalled backend fails fast
-            // instead of hanging indefinitely in "Installing..." and locking out retries.
-            const probe = await probeVersionIo(path, correlation);
-            if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再升级。"); return; }
-            // Downloads own staged code only. Current chats and plugin management
-            // remain available until the short, reversible restart checkpoint.
-            preparingUpdate = true;
-            let prepared: Awaited<ReturnType<NonNullable<BridgeHost["selfUpdate"]>["prepare"]>>;
-            try {
-              prepared = await host.selfUpdate.prepare(hasTarget ? { channel: input.channel as "stable" | "alpha", version: input.version as string, allowDowngrade: input.allowDowngrade as boolean | undefined } : undefined);
-              const changedBlocker = pluginRegistry.restartBlocker();
-              if (!meta().idle || (host.busyGitWorkspaces?.() ?? []).length || changedBlocker) {
-                json(res, 409, { error: changedBlocker ?? "下载完成；当前聊天仍在运行，请结束任务后再升级", reason: "update_busy_after_download" });
-                return;
-              }
-              const changedPending = pluginRegistry.restartConfirmations();
-              if (changedPending.length && !force) { confirm(changedPending); return; }
-              if (force) await pluginRegistry.releaseForRestart();
-              restarting = true;
-              // Keep the page and checkpoint transport alive until views have flushed,
-              // workers exited and the validated restart marker is actually written.
-              try { await host.selfUpdate.requestRestart(prepared, { force }); }
-              catch (error) {
-                const code = (error as { code?: unknown })?.code;
-                if (!force && (code === "view_barrier" || code === "drain_pending")) {
-                  restarting = false;
-                  confirm(["部分插件视图未确认保存（未保存内容会保留在插件视图恢复记录中），插件后台任务也可能被中断"]); return;
-                }
-                throw error;
-              }
+            const target: UpdateTarget | undefined = hasTarget
+              ? { channel: input.channel as UpdateChannel, version: input.version as string, allowDowngrade: input.allowDowngrade as boolean | undefined }
+              : undefined;
+            if (!stagingInBridge) {
+              const probe = await probeVersionIo(path, correlation);
+              if (probe.stalled) { replyIoStalled(res, probe.activity, "本地文件 I/O 无响应，后台可能已卡死。请重启 pi-webapp 后再升级。"); return; }
             }
-            catch (error) { restarting = false; throw error; }
-            finally { preparingUpdate = false; }
-            json(res, 202, { accepted: true, version: prepared.version });
-            return;
+            const cachedStatus = host.selfUpdate.status ? await host.selfUpdate.status().catch(() => null) : null;
+            const blockers = collectUpdateBlockers();
+            const canForce = canForceBlockers(blockers);
+            const cachedReadyMatch = cachedPrepared && matchesTarget({ version: cachedPrepared.version, channel: cachedPrepared.channel, downgrade: cachedPrepared.allowDowngrade }, target)
+              ? cachedPrepared.prepared
+              : null;
+            const diskReadyMatch = !cachedReadyMatch && cachedStatus?.stage === "ready" && cachedStatus.stagedVersion
+              && matchesTarget({ version: cachedStatus.stagedVersion, channel: cachedStatus.channel, downgrade: cachedStatus.downgrade }, target)
+              ? cachedStatus.stagedVersion
+              : null;
+
+            if (cachedReadyMatch) {
+              const outcome = await performRestart(cachedReadyMatch, { force, target });
+              if (outcome.ok) { json(res, 202, { accepted: true, status: "restarting", version: outcome.version }); return; }
+              if (outcome.status === "scheduled") { json(res, 202, { accepted: true, status: "scheduled", version: outcome.version, blockers: outcome.blockers, canForce: outcome.canForce }); return; }
+              json(res, 409, { error: outcome.error, reason: "update_confirm_required" }); return;
+            }
+            if (diskReadyMatch) {
+              if (blockers.length > 0 && !(canForce && force)) {
+                scheduledUpdate = { version: diskReadyMatch, target, blockers, canForce };
+                pendingActivation = null;
+                idleSince = null;
+                armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+                await emitUpdateState();
+                json(res, 202, { accepted: true, status: "scheduled", version: diskReadyMatch, blockers, canForce }); return;
+              }
+              const prepared = await host.selfUpdate.prepare(target);
+              cachedPrepared = { version: prepared.version, channel: target?.channel ?? cachedStatus?.channel, allowDowngrade: target?.allowDowngrade, prepared };
+              const outcome = await performRestart(prepared, { force, target });
+              if (outcome.ok) { json(res, 202, { accepted: true, status: "restarting", version: outcome.version }); return; }
+              if (outcome.status === "scheduled") { json(res, 202, { accepted: true, status: "scheduled", version: outcome.version, blockers: outcome.blockers, canForce: outcome.canForce }); return; }
+              json(res, 409, { error: outcome.error, reason: "update_confirm_required" }); return;
+            }
+
+            // Un-staged manual click or background staging in flight: start/coalesce asynchronously.
+            const versionHint = target?.version ?? cachedStatus?.stagedVersion ?? cachedStatus?.latest ?? undefined;
+            const stage = startOrCoalescePrepare(target, force, cachedStatus, correlation);
+            if (!stage.coalesced) { json(res, 409, { error: stage.error ?? "升级准备正在进行中" }); return; }
+            if (blockers.length > 0 && !(canForce && force)) {
+              scheduledUpdate = { version: versionHint ?? "", target, blockers, canForce };
+              pendingActivation = null;
+              idleSince = null;
+              armScheduleTimer(UPDATE_SCHEDULE_POLL_MS);
+              await emitUpdateState();
+              json(res, 202, { accepted: true, status: "scheduled", ...(versionHint ? { version: versionHint } : {}), blockers, canForce }); return;
+            }
+            scheduledUpdate = null;
+            idleSince = null;
+            stopScheduleTimer();
+            pendingActivation = { force, epoch: activePrepare?.epoch ?? scheduleEpoch };
+            await emitUpdateState();
+            json(res, 202, { accepted: true, status: "staging", ...(versionHint ? { version: versionHint } : {}) }); return;
           }
           if (path === "/api/provider/custom") {
             if (body.sessionId !== meta().sessionId) { json(res, 409, { error: "会话已切换" }); return; }
@@ -2013,6 +2433,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
     url: `${origin}/#${tokenText}`,
     publish(event) {
       if (event.type === "snapshot") remember(event.session);
+      if (event.type === "update_state") event = { type: "update_state", status: enrichUpdateStatus(event.status) };
       if (event.type === "error" && !event.errorCode) {
         const errorId = event.errorId ?? (event.errorReported ? undefined : telemetry.capture(new Error("Agent execution failed"), { stage: "agent", requestId: event.requestId, operationId: event.operationId }));
         event = { ...event, errorCode: "unexpected_error", ...(errorId ? { errorId } : {}) };
@@ -2022,6 +2443,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       streams.publish(event);
     },
     async close(options) {
+      closed = true;
+      stopScheduleTimer();
       perfMonitor.dispose();
       disposeVoiceRelay?.();
       logins.close();
