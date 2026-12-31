@@ -80,7 +80,7 @@ export class SelfUpdater {
   private downloadAbort?: AbortController;
   private savingPreference = false;
   private restartPending = false;
-  private preparedUpdate?: { id: string; update: PreparedUpdate; channel: UpdateChannel; downgrade?: boolean };
+  private preparedUpdate?: { id: string; update: PreparedUpdate; channel: UpdateChannel; downgrade?: boolean; manualRetry?: boolean };
   private cachedCheck?: { channel: UpdateChannel; latest: string; downgrade: boolean; available: boolean; pluginWarnings?: Array<{ pluginId: string; message: string }>; checkedAt: string };
   private lastCheckedAt?: string;
   private backgroundError?: string;
@@ -149,7 +149,10 @@ export class SelfUpdater {
     if (!this.desktopManaged || !this.launcherNonce || nonce !== this.launcherNonce || this.launcherIdentity().handoffProtocol !== 1)
       throw new Error("旧后台启动器尚无安全交接协议，请先在稳定版通道升级业务包，再从桌面菜单重试；现有任务保持运行。");
     if (!/^[a-f0-9-]{36}$/i.test(requestId)) throw new Error("Invalid handoff request identity");
-    if (this.preparing || this.restartPending || this.savingPreference || this.cancellation || this.preparedUpdate) throw new Error("升级或启动器交接正在进行中");
+    if (this.preparing || this.restartPending || this.savingPreference || this.cancellation) throw new Error("升级或启动器交接正在进行中");
+    if (this.preparedUpdate && !this.preparing && !this.restartPending) {
+      await this.cancel();
+    }
     await this.runningVersion();
     const transaction = await this.transaction();
     if (transaction && !terminal(transaction.phase)) throw new Error("请先完成或取消未完成的业务包更新，再交接启动器");
@@ -237,6 +240,13 @@ export class SelfUpdater {
     try { await cancellation; } finally { this.cancellation = undefined; }
   }
 
+  private async retireCurrentCandidate(reason: "cancelled" | "superseded" = "cancelled"): Promise<void> {
+    const transaction = await this.transaction(), candidate = await readCandidate(this.agentDir);
+    if (candidate && (!transaction || candidate.id === transaction.id)) await retireCandidate(this.agentDir, candidate.id, reason);
+    if (transaction && !terminal(transaction.phase)) await this.record({ ...transaction, phase: "cancelled", message: "更新已取消；原版本及插件数据保留" });
+    this.preparedUpdate = undefined;
+  }
+
   private async cancelUpdate(): Promise<void> {
     if (this.savingPreference) throw new Error("偏好保存中，请稍后取消");
     if (this.restartPending) throw new Error("重启已交给启动器；新版本启动失败时会自动恢复当前版本");
@@ -259,10 +269,7 @@ export class SelfUpdater {
         }
       }
     }
-    const transaction = await this.transaction(), candidate = await readCandidate(this.agentDir);
-    if (candidate && (!transaction || candidate.id === transaction.id)) await retireCandidate(this.agentDir, candidate.id, "cancelled");
-    if (transaction && !terminal(transaction.phase)) await this.record({ ...transaction, phase: "cancelled", message: "更新已取消；原版本及插件数据保留" });
-    this.preparedUpdate = undefined;
+    await this.retireCurrentCandidate("cancelled");
   }
 
   private get preferencePath(): string { return join(this.agentDir, "pi-web", "update-preferences.json"); }
@@ -294,6 +301,7 @@ export class SelfUpdater {
       await writeFile(temporary, JSON.stringify({ channel }), { mode: 0o600 });
       await rename(temporary, this.preferencePath);
       if (previousChannel !== channel) {
+        this.backgroundEpoch++;
         this.backgroundAbort?.abort(new Error("Update channel changed"));
         this.backgroundAbort = undefined;
         this.cachedCheck = undefined;
@@ -301,6 +309,10 @@ export class SelfUpdater {
         this.backgroundError = undefined;
       }
     } finally { this.savingPreference = false; await rm(temporary, { force: true }); }
+    if (previousChannel !== channel && this.backgroundRunning) {
+      this.backgroundAttempt = 0;
+      this.scheduleBackgroundTick(this.backgroundEpoch, 0);
+    }
     await this.emitChange();
     return { channel };
   }
@@ -344,7 +356,7 @@ export class SelfUpdater {
     return { status, blocked: false };
   }
 
-  private async rehydratePrepared(current?: string, channel?: UpdateChannel): Promise<{ id: string; update: PreparedUpdate; channel: UpdateChannel; downgrade?: boolean } | null> {
+  private async rehydratePrepared(current?: string, channel?: UpdateChannel): Promise<{ id: string; update: PreparedUpdate; channel: UpdateChannel; downgrade?: boolean; manualRetry?: boolean } | null> {
     const resolvedCurrent = current ?? await this.runningVersion();
     const resolvedChannel = channel ?? await this.channel();
     const candidate = await readCandidate(this.agentDir);
@@ -364,7 +376,7 @@ export class SelfUpdater {
       return null;
     }
     if (await isFailedVersion(this.agentDir, candidate.version)) {
-      if (this.preparedUpdate?.id === candidate.id) this.preparedUpdate = undefined;
+      if (this.preparedUpdate?.id === candidate.id && !this.preparedUpdate.manualRetry) this.preparedUpdate = undefined;
       return null;
     }
     try {
@@ -382,6 +394,7 @@ export class SelfUpdater {
       update: { version: candidate.version, launcher: candidate.launcher },
       channel: candidate.channel,
       downgrade: candidate.downgrade,
+      ...(this.preparedUpdate?.id === candidate.id && this.preparedUpdate.manualRetry ? { manualRetry: true } : {}),
     };
     this.preparedUpdate = hydrated;
     return hydrated;
@@ -463,7 +476,7 @@ export class SelfUpdater {
       this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
       return;
     }
-    if (this.desktopManaged && (this.packageUpdatesPaused || !this.desktopPackageUpdates || (channel === "alpha" && !this.desktopReleaseChannels))) {
+    if (this.desktopManaged && (this.packageUpdatesPaused || !this.desktopPackageUpdates || !this.desktopReleaseChannels)) {
       this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
       return;
     }
@@ -474,7 +487,7 @@ export class SelfUpdater {
       this.activeChecks++;
       await this.emitChange();
       try {
-        status = await this.check(controller.signal);
+        status = await this.check(controller.signal, { triggerBackground: false });
       } finally {
         this.activeChecks--;
       }
@@ -583,7 +596,7 @@ export class SelfUpdater {
     this.onChange = undefined;
   }
 
-  async check(signal?: AbortSignal): Promise<UpdateStatus> {
+  async check(signal?: AbortSignal, options?: { triggerBackground?: boolean }): Promise<UpdateStatus> {
     signal?.throwIfAborted();
     const current = await this.runningVersion();
     signal?.throwIfAborted();
@@ -632,6 +645,29 @@ export class SelfUpdater {
       }
       if (await isFailedVersion(this.agentDir, latest)) {
         status.skippedFailedVersion = latest;
+      }
+      if (
+        options?.triggerBackground !== false &&
+        this.backgroundRunning &&
+        !(this.desktopManaged && !this.desktopReleaseChannels) &&
+        !this.preparing &&
+        !this.stagingActive &&
+        !this.restartPending &&
+        !this.savingPreference &&
+        !this.cancellation &&
+        !this.backgroundAbort &&
+        status.available &&
+        status.canRestart &&
+        !status.downgrade &&
+        status.latest &&
+        !status.skippedFailedVersion &&
+        (await this.channel().catch(() => null)) === channel
+      ) {
+        const rehydrated = await this.rehydratePrepared(status.current, status.channel);
+        if (!rehydrated || rehydrated.channel !== status.channel || rehydrated.update.version !== status.latest) {
+          this.backgroundAttempt = 0;
+          this.scheduleBackgroundTick(this.backgroundEpoch, 0);
+        }
       }
     } catch (error) {
       if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Update cancelled");
@@ -694,15 +730,14 @@ export class SelfUpdater {
     if (this.preparing || this.savingPreference) throw new Error("升级或偏好保存正在进行中");
     // A refused flush or rehydrated candidate skips a second download when targeting the same release.
     const rehydrated = await this.rehydratePrepared();
-    const existing = rehydrated ?? (this.preparedUpdate?.downgrade ? this.preparedUpdate : undefined);
+    const existing = rehydrated ?? (this.preparedUpdate?.downgrade || this.preparedUpdate?.manualRetry ? this.preparedUpdate : undefined);
     if (existing) {
-      if (!request) return { ...existing.update };
-      if (request.channel === existing.channel && request.version === existing.update.version && Boolean(request.allowDowngrade) === Boolean(existing.downgrade)) {
+      if (request && request.channel === existing.channel && request.version === existing.update.version && Boolean(request.allowDowngrade) === Boolean(existing.downgrade)) {
         return { ...existing.update };
       }
-      const status = precheckedStatus ?? await this.check();
-      if (request.channel !== status.channel || request.version !== status.latest) throw new Error("更新目标或偏好已变化，请重新检查更新");
-      if (!options?.fromBackground) await this.cancel();
+      if (!request && precheckedStatus && precheckedStatus.channel === existing.channel && precheckedStatus.latest === existing.update.version) {
+        return { ...existing.update };
+      }
     }
     this.preparing = true;
     const downloadAbort = new AbortController();
@@ -714,16 +749,23 @@ export class SelfUpdater {
     }
     let enteredStaging = false;
     try {
-      const status = precheckedStatus ?? await this.check(downloadAbort.signal);
+      const status = precheckedStatus ?? await this.check(downloadAbort.signal, { triggerBackground: false });
       downloadAbort.signal.throwIfAborted();
       if (this.preparationTarget) {
         this.preparationTarget.resolvedChannel = status.channel;
         this.preparationTarget.resolvedVersion = status.latest ?? undefined;
       }
       if (request && (request.channel !== status.channel || request.version !== status.latest)) throw new Error("更新目标或偏好已变化，请重新检查更新");
+      if (existing && status.channel === existing.channel && status.latest === existing.update.version && (!request || Boolean(request.allowDowngrade) === Boolean(existing.downgrade))) {
+        return { ...existing.update };
+      }
       if (!status.canRestart) throw new Error(status.reason ?? "当前运行方式不支持更新");
       if (!status.available || !status.latest) throw new Error("当前已是最新版本");
       if (status.downgrade && (request?.allowDowngrade !== true || request.channel !== "stable")) throw new Error("切回较低版本需明确确认，请在设置中选择稳定版后重试");
+      if (existing && !options?.fromBackground) {
+        await this.retireCurrentCandidate("cancelled");
+        downloadAbort.signal.throwIfAborted();
+      }
       enteredStaging = true;
       this.stagingActive = true;
       await this.emitChange();
@@ -756,7 +798,13 @@ export class SelfUpdater {
         downloadAbort.signal.throwIfAborted();
         await writeCandidate(this.agentDir, { id: transaction.id, version: status.latest, launcher, packageRoot: installed, channel: status.channel ?? "stable", downgrade: !!status.downgrade });
         transaction = { ...transaction, phase: "prepared" }; await this.record(transaction);
-        this.preparedUpdate = { id: transaction.id, update: { version: status.latest, launcher }, channel: status.channel ?? "stable", downgrade: !!status.downgrade };
+        this.preparedUpdate = {
+          id: transaction.id,
+          update: { version: status.latest, launcher },
+          channel: status.channel ?? "stable",
+          downgrade: !!status.downgrade,
+          ...(!options?.fromBackground ? { manualRetry: true } : {}),
+        };
         this.backgroundError = undefined;
         return { version: status.latest, launcher };
       } catch (error) {

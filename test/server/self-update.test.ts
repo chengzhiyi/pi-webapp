@@ -579,3 +579,205 @@ test("direct prepare() emits a terminal state after staging completes or fails",
   failUpdater.stopBackgroundStaging();
   assert.deepEqual(failEvents.map((event) => event.stage), ["staging", "idle"]);
 });
+
+test("manual prepare() of a skippedFailedVersion survives status() for requestRestart() without fresh auto-rehydration", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-manual-retry-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, "current");
+  const agentDir = join(root, "agent");
+  await writeFixtureRelease(packageRoot, "0.1.76");
+  await recordFailedVersion(agentDir, { version: "0.1.77", reason: "boot failed" });
+
+  const runNpm = async (args: string[]) => {
+    if (args[0] === "view") return JSON.stringify("0.1.77");
+    const prefix = args[args.indexOf("--prefix") + 1]!;
+    await writeFixtureRelease(join(prefix, "node_modules", "pi-webapp"), "0.1.77");
+    return "";
+  };
+  const updater = new SelfUpdater({ agentDir, packageRoot, launcherNonce: "nonce-retry", runNpm });
+  const prepared = await updater.prepare({ channel: "stable", version: "0.1.77" });
+
+  const polled = await updater.status();
+  assert.equal(polled.stage, "idle");
+  assert.equal(polled.stagedVersion, undefined);
+  assert.equal(polled.skippedFailedVersion, "0.1.77");
+
+  await updater.requestRestart(prepared);
+  const candidate = await readCandidate(agentDir);
+  assert.equal(candidate?.version, "0.1.77");
+  const restart = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.restart"), "utf8"));
+  assert.deepEqual(restart, { nonce: "nonce-retry", candidate: candidate?.id });
+
+  // A fresh instance without in-memory manualRetry never auto-rehydrates a failed version.
+  const freshAgentDir = join(root, "agent-fresh");
+  const freshStagedRoot = join(freshAgentDir, "pi-web", "releases", "0.1.77-seed", "node_modules", "pi-webapp");
+  const freshLauncher = await writeFixtureRelease(freshStagedRoot, "0.1.77");
+  await recordFailedVersion(freshAgentDir, { version: "0.1.77", reason: "boot failed" });
+  await writeCandidate(freshAgentDir, {
+    id: randomUUID(),
+    version: "0.1.77",
+    launcher: freshLauncher,
+    packageRoot: freshStagedRoot,
+    channel: "stable",
+    downgrade: false,
+  });
+  const fresh = new SelfUpdater({ agentDir: freshAgentDir, packageRoot, launcherNonce: "nonce-retry", runNpm });
+  const freshStatus = await fresh.status();
+  assert.equal(freshStatus.stage, "idle");
+  assert.equal(freshStatus.stagedVersion, undefined);
+});
+
+test("older desktop launchers skip background staging and requestLauncherHandoff() retires an idle staged candidate", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-old-desktop-handoff-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, "current");
+  const agentDir = join(root, "agent");
+  await writeFixtureRelease(packageRoot, "0.1.76");
+
+  const previousProtocol = process.env.PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL;
+  process.env.PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL = "1";
+  t.after(() => {
+    if (previousProtocol === undefined) delete process.env.PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL;
+    else process.env.PI_WEBAPP_LAUNCHER_HANDOFF_PROTOCOL = previousProtocol;
+  });
+
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(
+    join(agentDir, "pi-web", "launcher.json"),
+    JSON.stringify({ nonce: "handoff-nonce", pid: process.pid, runtimeKind: "desktop", launcherHandoffProtocol: 1 }),
+  );
+
+  let npmCalls = 0;
+  let drainedMode: string | undefined;
+  const updater = new SelfUpdater({
+    agentDir,
+    packageRoot,
+    launcherNonce: "handoff-nonce",
+    desktopManaged: true,
+    desktopPackageUpdates: true,
+    desktopReleaseChannels: false,
+    beforeRestart: async (_force, mode) => { drainedMode = mode; },
+    runNpm: async () => {
+      npmCalls++;
+      return JSON.stringify("0.1.77");
+    },
+  });
+  t.after(() => updater.stopBackgroundStaging());
+
+  updater.startBackgroundStaging({ initialDelayMs: 5, intervalMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  updater.stopBackgroundStaging();
+  assert.equal(npmCalls, 0);
+  assert.equal(await readCandidate(agentDir), null);
+
+  const candidateId = randomUUID();
+  const stagedRoot = join(agentDir, "pi-web", "releases", "0.1.77-seed", "node_modules", "pi-webapp");
+  const launcher = await writeFixtureRelease(stagedRoot, "0.1.77");
+  await writeCandidate(agentDir, {
+    id: candidateId,
+    version: "0.1.77",
+    launcher,
+    packageRoot: stagedRoot,
+    channel: "stable",
+    downgrade: false,
+  });
+
+  const before = await updater.status();
+  assert.equal(before.stage, "ready");
+  assert.equal(before.stagedVersion, "0.1.77");
+
+  const requestId = randomUUID();
+  await updater.requestLauncherHandoff("handoff-nonce", requestId);
+  assert.equal(drainedMode, "strict");
+  assert.equal(await readCandidate(agentDir), null);
+  const handoff = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher-handoff.json"), "utf8"));
+  assert.equal(handoff.requestId, requestId);
+  assert.equal(handoff.phase, "requested");
+});
+
+test("setChannel() switch and manual check() promptly trigger background staging", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-prompt-stage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, "current");
+  await writeFixtureRelease(packageRoot, "0.1.76");
+
+  // Case A: setChannel() aborts an in-flight alpha check and promptly stages stable.
+  const switchAgentDir = join(root, "agent-switch");
+  await mkdir(join(switchAgentDir, "pi-web"), { recursive: true });
+  await writeFile(join(switchAgentDir, "pi-web", "update-preferences.json"), JSON.stringify({ channel: "alpha" }));
+  let alphaStarted!: () => void;
+  let releaseAlpha!: () => void;
+  const alphaInFlight = new Promise<void>((resolve) => { alphaStarted = resolve; });
+  const alphaGate = new Promise<void>((resolve) => { releaseAlpha = resolve; });
+  let switchReady!: () => void;
+  const switchDone = new Promise<void>((resolve) => { switchReady = resolve; });
+  const switchUpdater = new SelfUpdater({
+    agentDir: switchAgentDir,
+    packageRoot,
+    launcherNonce: "nonce-switch",
+    runNpm: async (args) => {
+      if (args[0] === "view" && args[2] === "dist-tags") {
+        alphaStarted();
+        await alphaGate;
+        return JSON.stringify({ latest: "0.1.76", alpha: "0.1.78-alpha.1" });
+      }
+      if (args[0] === "view") return JSON.stringify("0.1.77");
+      const prefix = args[args.indexOf("--prefix") + 1]!;
+      await writeFixtureRelease(join(prefix, "node_modules", "pi-webapp"), "0.1.77");
+      return "";
+    },
+  });
+  t.after(() => switchUpdater.stopBackgroundStaging());
+  switchUpdater.startBackgroundStaging({
+    initialDelayMs: 5,
+    intervalMs: 60_000,
+    onChange: (status) => {
+      if (status.channel === "stable" && status.stage === "ready" && status.stagedVersion === "0.1.77") switchReady();
+    },
+  });
+  await alphaInFlight;
+  await switchUpdater.setChannel("stable");
+  releaseAlpha();
+  await switchDone;
+  switchUpdater.stopBackgroundStaging();
+  assert.equal((await readCandidate(switchAgentDir))?.version, "0.1.77");
+
+  // Case B: manual check() promptly triggers staging without double-scheduling.
+  const checkAgentDir = join(root, "agent-check");
+  let viewCalls = 0;
+  let installCalls = 0;
+  let checkReady!: () => void;
+  const checkDone = new Promise<void>((resolve) => { checkReady = resolve; });
+  const checkUpdater = new SelfUpdater({
+    agentDir: checkAgentDir,
+    packageRoot,
+    launcherNonce: "nonce-check",
+    runNpm: async (args) => {
+      if (args[0] === "view") {
+        viewCalls++;
+        return JSON.stringify("0.1.78");
+      }
+      installCalls++;
+      const prefix = args[args.indexOf("--prefix") + 1]!;
+      await writeFixtureRelease(join(prefix, "node_modules", "pi-webapp"), "0.1.78");
+      return "";
+    },
+  });
+  t.after(() => checkUpdater.stopBackgroundStaging());
+  checkUpdater.startBackgroundStaging({
+    initialDelayMs: 60_000,
+    intervalMs: 60_000,
+    onChange: (status) => {
+      if (status.stage === "ready" && status.stagedVersion === "0.1.78") checkReady();
+    },
+  });
+  const checked = await checkUpdater.check();
+  assert.equal(checked.available, true);
+  assert.equal(checked.latest, "0.1.78");
+  await checkDone;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  checkUpdater.stopBackgroundStaging();
+  assert.equal(viewCalls, 2);
+  assert.equal(installCalls, 1);
+  assert.equal((await readCandidate(checkAgentDir))?.version, "0.1.78");
+});
