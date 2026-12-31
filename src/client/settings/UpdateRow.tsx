@@ -4,6 +4,7 @@ import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { Button } from "#ui/primitives/Button.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
 import { desktopClient } from "#ui/layout/desktop-client.ts";
+import { localizeUpdateBlocker } from "./update-error.ts";
 import css from "./UpdateRow.module.css";
 
 export function UpdateRow(props: AppUpdateActions) {
@@ -19,11 +20,17 @@ function StandaloneUpdateRow(props: AppUpdateActions) {
 function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateController }) {
   const locale = useLocale();
   const t = (zh: string, en: string) => textFor(locale, zh, en);
-  const { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, check, install, changeChannel, cancel } = props.controller;
+  const { status, checking, installing, cancelling, targetVersion, restartTimedOut, error, checkNow, install, forceRestart, retryVersion, changeChannel, cancel, cancelSchedule } = props.controller;
 
   const client = desktopClient(navigator.userAgent);
   const upToDate = Boolean(status?.latest && !status.available && !checking);
-  const preparedReady = Boolean(status?.recovery?.phase === "prepared" && (!status.latest || status.recovery.version === status.latest));
+  const preparedReady = Boolean((status?.stage === "ready") || (status?.recovery?.phase === "prepared" && (!status.latest || status.recovery.version === status.latest)));
+  const isScheduled = status?.stage === "scheduled";
+  const isStaging = status?.stage === "staging";
+  const isRestarting = Boolean(targetVersion) || status?.stage === "restarting";
+  const readyVersion = status?.stagedVersion || status?.recovery?.version || status?.latest || "";
+  const scheduledVersion = status?.scheduled?.version || status?.stagedVersion || status?.latest || "";
+  const scheduledBlockers = (status?.scheduled?.blockers ?? []).map(blocker => localizeUpdateBlocker(blocker.message, locale)).join(locale === "zh" ? "；" : "; ");
   const summary = status
     ? <>{t("当前版本", "Current version")} {status.current}{status.available && status.latest
       ? ` → ${status.latest}`
@@ -37,7 +44,7 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
   return <section className={css.group} aria-label={t("应用更新", "App updates")}>
     {status?.channel && props.setUpdateChannel && <div className={css.preference}>
       <div className={css.title}>{t("更新偏好", "Update preference")}</div>
-      <SettingsSelect label={t("更新偏好", "Update preference")} menuLabel={t("选择更新偏好", "Choose update preference")} value={status.channel} disabled={checking || installing || Boolean(targetVersion) || restartTimedOut} onChange={channel => { void changeChannel(channel); }} options={[
+      <SettingsSelect label={t("更新偏好", "Update preference")} menuLabel={t("选择更新偏好", "Choose update preference")} value={status.channel} disabled={checking || installing || isRestarting || restartTimedOut} onChange={channel => { void changeChannel(channel); }} options={[
         { id: "stable", label: t("稳定版（推荐）", "Stable (recommended)") },
         { id: "alpha", label: t("体验版（包含 alpha）", "Preview (including alpha)") },
       ]} />
@@ -49,11 +56,24 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
         <p className={css.summary}>{summary}</p>
       </div>
       <div className={css.actions}>
-        {status?.available && status.canRestart && !targetVersion && !restartTimedOut && <Button variant="primary" disabled={installing || checking} onClick={() => { void install(); }}>{installing ? t("正在安装…", "Installing…") : preparedReady ? t("重启完成升级", "Restart to update") : status.downgrade ? t("切换到稳定版并重启", "Switch to stable and restart") : t("升级并重启", "Update and restart")}</Button>}
-        {(status?.recovery?.canCancel || installing) && props.cancelUpdate && !targetVersion && <Button variant="outline" disabled={cancelling} onClick={() => { void cancel(); }}>{cancelling ? t("正在取消…", "Cancelling…") : installing ? t("取消下载", "Cancel download") : t("取消未完成的升级", "Cancel unfinished update")}</Button>}
-        <Button variant="outline" disabled={checking || installing || Boolean(targetVersion)} onClick={() => { void check(); }}>{checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</Button>
+        {isScheduled && !isRestarting && status?.scheduled?.canForce && <Button variant="primary" disabled={installing || checking} onClick={() => { void forceRestart(); }}>{installing ? t("正在重启…", "Restarting…") : t("关闭终端并立即重启", "Close terminals & restart now")}</Button>}
+        {isScheduled && !isRestarting && props.cancelUpdate && <Button variant="outline" disabled={cancelling} onClick={() => { void cancelSchedule(); }}>{cancelling ? t("正在取消…", "Cancelling…") : t("取消预约", "Cancel schedule")}</Button>}
+        {!isScheduled && !isStaging && status?.available && status.canRestart && !isRestarting && !restartTimedOut && <Button variant="primary" disabled={installing || checking} onClick={() => { void install(); }}>{installing ? t("正在安装…", "Installing…") : preparedReady ? t("重启完成升级", "Restart to update") : status.downgrade ? t("切换到稳定版并重启", "Switch to stable and restart") : t("升级并重启", "Update and restart")}</Button>}
+        {(status?.recovery?.canCancel || isStaging || installing) && props.cancelUpdate && !isRestarting && <Button variant="outline" disabled={cancelling} onClick={() => { void cancel(); }}>{cancelling ? t("正在取消…", "Cancelling…") : (installing || isStaging) ? t("取消下载", "Cancel download") : t("取消未完成的升级", "Cancel unfinished update")}</Button>}
+        <Button variant="outline" disabled={checking || installing || isRestarting} onClick={() => { void checkNow(); }}>{checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</Button>
       </div>
     </div>
+    {isStaging && !isRestarting && <p className={css.note} role="status">{t(`正在后台下载并校验更新${status?.latest ? ` ${status.latest}` : ""}…`, `Downloading and verifying update${status?.latest ? ` ${status.latest}` : ""} in the background…`)}</p>}
+    {isScheduled && !isRestarting && <p className={css.note} role="status">
+      {scheduledVersion
+        ? t(`已预约在空闲后自动重启更新到 ${scheduledVersion}。`, `Scheduled to restart automatically and update to ${scheduledVersion} once idle.`)
+        : t("已预约在空闲后自动重启完成更新。", "Scheduled to restart automatically once idle.")}
+      {scheduledBlockers ? ` ${scheduledBlockers}` : ""}
+    </p>}
+    {status?.skippedFailedVersion && !installing && !isRestarting && <div className={css.skippedNotice} data-update-skipped-version={status.skippedFailedVersion}>
+      <p className={css.note}>{t(`已跳过曾安装失败的版本 ${status.skippedFailedVersion}，可等待新版本或手动重试。`, `Skipped previously failed version ${status.skippedFailedVersion}. You can wait for a newer release or retry manually.`)}</p>
+      {status.canRestart && !isStaging && !isScheduled && <Button variant="outline" disabled={checking || installing || restartTimedOut} onClick={() => { void retryVersion(status.skippedFailedVersion!); }}>{t("重试该版本", "Retry version")}</Button>}
+    </div>}
     {status?.launcherHandoff?.required && <div className={css.note}>
       <p>{t("安装新版桌面不会自动接管仍在运行的共享后台。需要先安全交接启动器，再使用体验版在线升级。交接会等待聊天空闲、终端关闭和真实图稿保存确认，并保留原本地地址。", "Installing a desktop update does not take over a running shared backend. Safely hand off the launcher before preview updates. Handoff requires idle chats, closed terminals and real drawing save confirmations, and preserves the local address.")}</p>
       {client?.handoff
@@ -65,8 +85,8 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
       <p>{t("以下插件在新版本中暂时不可用（不影响升级，数据保留）：", "These plugins will be unavailable on the new version (the update is not blocked; their data is kept):")}</p>
       <ul>{status.pluginWarnings.map(warning => <li key={warning.pluginId}>{warning.pluginId}: {warning.message}</li>)}</ul>
     </div>}
-    {preparedReady && !installing && !targetVersion && <p className={css.note}>{t(`版本 ${status!.recovery!.version} 已下载并校验完成，空闲时点击「重启完成升级」即可立即生效。`, `Version ${status!.recovery!.version} is downloaded and verified. Click "Restart to update" when idle to apply it immediately.`)}</p>}
-    {status?.lastFailure && !installing && !targetVersion && <p className={css.note}>{t(`上次升级到 ${status.lastFailure.version} 未完成，已保留当前版本：`, `The last update to ${status.lastFailure.version} did not complete; the current version was kept: `)}{status.lastFailure.message}</p>}
+    {preparedReady && !installing && !isRestarting && !isScheduled && <p className={css.note}>{t(`版本 ${readyVersion} 已下载并校验完成，空闲时点击「重启完成升级」即可立即生效。`, `Version ${readyVersion} is downloaded and verified. Click "Restart to update" when idle to apply it immediately.`)}</p>}
+    {status?.lastFailure && !installing && !isRestarting && <p className={css.note}>{t(`上次升级到 ${status.lastFailure.version} 未完成，已保留当前版本：`, `The last update to ${status.lastFailure.version} did not complete; the current version was kept: `)}{status.lastFailure.message}</p>}
     {status?.reason && <p className={css.note}>
       {status.reason}
       {status.updatesPaused && client && <>{" "}<a href="pi-desktop://resume-updates" target="_blank" rel="noreferrer">{t("恢复自动更新…", "Resume automatic updates…")}</a></>}
@@ -75,7 +95,7 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
       <a href="https://github.com/chengzhiyi/pi-webapp/releases" target="_blank" rel="noreferrer">{t("下载新版桌面应用", "Download desktop update")}</a>
       {t("。安装支持更新通道的桌面版本后，可在此选择体验版并在线升级。", ". Install a desktop release with update-channel support, then return here to select preview and update online.")}
     </p>}
-    {targetVersion && <p className={css.note} role="status">{t("正在重启并等待新版连接…", "Restarting and waiting for the new version…")}</p>}
+    {isRestarting && <p className={css.note} role="status">{t("正在重启并等待新版连接…", "Restarting and waiting for the new version…")}</p>}
     {error && <p className={css.error} role="alert">{error}</p>}
     {error?.includes("Missing view flush acknowledgement") && <p className={css.note}>{t("插件视图尚未确认保存。请保存并关闭绘图或编辑器；若视图已失联，请先在插件恢复记录中处理未确认的编辑，再重试升级。", "A plugin view has not confirmed its save. Save and close drawings or editors; if a view disconnected, review its unconfirmed edits in plugin recovery before retrying.")}</p>}
     {hasDiagnostics && <details className={css.diagnostics} open={needsAttention}>

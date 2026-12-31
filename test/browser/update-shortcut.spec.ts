@@ -225,3 +225,292 @@ test("deferred 409 after download shows visible reason directly and switches act
     await expect(page.getByRole("region", { name: "应用更新" }).getByRole("button", { name: "重启完成升级", exact: true })).toBeVisible();
   } finally { await bridge.close(); }
 });
+
+for (const stage of ["idle", "checking", "staging"] as const) {
+  test(`sidebar shortcut stays hidden when stage=${stage} even if available=true`, async ({ page }) => {
+    const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+    let checked = false;
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+    await page.route("**/api/update", async route => {
+      checked = true;
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ current: "0.1.76", latest: "0.1.77", available: true, canRestart: true, channel: "stable", stage }),
+      });
+    });
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(bridge.url);
+      await expect.poll(() => checked).toBe(true);
+      await expect(page.getByRole("button", { name: /重启更新到|Restart to update|下载升级|Download updates/ })).toHaveCount(0);
+    } finally { await bridge.close(); }
+  });
+}
+
+for (const locale of ["zh", "en"] as const) {
+  test(`sidebar shortcut appears once stage=ready (locale=${locale})`, async ({ page }) => {
+    const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+    await page.addInitScript(value => localStorage.setItem("pi-web-locale", value), locale);
+    await page.route("**/api/update", route => route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+        channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+      }),
+    }));
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(bridge.url);
+      const expected = locale === "zh" ? "重启更新到 v0.1.77" : "Restart to update";
+      await expect(page.getByRole("button", { name: expected, exact: true })).toBeVisible();
+    } finally { await bridge.close(); }
+  });
+}
+
+test("clicking ready shortcut when backend returns 202 scheduled (canForce=false) shows calm scheduled UI with zero error toasts and no confirm dialog", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let scheduled = false;
+  let cancelBody: unknown = null;
+  let dialogSeen = false;
+  page.on("dialog", async dialog => { dialogSeen = true; await dialog.dismiss(); });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update/cancel", async route => {
+    cancelBody = route.request().postDataJSON();
+    scheduled = false;
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ cancelled: true, scope: "schedule", dataPreserved: true }) });
+  });
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      scheduled = true;
+      await route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          accepted: true,
+          status: "scheduled",
+          version: "0.1.77",
+          blockers: [{ kind: "chat", message: "当前聊天仍在运行" }],
+          canForce: false,
+        }),
+      });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(scheduled
+          ? {
+            current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+            channel: "stable", stage: "scheduled", stagedVersion: "0.1.77",
+            scheduled: { version: "0.1.77", blockers: [{ kind: "chat", message: "当前聊天仍在运行" }], canForce: false },
+          }
+          : {
+            current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+            channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+          }),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "重启更新到 v0.1.77", exact: true }).click();
+    await expect(page.getByText(/已预约更新 v0\.1\.77/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "取消预约", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "关闭终端并立即重启", exact: true })).toHaveCount(0);
+    await expect(page.locator("[data-toast-viewport]")).toBeEmpty();
+    expect(dialogSeen).toBe(false);
+
+    // Settings reflects the same scheduled state cleanly.
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    const region = page.getByRole("region", { name: "应用更新" });
+    await expect(region.getByRole("button", { name: "取消预约", exact: true })).toBeVisible();
+    await expect(region.getByRole("button", { name: "关闭终端并立即重启", exact: true })).toHaveCount(0);
+    await expect(region.getByRole("alert")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "取消预约", exact: true }).click();
+    await expect.poll(() => cancelBody).toEqual({ sessionId: "update-test", scope: "schedule" });
+    await expect(page.getByRole("button", { name: "重启更新到 v0.1.77", exact: true })).toBeVisible();
+  } finally { await bridge.close(); }
+});
+
+test("SSE update_state scheduled (canForce=true) enables force-restart and sends POST /api/update with force: true", async ({ page }) => {
+  const forceFlags: boolean[] = [];
+  let restarted = false;
+  let dialogSeen = false;
+  const selfUpdateHost: BridgeHost = {
+    ...host,
+    selfUpdate: {
+      async status() {
+        return {
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+        };
+      },
+      async check() {
+        return {
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+        };
+      },
+      async runningVersion() { return restarted ? "0.1.77" : "0.1.76"; },
+      async prepare() { return { version: "0.1.77", launcher: "/prepared" }; },
+      async requestRestart(_prepared, options) {
+        const force = Boolean(options?.force);
+        forceFlags.push(force);
+        if (!force) throw Object.assign(new Error("view_barrier"), { code: "view_barrier" });
+        restarted = true;
+      },
+    },
+  };
+  const bridge = await startBridge(selfUpdateHost, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  const origin = new URL(bridge.url).origin;
+  const token = new URL(bridge.url).hash.slice(1);
+  page.on("dialog", async dialog => { dialogSeen = true; await dialog.dismiss(); });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect(page.getByRole("button", { name: "重启更新到 v0.1.77", exact: true })).toBeVisible();
+
+    // Trigger view_barrier on the server so it pushes a real SSE update_state { stage: "scheduled", canForce: true }.
+    const res = await fetch(`${origin}/api/update`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({ sessionId: "update-test", channel: "stable", version: "0.1.77" }),
+    });
+    expect(res.status).toBe(409);
+
+    const forceButton = page.getByRole("button", { name: "关闭终端并立即重启", exact: true });
+    await expect(forceButton).toBeVisible();
+    await expect(forceButton).toBeEnabled();
+    await expect(page.getByRole("button", { name: "取消预约", exact: true })).toBeVisible();
+    await expect(page.locator("[data-toast-viewport]")).toBeEmpty();
+
+    const reload = page.waitForEvent("domcontentloaded");
+    await forceButton.click();
+    expect(dialogSeen).toBe(false);
+    await expect.poll(() => forceFlags).toEqual([false, true]);
+    await reload;
+  } finally { await bridge.close(); }
+});
+
+test("SSE update_state restarting automatically polls /api/update/version and reloads when target matches", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let ready = false;
+  let versionChecks = 0;
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", route => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify(ready
+      ? { current: "0.1.77", latest: "0.1.77", available: false, canRestart: true, channel: "stable", stage: "idle" }
+      : { current: "0.1.76", latest: "0.1.77", available: true, canRestart: true, channel: "stable", stage: "ready", stagedVersion: "0.1.77" }),
+  }));
+  await page.route("**/api/update/version", async route => {
+    versionChecks++;
+    ready = versionChecks >= 2;
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ current: ready ? "0.1.77" : "0.1.76" }) });
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect(page.getByRole("button", { name: "重启更新到 v0.1.77", exact: true })).toBeVisible();
+
+    const reload = page.waitForEvent("domcontentloaded");
+    bridge.publish({
+      type: "update_state",
+      status: {
+        current: "0.1.76",
+        latest: "0.1.77",
+        available: true,
+        canRestart: true,
+        channel: "stable",
+        stage: "restarting",
+        stagedVersion: "0.1.77",
+      },
+    });
+    await expect(page.getByRole("button", { name: /正在重启/ })).toBeDisabled();
+    await reload;
+    await expect(page.getByRole("button", { name: /Pi 设置/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /重启更新到/ })).toHaveCount(0);
+    expect(versionChecks).toBeGreaterThanOrEqual(2);
+  } finally { await bridge.close(); }
+});
+
+test("Settings UpdateRow manual Check now calls GET /api/update?refresh=1 and displays skippedFailedVersion notice and staging status", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  const seenUrls: string[] = [];
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update**", async route => {
+    const reqUrl = new URL(route.request().url());
+    if (reqUrl.pathname !== "/api/update") { await route.continue(); return; }
+    seenUrls.push(reqUrl.pathname + reqUrl.search);
+    const isRefresh = reqUrl.searchParams.get("refresh") === "1";
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(isRefresh
+        ? {
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "staging", skippedFailedVersion: "0.1.77",
+        }
+        : {
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "idle", skippedFailedVersion: "0.1.77",
+        }),
+    });
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect.poll(() => seenUrls).toEqual(["/api/update"]);
+
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    const region = page.getByRole("region", { name: "应用更新" });
+    await expect(region.getByText(/已跳过.*0\.1\.77/)).toBeVisible();
+
+    await region.getByRole("button", { name: "检查更新", exact: true }).click();
+    await expect.poll(() => seenUrls).toEqual(["/api/update", "/api/update?refresh=1"]);
+    await expect(region.getByText(/正在后台下载/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /重启更新到|下载升级/ })).toHaveCount(0);
+  } finally { await bridge.close(); }
+});
+
+test("update_confirm_required 409 from POST /api/update never pops window.confirm or error toast", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let awaitingConfirm = false;
+  let dialogSeen = false;
+  page.on("dialog", async dialog => { dialogSeen = true; await dialog.dismiss(); });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      awaitingConfirm = true;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "部分插件视图未确认保存", reason: "update_confirm_required" }),
+      });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(awaitingConfirm
+          ? {
+            current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+            channel: "stable", stage: "scheduled", stagedVersion: "0.1.77",
+            scheduled: { version: "0.1.77", blockers: [{ kind: "terminal", message: "部分插件视图未确认保存" }], canForce: true },
+          }
+          : {
+            current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+            channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+          }),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "重启更新到 v0.1.77", exact: true }).click();
+    await expect(page.getByRole("button", { name: "关闭终端并立即重启", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "取消预约", exact: true })).toBeVisible();
+    await expect(page.locator("[data-toast-viewport]")).toBeEmpty();
+    expect(dialogSeen).toBe(false);
+  } finally { await bridge.close(); }
+});

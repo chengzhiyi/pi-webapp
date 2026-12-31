@@ -60,6 +60,14 @@
   outline-offset: 2px;
 }
 
+.skippedNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 @media (max-width: 640px) {
   .row { align-items: flex-start; flex-direction: column; gap: 12px; }
   .actions { flex-wrap: wrap; }
