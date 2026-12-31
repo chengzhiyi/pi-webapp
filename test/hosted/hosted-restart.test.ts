@@ -94,17 +94,41 @@ for (const rejectFirst of [false, true]) test(`paired HTTP update reversibly dra
     const reject = rejectFirst && attempt === 0;
     assert.equal((await post("hosted-plugins/views", { ...view, operation: "ack", commandId: freeze.id, ok: !reject, ...(reject ? { error: "test flush refused" } : {}) })).status, 200);
     const result = await update;
-    assert.equal(result.status, reject ? 409 : 202);
+    assert.equal(result.status, 202);
+    const body = await result.json();
+    assert.equal(body.accepted, true);
     if (reject) {
-      // A refused flush is never a hard refusal: the user is asked to confirm, the retry reuses the download.
-      const body = await result.json();
-      assert.equal(body.reason, "update_confirm_required"); assert.match(body.error, /插件视图未确认保存/);
+      assert.equal(body.status, "staging");
+      // A refused flush is never a hard refusal: staging transitions to scheduled confirmation and retry reuses the download.
+      let status: { stage?: string; scheduled?: { canForce?: boolean; blockers?: Array<{ message: string }> } } | undefined;
+      for (let n = 0; n < 200; n++) {
+        const res = await fetch(url.origin + "/api/update", { headers });
+        assert.equal(res.status, 200);
+        status = await res.json();
+        if (status?.stage === "scheduled") break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(status?.stage, "scheduled");
+      assert.equal(status?.scheduled?.canForce, true);
+      assert.match(status?.scheduled?.blockers?.[0]?.message ?? "", /插件视图未确认保存/);
       await assert.rejects(readFile(marker), { code: "ENOENT" });
       assert.deepEqual(await readFile(lock), lockBefore);
       assert.equal(f.integration.adapter.isFrozen, false);
       assert.equal((await post("hosted-plugins/action", { ...action, action: "list" })).status, 200);
       assert.equal((await readCandidate(f.root))?.version, "0.1.33", "the validated candidate is kept for the retry");
       await assert.rejects(updater.prepare({ version: "0.1.34", channel: "stable" }), /目标或偏好已变化/);
+    } else {
+      assert.equal(body.status, attempt === 0 ? "staging" : "restarting");
+      // Wait for async staging + requestRestart() to finish writing the durable restart marker.
+      let written = false;
+      for (let n = 0; n < 200; n++) {
+        try { await readFile(marker); written = true; break; }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      assert.ok(written, "requestRestart must write launcher.restart after view drain completes");
     }
   }
   assert.equal(installs, 1, "retry must reuse the retained candidate, never download again");
