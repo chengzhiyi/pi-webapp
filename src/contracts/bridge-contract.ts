@@ -162,9 +162,12 @@ export interface ConfigView {
 }
 export interface ConfigChange { sessionId: string; kind: ConfigKind; scope: ConfigScope; action: "add" | "remove"; value: string }
 export type UpdateChannel = "stable" | "alpha";
+export type UpdateStage = "idle" | "checking" | "staging" | "ready" | "scheduled" | "restarting";
+export interface UpdateBlocker { kind: "chat" | "plugin_write" | "login" | "workflow_job" | "terminal"; message: string }
+export interface ScheduledUpdateView { version: string; blockers: UpdateBlocker[]; canForce: boolean }
 export interface UpdateRequest { channel?: UpdateChannel; version?: string; allowDowngrade?: boolean; /** The user confirmed closing terminals / unconfirmed plugin views. */ force?: boolean }
 /** desktopShell identifies the shell that launched this backend, which may be shared by newer windows. */
-export interface UpdateStatus { current: string; latest: string | null; available: boolean; canRestart: boolean; channel?: UpdateChannel; downgrade?: boolean; reason?: string; updatesPaused?: boolean; requiresDesktopUpgrade?: boolean; desktopShell?: { version: string; build: string }; launcher?: { version: string; desktopShell: { version: string; build: string }; packageUpdates: boolean; releaseChannels: boolean; handoffProtocol: number }; launcherHandoff?: { supported: boolean; required: boolean }; recovery?: { version: string; phase: string; canCancel: boolean }; pluginWarnings?: Array<{ pluginId: string; message: string }>; lastFailure?: { version: string; message: string } }
+export interface UpdateStatus { current: string; latest: string | null; available: boolean; canRestart: boolean; channel?: UpdateChannel; downgrade?: boolean; reason?: string; updatesPaused?: boolean; requiresDesktopUpgrade?: boolean; desktopShell?: { version: string; build: string }; launcher?: { version: string; desktopShell: { version: string; build: string }; packageUpdates: boolean; releaseChannels: boolean; handoffProtocol: number }; launcherHandoff?: { supported: boolean; required: boolean }; recovery?: { version: string; phase: string; canCancel: boolean }; pluginWarnings?: Array<{ pluginId: string; message: string }>; lastFailure?: { version: string; message: string }; stage?: UpdateStage; stagedVersion?: string; scheduled?: ScheduledUpdateView; lastCheckedAt?: string; backgroundError?: string; skippedFailedVersion?: string }
 export type LoginMethod = "api_key" | "oauth";
 export interface ProviderView { id: string; name: string; configured: boolean; storedCredential: boolean; methods: LoginMethod[] }
 export interface ProviderModelFields { id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: Array<"text" | "image"> }
@@ -226,4 +229,5 @@ export type BridgeEvent =
   | { type: "side_chat_closed"; sideChatId: string; parentSessionId: string }
   | { type: "workspaces"; value: WorkspaceListView }
   | { type: "fleet"; snapshot: FleetSnapshotView }
+  | { type: "update_state"; status: UpdateStatus }
   | ({ type: "error"; message: string; errorCode?: string; errorReported?: boolean; /** The failed assistant message already shows this error in the transcript. */ inTranscript?: boolean } & ErrorCorrelation);
