@@ -163,7 +163,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
   }, [targetVersion]);
 
   const cancelWithScope = async (scope?: "schedule") => {
-    if (!cancelUpdate || cancelLock.current || targetVersion) return;
+    if (!cancelUpdate || cancelLock.current || installLock.current || targetVersion) return;
     cancelLock.current = true; setCancelling(true); clearError();
     try {
       if (scope === "schedule") await cancelUpdate("schedule");

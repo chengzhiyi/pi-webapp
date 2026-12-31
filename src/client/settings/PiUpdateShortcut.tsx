@@ -76,7 +76,7 @@ function UpdateShortcutContent({ wide, hideError, controller }: Props & { contro
           {blockerText || t("等待当前任务结束后自动重启", "Waiting for active tasks before restarting")}
         </p>
         <div className={css.scheduledActions}>
-          <button type="button" className={css.scheduledAction} disabled={cancelling} onClick={() => { void cancelSchedule(); }}>
+          <button type="button" className={css.scheduledAction} disabled={cancelling || installing} onClick={() => { void cancelSchedule(); }}>
             {cancelling ? t("正在取消…", "Cancelling…") : t("取消预约", "Cancel schedule")}
           </button>
           {canForce && <button type="button" className={css.scheduledForce} disabled={installing} onClick={() => { void forceRestart(); }}>

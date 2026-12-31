@@ -514,3 +514,86 @@ test("update_confirm_required 409 from POST /api/update never pops window.confir
     expect(dialogSeen).toBe(false);
   } finally { await bridge.close(); }
 });
+
+test("in-flight forceRestart disables cancel schedule and hides Cancel download in Settings and sidebar", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let cancelCalls = 0;
+  let releaseRestart: () => void = () => {};
+  const restartPending = new Promise<void>(resolve => { releaseRestart = resolve; });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update/cancel", async route => {
+    cancelCalls++;
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ cancelled: true, scope: "schedule", dataPreserved: true }) });
+  });
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      await restartPending;
+      await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ accepted: true, status: "restarting", version: "0.1.77" }) });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "scheduled", stagedVersion: "0.1.77",
+          recovery: { version: "0.1.77", phase: "prepared", canCancel: true },
+          scheduled: { version: "0.1.77", blockers: [{ kind: "terminal", message: "终端会话仍在运行" }], canForce: true },
+        }),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    const region = page.getByRole("region", { name: "应用更新" });
+    await expect(region.getByRole("button", { name: "取消预约", exact: true })).toBeEnabled();
+    await expect(region.getByRole("button", { name: "取消下载", exact: true })).toHaveCount(0);
+    await expect(region.getByRole("button", { name: "取消未完成的升级", exact: true })).toHaveCount(0);
+
+    await region.getByRole("button", { name: "关闭终端并立即重启", exact: true }).click();
+    await expect(region.getByRole("button", { name: "正在重启…", exact: true })).toBeDisabled();
+    await expect(region.getByRole("button", { name: "取消预约", exact: true })).toBeDisabled();
+    await expect(region.getByRole("button", { name: "取消下载", exact: true })).toHaveCount(0);
+    await expect(region.getByRole("button", { name: "取消未完成的升级", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "取消预约", exact: true }).first()).toBeDisabled();
+    expect(cancelCalls).toBe(0);
+    releaseRestart();
+    await expect(region.getByText(/正在重启并等待新版连接/)).toBeVisible();
+  } finally { releaseRestart(); await bridge.close(); }
+});
+
+test("in-flight ready restart never flashes Cancel download and disables recovery cancel", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let releaseRestart: () => void = () => {};
+  const restartPending = new Promise<void>(resolve => { releaseRestart = resolve; });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      await restartPending;
+      await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ accepted: true, status: "restarting", version: "0.1.77" }) });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          current: "0.1.76", latest: "0.1.77", available: true, canRestart: true,
+          channel: "stable", stage: "ready", stagedVersion: "0.1.77",
+          recovery: { version: "0.1.77", phase: "prepared", canCancel: true },
+        }),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    const region = page.getByRole("region", { name: "应用更新" });
+    await expect(region.getByRole("button", { name: "取消未完成的升级", exact: true })).toBeEnabled();
+
+    await region.getByRole("button", { name: "重启完成升级", exact: true }).click();
+    await expect(region.getByRole("button", { name: "正在安装…", exact: true })).toBeDisabled();
+    await expect(region.getByRole("button", { name: "取消下载", exact: true })).toHaveCount(0);
+    await expect(region.getByRole("button", { name: "取消未完成的升级", exact: true })).toBeDisabled();
+    releaseRestart();
+    await expect(region.getByText(/正在重启并等待新版连接/)).toBeVisible();
+  } finally { releaseRestart(); await bridge.close(); }
+});

@@ -57,9 +57,12 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
       </div>
       <div className={css.actions}>
         {isScheduled && !isRestarting && status?.scheduled?.canForce && <Button variant="primary" disabled={installing || checking} onClick={() => { void forceRestart(); }}>{installing ? t("正在重启…", "Restarting…") : t("关闭终端并立即重启", "Close terminals & restart now")}</Button>}
-        {isScheduled && !isRestarting && props.cancelUpdate && <Button variant="outline" disabled={cancelling} onClick={() => { void cancelSchedule(); }}>{cancelling ? t("正在取消…", "Cancelling…") : t("取消预约", "Cancel schedule")}</Button>}
+        {isScheduled && !isRestarting && props.cancelUpdate && <Button variant="outline" disabled={cancelling || installing} onClick={() => { void cancelSchedule(); }}>{cancelling ? t("正在取消…", "Cancelling…") : t("取消预约", "Cancel schedule")}</Button>}
         {!isScheduled && !isStaging && status?.available && status.canRestart && !isRestarting && !restartTimedOut && <Button variant="primary" disabled={installing || checking} onClick={() => { void install(); }}>{installing ? t("正在安装…", "Installing…") : preparedReady ? t("重启完成升级", "Restart to update") : status.downgrade ? t("切换到稳定版并重启", "Switch to stable and restart") : t("升级并重启", "Update and restart")}</Button>}
-        {(status?.recovery?.canCancel || isStaging || installing) && props.cancelUpdate && !isRestarting && <Button variant="outline" disabled={cancelling} onClick={() => { void cancel(); }}>{cancelling ? t("正在取消…", "Cancelling…") : (installing || isStaging) ? t("取消下载", "Cancel download") : t("取消未完成的升级", "Cancel unfinished update")}</Button>}
+        {(isStaging || (installing && !isScheduled && !preparedReady) || (status?.recovery?.canCancel && !isScheduled)) && props.cancelUpdate && !isRestarting && (() => {
+          const showDownloadCancel = isStaging || (installing && !isScheduled && !preparedReady);
+          return <Button variant="outline" disabled={cancelling || installing} onClick={() => { void cancel(); }}>{cancelling ? t("正在取消…", "Cancelling…") : showDownloadCancel ? t("取消下载", "Cancel download") : t("取消未完成的升级", "Cancel unfinished update")}</Button>;
+        })()}
         <Button variant="outline" disabled={checking || installing || isRestarting} onClick={() => { void checkNow(); }}>{checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</Button>
       </div>
     </div>
