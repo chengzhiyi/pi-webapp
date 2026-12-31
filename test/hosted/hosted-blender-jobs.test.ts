@@ -575,3 +575,59 @@ test("blender forge_character command validates paths, cleans up ephemeral specs
     );
   }
 });
+
+test("older verified package missing newly reviewed forge script still runs render_frame while rejecting forge_character", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-legacy-pkg-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_frame", "forge_character"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py", forge: "dist/blender-forge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const fullPkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const olderPkg: HostedPackage = {
+    ...fullPkg,
+    resources: new Map([["dist/blender-bridge.py", fullPkg.resources.get("dist/blender-bridge.py")!]]),
+  };
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  const frameView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: { scene: "scenes/demo.pi3d", output: "scenes/demo.png", engine: "cycles" },
+      waitMs: 10_000,
+    },
+    olderPkg,
+  )) as JobView;
+  assert.equal(frameView.state, "done", frameView.output);
+  assert.match(frameView.output, /SCRIPT_USED .*dist\/blender-bridge\.py/);
+
+  await assert.rejects(
+    runner.call(
+      PLUGIN,
+      scopeOf(workspace),
+      "jobs.start",
+      {
+        command: "forge_character",
+        args: { spec: "scenes/spec.json", output: "assets/hero.glb" },
+        waitMs: 5000,
+      },
+      olderPkg,
+    ),
+    (e: { code?: string }) => e.code === "capability_denied",
+  );
+});
