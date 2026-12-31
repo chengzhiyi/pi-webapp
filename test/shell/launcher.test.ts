@@ -373,6 +373,24 @@ test("CLI cold start promotes a valid staged candidate, updates update.json, ret
   assert.ok(existsSync(join(agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-committed.json`)));
 });
 
+test("CLI cold start promotes a valid staged candidate when update-preferences.json exists without channel", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-web-cold-empty-pref-"));
+  const agentDir = join(directory, "agent");
+  const env = { ...process.env, PATH: directory, PI_WEBAPP_AUTO_OPEN: "0", PI_CODING_AGENT_DIR: agentDir,
+    PI_TEST_ARGS: join(directory, "args"), PI_TEST_RPC_QUERY: join(directory, "rpc-query"), PI_TEST_RPC_INPUT: join(directory, "rpc-input") };
+  t.after(async () => { run(["stop"], env); await rm(directory, { recursive: true, force: true }); });
+  await fakePi(join(directory, "pi"));
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(join(agentDir, "pi-web", "update-preferences.json"), "{}");
+  const staged = await stageCliCandidate(directory, "0.2.0");
+  await writeCandidate(agentDir, { id: randomUUID(), version: "0.2.0", launcher: staged.launcher, packageRoot: staged.root, channel: "stable", downgrade: false });
+
+  const started = run(["start"], env);
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.json"), "utf8")).version, "0.2.0");
+  assert.equal(await readCandidate(agentDir), null);
+});
+
 test("CLI cold start --foreground skips candidate promotion", { skip: process.platform === "win32" }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "pi-web-cold-fg-"));
   const agentDir = join(directory, "agent");

@@ -11,6 +11,7 @@ import {
   isFailedVersion,
   readCandidate,
   readFailedVersions,
+  readUpdateChannel,
   readUpgradeTransaction,
   recordFailedVersion,
   recordUpgradeTransaction,
@@ -206,4 +207,25 @@ test("evaluateColdStartCandidate enforces files, downgrade, version, channel, pa
 
 test("upgradeStateFiles includes upgrade/failed-versions.json", () => {
   assert.ok(upgradeStateFiles.includes("upgrade/failed-versions.json"));
+});
+
+test("readUpdateChannel defaults missing or unset channel to stable and rejects corrupt values", async t => {
+  const root = await agent(t);
+  const preferencePath = join(root, "pi-web", "update-preferences.json");
+  assert.equal(await readUpdateChannel(root), "stable");
+
+  for (const [raw, expected] of [
+    ["{}", "stable"],
+    [JSON.stringify({ other: true }), "stable"],
+    [JSON.stringify({ channel: "stable" }), "stable"],
+    [JSON.stringify({ channel: "alpha" }), "alpha"],
+    [JSON.stringify({ channel: "alpha-typo" }), null],
+    [JSON.stringify({ channel: null }), null],
+    ["[]", null],
+    ["null", null],
+    ["{not-json", null],
+  ] as const) {
+    await writeFile(preferencePath, raw);
+    assert.equal(await readUpdateChannel(root), expected, `unexpected result for ${raw}`);
+  }
 });

@@ -178,6 +178,18 @@ export async function isFailedVersion(agentDir, version) {
   return entries.some(entry => entry.version === version);
 }
 
+export async function readUpdateChannel(agentDir) {
+  try {
+    const preference = JSON.parse(await readFile(join(agentDir, "pi-web", "update-preferences.json"), "utf8"));
+    if (!preference || typeof preference !== "object" || Array.isArray(preference)) return null;
+    if (preference.channel === undefined) return "stable";
+    return preference.channel === "stable" || preference.channel === "alpha" ? preference.channel : null;
+  } catch (error) {
+    if (error?.code === "ENOENT") return "stable";
+    return null;
+  }
+}
+
 export async function evaluateColdStartCandidate({ agentDir, currentVersion, channel, paused = false, validateDesktop }) {
   if (paused === true) return { candidate: null, skipReason: "paused" };
   const candidate = await readCandidate(agentDir);

@@ -20,4 +20,5 @@ export function rollbackSelection(selection: UpgradeSelection): Promise<boolean>
 export function readFailedVersions(agentDir: string): Promise<FailedVersionEntry[]>;
 export function recordFailedVersion(agentDir: string, entry: { version: string; reason: string; failedAt?: string }): Promise<FailedVersionEntry[]>;
 export function isFailedVersion(agentDir: string, version: string): Promise<boolean>;
+export function readUpdateChannel(agentDir: string): Promise<"stable" | "alpha" | null>;
 export function evaluateColdStartCandidate(options: { agentDir: string; currentVersion: string; channel: "stable" | "alpha"; paused?: boolean; validateDesktop?: (candidate: UpgradeCandidate) => Promise<void> }): Promise<{ candidate: UpgradeCandidate | null; skipReason?: string }>;

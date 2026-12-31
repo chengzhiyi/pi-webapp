@@ -15,7 +15,7 @@ import { compareVersions, parseVersion } from "../shared/release/release-version
 import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease, validateDesktopRelease } from "../shared/release/managed-release.mjs";
 
 import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../shared/release/launcher-handoff.mjs";
-import { evaluateColdStartCandidate, readCandidate, recordFailedVersion, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
+import { evaluateColdStartCandidate, readCandidate, recordFailedVersion, recordUpgradeTransaction, readUpdateChannel, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
 import { findUnrecognizedPiWebappEnvVars, formatUnrecognizedPiWebappEnvWarning } from "../shared/runtime/env-vars.mjs";
 
 const minimum = [0, 87, 1];
@@ -661,18 +661,6 @@ async function upgradeInto(candidate, runLauncher, { currentVersion = packageVer
   }
   const restored = await rollbackSelection(selection).catch(() => false);
   return recover(`Version ${candidate.version} failed to start (launcher exit code ${code}); ${restored ? "previous version restored" : "version selection was changed by another client and left as is"}. Log: ${logPath}`);
-}
-
-async function readUpdateChannel(dir) {
-  try {
-    const preference = JSON.parse(await readFile(join(dir, "pi-web", "update-preferences.json"), "utf8"));
-    return preference && typeof preference === "object" && (preference.channel === "stable" || preference.channel === "alpha")
-      ? preference.channel
-      : null;
-  } catch (error) {
-    if (error?.code === "ENOENT") return "stable";
-    return null;
-  }
 }
 
 async function resolveCurrentVersion() {

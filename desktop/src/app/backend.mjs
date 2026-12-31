@@ -8,21 +8,9 @@ import { desktopProtocolVersion, readDesktopRelease, rollbackDesktopRelease, val
 import { randomUUID } from "node:crypto";
 import { readHandoff, readHandoffIntent, writeHandoffIntent } from "../../../shared/release/launcher-handoff.mjs";
 import { observeStopOutcome } from "../../../shared/release/stop-outcome.mjs";
-import { evaluateColdStartCandidate, recordFailedVersion, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../../../shared/release/upgrade-transaction.mjs";
+import { evaluateColdStartCandidate, readUpdateChannel, recordFailedVersion, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../../../shared/release/upgrade-transaction.mjs";
 import { localize as t } from "./locale.mjs";
 import { resetUpgradeState } from "../updater/reset-upgrade.mjs";
-
-async function readUpdateChannel(agentDir) {
-  try {
-    const preference = JSON.parse(await readFile(join(agentDir, "pi-web", "update-preferences.json"), "utf8"));
-    return preference && typeof preference === "object" && (preference.channel === "stable" || preference.channel === "alpha")
-      ? preference.channel
-      : null;
-  } catch (error) {
-    if (error?.code === "ENOENT") return "stable";
-    return null;
-  }
-}
 
 export function localAddress(value) {
   const url = new URL(value);
@@ -508,9 +496,11 @@ export class DesktopBackend {
         let state;
         if (preferredUrl) {
           try { state = await this.launch({ previousUrl: preferredUrl }); }
-          catch {
+          catch (error) {
             const raced = await this.existing().catch(() => null);
-            state = raced ?? await this.launch();
+            if (raced) state = raced;
+            else if (error?.bindFailure === true) state = await this.launch();
+            else throw error;
           }
         } else {
           state = await this.launch();
@@ -525,6 +515,8 @@ export class DesktopBackend {
         this.state = state;
         return state;
       } catch (error) {
+        const candidateHoldsState = error?.cleanupIncomplete === true
+          || Boolean(this.child?.pid && this.isAlive(this.child.pid) && (await this.readState().catch(() => null))?.pid === this.child.pid);
         const restored = selection ? await rollbackSelection(selection).catch(() => false) : false;
         const cause = error instanceof Error ? error.message : String(error);
         const message = selection
@@ -533,6 +525,10 @@ export class DesktopBackend {
         await retireCandidate(this.agentDir, candidate.id, "rolled-back").catch(() => {});
         await recordFailedVersion(this.agentDir, { version: candidate.version, reason: message }).catch(() => {});
         await recordUpgradeTransaction(this.agentDir, { id: candidate.id, version: candidate.version, from: base.version, phase: "rolled-back", message }).catch(() => {});
+        if (candidateHoldsState) {
+          Object.assign(this, { version: base.version, launcher: base.launcher, piCli: base.piCli });
+          throw error;
+        }
         this.owned = false;
         this.state = undefined;
       }
@@ -587,7 +583,11 @@ export class DesktopBackend {
         // Another launcher may have claimed the shared lock while we spawned.
         const winner = await this.existing();
         if (winner && winner.pid !== this.child.pid) { this.state = winner; return winner; }
-        throw new Error(t("无法启动桌面后端，请查看启动日志", "Could not start the desktop backend. Check the startup logs."));
+        const error = new Error(t("无法启动桌面后端，请查看启动日志", "Could not start the desktop backend. Check the startup logs."));
+        if (typeof message?.message === "string" && /\b(?:EADDRINUSE|EADDRNOTAVAIL)\b|已被占用/.test(message.message)) {
+          Object.assign(error, { bindFailure: true });
+        }
+        throw error;
       }
       const state = await this.readState();
       if (!state || state.pid !== this.child.pid || state.url !== message.url) throw new Error(t("后端启动状态校验失败", "Backend startup state validation failed"));
@@ -602,7 +602,12 @@ export class DesktopBackend {
         this.owned = true;
         this.state = current;
         try { await this.stop(); }
-        catch { throw new Error(t("启动失败且后台清理未完成，请查看启动日志或使用 pi-webapp stop 停止该服务。", "Startup failed and backend cleanup did not complete. Check the startup logs or use pi-webapp stop to stop the service.")); }
+        catch {
+          throw Object.assign(
+            new Error(t("启动失败且后台清理未完成，请查看启动日志或使用 pi-webapp stop 停止该服务。", "Startup failed and backend cleanup did not complete. Check the startup logs or use pi-webapp stop to stop the service.")),
+            { cleanupIncomplete: true },
+          );
+        }
       } else this.child.kill("SIGTERM");
       throw error;
     } finally {
