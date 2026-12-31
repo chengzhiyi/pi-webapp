@@ -45,12 +45,16 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const ENGINES = ["cycles", "eevee"] as const;
 const DEVICES = ["auto", "metal", "cuda", "optix", "hip", "cpu"] as const;
 const EPHEMERAL_JOB_PAYLOAD = /^(?:[^/]+\/)*_pi3d_render_job_[a-zA-Z0-9_-]+\.json$/;
+const EPHEMERAL_FORGE_SPEC = /^(?:[^/]+\/)*_pi3d_forge_spec_[a-zA-Z0-9_-]+\.json$/;
 const EPHEMERAL_LOOK_IMAGE = /^(?:[^/]+\/)*_pi3d_look_[a-zA-Z0-9_-]+\.png$/;
 
 function ephemeralCleanupPaths(i: Record<string, unknown>, includeLookOutput: boolean): string[] {
   const paths: string[] = [];
   if (typeof i.scene === "string" && EPHEMERAL_JOB_PAYLOAD.test(i.scene)) {
     paths.push(i.scene);
+  }
+  if (typeof i.spec === "string" && EPHEMERAL_FORGE_SPEC.test(i.spec)) {
+    paths.push(i.spec);
   }
   if (includeLookOutput && typeof i.output === "string" && EPHEMERAL_LOOK_IMAGE.test(i.output)) {
     paths.push(i.output);
@@ -314,6 +318,43 @@ export const BLENDER: ToolchainDefinition = {
       outputs: output => ({
         images: [],
         files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.blend$/i.test(p)),
+      }),
+      cleanup: i => ephemeralCleanupPaths(i, false),
+    },
+    forge_character: {
+      argv: (i, ctx) => {
+        if (!ctx) return bad("Host script context is required");
+        const scriptPath = ctx.script("forge");
+        const spec = relPath(i.spec, "spec", /\.json$/i);
+        const output = relPath(i.output, "output", /\.glb$/i);
+        const argv = [
+          "--background",
+          "--factory-startup",
+          "--disable-autoexec",
+          "--python-exit-code",
+          "1",
+          "--python",
+          scriptPath,
+          "--",
+          "--spec",
+          spec,
+          "--output",
+          output,
+        ];
+        if (i.groomOutput !== undefined && i.groomOutput !== "") {
+          argv.push("--groom-output", relPath(i.groomOutput, "groomOutput", /\.json$/i));
+        }
+        if (i.previewOutput !== undefined && i.previewOutput !== "") {
+          argv.push("--preview-output", relPath(i.previewOutput, "previewOutput", /\.png$/i));
+        }
+        return argv;
+      },
+      maxRunMs: 10 * 60_000,
+      concurrency: 1,
+      progress: parseBlenderProgress,
+      outputs: output => ({
+        images: parseMarkedPaths(output, "PI3D_OUTPUT_IMAGE").filter(p => /\.png$/i.test(p)),
+        files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.(glb|json|png)$/i.test(p)),
       }),
       cleanup: i => ephemeralCleanupPaths(i, false),
     },
