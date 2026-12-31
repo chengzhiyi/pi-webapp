@@ -849,9 +849,13 @@ test("model edits and credential removal require the active authenticated sessio
     assert.equal((await post("/api/provider/models", save, false)).status, 401);
     assert.equal((await post("/api/provider/models", { ...save, sessionId: "stale" })).status, 409);
     assert.equal((await post("/api/provider/models", { ...save, change: { action: "save", model: { id: "bad", maxTokens: -1 } } })).status, 400);
+    assert.equal((await post("/api/provider/models", { ...save, change: { action: "set_enabled", id: "", enabled: false } })).status, 400);
+    assert.equal((await post("/api/provider/models", { ...save, change: { action: "reset", scope: "bogus" } })).status, 400);
     assert.equal((await post("/api/provider/models", save)).status, 200);
+    assert.equal((await post("/api/provider/models", { ...save, change: { action: "set_enabled", id: "model", enabled: false } })).status, 200);
+    assert.equal((await post("/api/provider/models", { ...save, change: { action: "reset", scope: "visibility" } })).status, 200);
     assert.equal((await post("/api/provider/logout", { sessionId: "session-a", providerId: "example" })).status, 200);
-    assert.deepEqual(changes, ["example:save", "example:logout"]);
+    assert.deepEqual(changes, ["example:save", "example:set_enabled", "example:reset", "example:logout"]);
   } finally { await bridge.close(); }
 });
 

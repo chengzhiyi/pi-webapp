@@ -79,7 +79,7 @@ export interface BridgeHost {
   /** Canonical cwd paths of every retained running chat, including background chats. */
   busyGitWorkspaces?(): string[];
   image?(sessionId: string, messageId: string, index: number): { data: Buffer; mimeType: string } | null;
-  models(): Array<{ provider: string; id: string; name: string }> | Promise<Array<{ provider: string; id: string; name: string }>>;
+  models(): Array<{ provider: string; providerName?: string; id: string; name: string }> | Promise<Array<{ provider: string; providerName?: string; id: string; name: string }>>;
   providers?(): Promise<ProviderView[]>;
   providerModels?(providerId: string): Promise<ProviderModelsView>;
   updateProviderModel?(sessionId: string, providerId: string, change: ModelChange): Promise<void>;

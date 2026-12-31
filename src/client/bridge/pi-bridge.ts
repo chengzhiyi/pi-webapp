@@ -378,7 +378,7 @@ export function usePiBridge() {
       if (!active) return;
       setModels(previous => previous.length === items.length && previous.every((model, index) => {
         const next = items[index]!;
-        return model.provider === next.provider && model.id === next.id && model.name === next.name;
+        return model.provider === next.provider && model.providerName === next.providerName && model.id === next.id && model.name === next.name;
       }) ? previous : items);
       setModelsStatus("ready");
     }).catch((cause) => {
