@@ -481,6 +481,7 @@ export class SelfUpdater {
     } catch (error) {
       if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
       if (controller.signal.aborted) {
+        await this.emitChange();
         this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
         return;
       }
@@ -497,6 +498,7 @@ export class SelfUpdater {
     }
     if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
     if (controller.signal.aborted || (await this.channel().catch(() => null)) !== status.channel) {
+      await this.emitChange();
       this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
       return;
     }
@@ -521,6 +523,7 @@ export class SelfUpdater {
     }
     if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
     if (controller.signal.aborted || (await this.channel().catch(() => null)) !== status.channel) {
+      await this.emitChange();
       this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
       return;
     }

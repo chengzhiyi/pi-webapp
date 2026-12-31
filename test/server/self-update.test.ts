@@ -530,6 +530,8 @@ test("setChannel() during an in-flight background check prevents stale-channel c
   assert.equal(status.stagedVersion, undefined);
   assert.equal(status.lastCheckedAt, undefined);
   assert.ok(!events.some((event) => event.stage === "staging" || event.stage === "ready"));
+  assert.equal(events.at(-1)?.channel, "stable");
+  assert.equal(events.at(-1)?.stage, "idle");
 });
 
 test("direct prepare() emits a terminal state after staging completes or fails", async (t) => {
