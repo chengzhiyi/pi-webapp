@@ -470,3 +470,110 @@ test("requestRestart routes app_update mode and requestLauncherHandoff routes st
   await handoffUpdater.requestLauncherHandoff("handoff-nonce", randomUUID());
   assert.deepEqual(handoffCalls, [{ force: false, mode: "strict" }]);
 });
+
+test("setChannel() during an in-flight background check prevents stale-channel cache and candidate writes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-channel-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, "current");
+  const agentDir = join(root, "agent");
+  await writeFixtureRelease(packageRoot, "0.1.76");
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(join(agentDir, "pi-web", "update-preferences.json"), JSON.stringify({ channel: "alpha" }));
+
+  let installCalls = 0;
+  let viewSignal: AbortSignal | undefined;
+  let markViewStarted!: () => void;
+  let releaseView!: () => void;
+  const viewStarted = new Promise<void>((resolve) => { markViewStarted = resolve; });
+  const viewGate = new Promise<void>((resolve) => { releaseView = resolve; });
+
+  const updater = new SelfUpdater({
+    agentDir,
+    packageRoot,
+    launcherNonce: "nonce-channel-race",
+    runNpm: async (args, signal) => {
+      if (args[0] === "view") {
+        viewSignal = signal;
+        markViewStarted();
+        await viewGate;
+        // Intentionally ignore signal to verify post-return channel guards as well as abort.
+        return JSON.stringify({ latest: "0.1.76", alpha: "0.1.78-alpha.1" });
+      }
+      installCalls++;
+      const prefix = args[args.indexOf("--prefix") + 1]!;
+      await writeFixtureRelease(join(prefix, "node_modules", "pi-webapp"), "0.1.78-alpha.1");
+      return "";
+    },
+  });
+  t.after(() => updater.stopBackgroundStaging());
+
+  const events: UpdateStatus[] = [];
+  updater.startBackgroundStaging({
+    initialDelayMs: 5,
+    intervalMs: 60_000,
+    onChange: (status) => { events.push(status); },
+  });
+
+  await viewStarted;
+  await updater.setChannel("stable");
+  assert.equal(viewSignal?.aborted, true, "setChannel must abort the in-flight background check");
+
+  releaseView();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.equal(installCalls, 0);
+  assert.equal(await readCandidate(agentDir), null);
+  const status = await updater.status();
+  assert.equal(status.channel, "stable");
+  assert.equal(status.stage, "idle");
+  assert.equal(status.latest, null);
+  assert.equal(status.stagedVersion, undefined);
+  assert.equal(status.lastCheckedAt, undefined);
+  assert.ok(!events.some((event) => event.stage === "staging" || event.stage === "ready"));
+});
+
+test("direct prepare() emits a terminal state after staging completes or fails", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-web-direct-prepare-events-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, "current");
+  await writeFixtureRelease(packageRoot, "0.1.76");
+
+  // Case A: success transitions staging -> ready.
+  const okAgentDir = join(root, "agent-ok");
+  const okUpdater = new SelfUpdater({
+    agentDir: okAgentDir,
+    packageRoot,
+    launcherNonce: "nonce-ok",
+    runNpm: async (args) => {
+      if (args[0] === "view") return JSON.stringify("0.1.77");
+      const prefix = args[args.indexOf("--prefix") + 1]!;
+      await writeFixtureRelease(join(prefix, "node_modules", "pi-webapp"), "0.1.77");
+      return "";
+    },
+  });
+  t.after(() => okUpdater.stopBackgroundStaging());
+  const okEvents: UpdateStatus[] = [];
+  okUpdater.startBackgroundStaging({ initialDelayMs: 60_000, onChange: (status) => { okEvents.push(status); } });
+  await okUpdater.prepare();
+  okUpdater.stopBackgroundStaging();
+  assert.deepEqual(okEvents.map((event) => event.stage), ["staging", "ready"]);
+  assert.equal(okEvents.at(-1)?.stagedVersion, "0.1.77");
+
+  // Case B: failure transitions staging -> idle.
+  const failAgentDir = join(root, "agent-fail");
+  const failUpdater = new SelfUpdater({
+    agentDir: failAgentDir,
+    packageRoot,
+    launcherNonce: "nonce-fail",
+    runNpm: async (args) => {
+      if (args[0] === "view") return JSON.stringify("0.1.77");
+      throw new Error("disk full");
+    },
+  });
+  t.after(() => failUpdater.stopBackgroundStaging());
+  const failEvents: UpdateStatus[] = [];
+  failUpdater.startBackgroundStaging({ initialDelayMs: 60_000, onChange: (status) => { failEvents.push(status); } });
+  await assert.rejects(failUpdater.prepare(), /disk full/);
+  failUpdater.stopBackgroundStaging();
+  assert.deepEqual(failEvents.map((event) => event.stage), ["staging", "idle"]);
+});

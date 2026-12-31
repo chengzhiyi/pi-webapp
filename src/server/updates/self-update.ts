@@ -294,6 +294,8 @@ export class SelfUpdater {
       await writeFile(temporary, JSON.stringify({ channel }), { mode: 0o600 });
       await rename(temporary, this.preferencePath);
       if (previousChannel !== channel) {
+        this.backgroundAbort?.abort(new Error("Update channel changed"));
+        this.backgroundAbort = undefined;
         this.cachedCheck = undefined;
         this.lastCheckedAt = undefined;
         this.backgroundError = undefined;
@@ -477,7 +479,11 @@ export class SelfUpdater {
         this.activeChecks--;
       }
     } catch (error) {
-      if (!this.backgroundRunning || this.backgroundEpoch !== epoch || controller.signal.aborted) return;
+      if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
+      if (controller.signal.aborted) {
+        this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
+        return;
+      }
       this.backgroundError = error instanceof Error ? error.message : String(error);
       this.backgroundAttempt++;
       await this.emitChange();
@@ -490,6 +496,10 @@ export class SelfUpdater {
       if (this.backgroundAbort === controller) this.backgroundAbort = undefined;
     }
     if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
+    if (controller.signal.aborted || (await this.channel().catch(() => null)) !== status.channel) {
+      this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
+      return;
+    }
     if (!status.available || !status.latest || status.downgrade || !status.canRestart) {
       this.backgroundAttempt = 0;
       await this.emitChange();
@@ -506,6 +516,11 @@ export class SelfUpdater {
     if (rehydrated && rehydrated.channel === status.channel && rehydrated.update.version === status.latest) {
       this.backgroundAttempt = 0;
       await this.emitChange();
+      this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
+      return;
+    }
+    if (!this.backgroundRunning || this.backgroundEpoch !== epoch) return;
+    if (controller.signal.aborted || (await this.channel().catch(() => null)) !== status.channel) {
       this.scheduleBackgroundTick(epoch, this.backgroundIntervalMs);
       return;
     }
@@ -600,16 +615,18 @@ export class SelfUpdater {
         status.reason = "当前桌面外壳尚不支持切回低于内置包的版本，请先安装支持更新通道的新版桌面应用。";
       }
       const checkedAt = new Date().toISOString();
-      this.cachedCheck = {
-        channel,
-        latest,
-        downgrade: status.downgrade,
-        available: status.available,
-        ...(status.pluginWarnings?.length ? { pluginWarnings: status.pluginWarnings } : {}),
-        checkedAt,
-      };
-      this.lastCheckedAt = checkedAt;
-      this.backgroundError = undefined;
+      if ((await this.channel().catch(() => null)) === channel) {
+        this.cachedCheck = {
+          channel,
+          latest,
+          downgrade: status.downgrade,
+          available: status.available,
+          ...(status.pluginWarnings?.length ? { pluginWarnings: status.pluginWarnings } : {}),
+          checkedAt,
+        };
+        this.lastCheckedAt = checkedAt;
+        this.backgroundError = undefined;
+      }
       if (await isFailedVersion(this.agentDir, latest)) {
         status.skippedFailedVersion = latest;
       }
@@ -692,6 +709,7 @@ export class SelfUpdater {
       if (options.signal.aborted) forwardAbort();
       else options.signal.addEventListener("abort", forwardAbort, { once: true });
     }
+    let enteredStaging = false;
     try {
       const status = precheckedStatus ?? await this.check(downloadAbort.signal);
       downloadAbort.signal.throwIfAborted();
@@ -703,6 +721,7 @@ export class SelfUpdater {
       if (!status.canRestart) throw new Error(status.reason ?? "当前运行方式不支持更新");
       if (!status.available || !status.latest) throw new Error("当前已是最新版本");
       if (status.downgrade && (request?.allowDowngrade !== true || request.channel !== "stable")) throw new Error("切回较低版本需明确确认，请在设置中选择稳定版后重试");
+      enteredStaging = true;
       this.stagingActive = true;
       await this.emitChange();
       const releases = join(this.agentDir, "pi-web", "releases");
@@ -750,6 +769,7 @@ export class SelfUpdater {
       this.stagingActive = false;
       this.preparing = false;
       this.downloadAbort = undefined;
+      if (enteredStaging && !options?.fromBackground) await this.emitChange();
     }
   }
 
