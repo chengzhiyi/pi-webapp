@@ -13,7 +13,7 @@ export interface WorkflowJobsPolicy {
 
 /** Reviewed, host-owned trust data for one catalog plugin. The package cannot widen it: its tools, UI actions and contribution are fixed here. */
 export interface HostedPluginPolicy {
-  /** Agent tool name -> runtime action. A package whose descriptors differ is rejected. */
+  /** Reviewed agent tool allowlist (tool name -> runtime action). Unreviewed, duplicated, or mismatched descriptors are rejected. */
   tools: Readonly<Record<string, string>>;
   /** Actions that tools may mark `readonly`; every other action must not. */
   readonlyActions: readonly string[];

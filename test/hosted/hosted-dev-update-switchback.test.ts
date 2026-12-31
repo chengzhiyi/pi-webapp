@@ -228,14 +228,14 @@ test("dev update does not silently return unchanged when plugin failed at startu
   assert.ok(enabled.runningVersion);
   await firstHost.shutdown();
 
-  // 2. Host upgrades policy to require 2 tools while local dev dir still exports 1 tool.
+  // 2. Host upgrades policy to map fixture_read to a new reviewed action while local dev dir still exports the old action.
   const upgradedHost = new HostedPluginIntegration({
     root: hostedRoot,
     hostVersion: "0.1.69-alpha.8",
     workerEntry,
     ownerId: "owner-1",
     catalog: [makePlugin(["state"])],
-    policies: new Map([[ID, makePolicy({ fixture_read: "read", fixture_look: "look" })]]),
+    policies: new Map([[ID, makePolicy({ fixture_read: "read_v2", fixture_look: "look" })]]),
     devRoots,
     dev: devSources,
     resolveSession: () => null,
@@ -262,10 +262,10 @@ test("dev update does not silently return unchanged when plugin failed at startu
   assert.equal(card.updateDiagnostic?.status, "failed");
   assert.equal(card.updateDiagnostic?.code, "unreviewed_tool");
 
-  // 4. Rebuild dev dir with both tools -> Update now succeeds and activates the live worker.
+  // 4. Rebuild dev dir with the updated reviewed tool mapping -> Update now succeeds and activates the live worker.
   await writeDevDir(devDir, {
     tools: [
-      { name: "fixture_read", action: "read" },
+      { name: "fixture_read", action: "read_v2" },
       { name: "fixture_look", action: "look" },
     ],
   });
@@ -403,14 +403,14 @@ test("npm update retries activation instead of returning unchanged when latest v
   await firstHost.manage({ pluginId: ID, operation: "enable" });
   await firstHost.shutdown();
 
-  // Restart with stricter tool policy so startup fails with unreviewed_tool.
+  // Restart with stricter tool policy (removing fixture_read) so startup fails with unreviewed_tool.
   const secondHost = new HostedPluginIntegration({
     root: hostedRoot,
     hostVersion: "0.1.69-alpha.8",
     workerEntry,
     ownerId: "owner-1",
     catalog: [makePlugin(["state"])],
-    policies: new Map([[ID, makePolicy({ fixture_read: "read", fixture_look: "look" })]]),
+    policies: new Map([[ID, makePolicy({ fixture_look: "look" })]]),
     resolveSession: () => null,
     fetch: fetchMock,
   });
