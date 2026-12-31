@@ -4,12 +4,25 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { desktopProtocolVersion, readDesktopRelease, rollbackDesktopRelease } from "../../../shared/release/managed-release.mjs";
+import { desktopProtocolVersion, readDesktopRelease, rollbackDesktopRelease, validateDesktopRelease } from "../../../shared/release/managed-release.mjs";
 import { randomUUID } from "node:crypto";
 import { readHandoff, readHandoffIntent, writeHandoffIntent } from "../../../shared/release/launcher-handoff.mjs";
 import { observeStopOutcome } from "../../../shared/release/stop-outcome.mjs";
+import { evaluateColdStartCandidate, recordFailedVersion, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../../../shared/release/upgrade-transaction.mjs";
 import { localize as t } from "./locale.mjs";
 import { resetUpgradeState } from "../updater/reset-upgrade.mjs";
+
+async function readUpdateChannel(agentDir) {
+  try {
+    const preference = JSON.parse(await readFile(join(agentDir, "pi-web", "update-preferences.json"), "utf8"));
+    return preference && typeof preference === "object" && (preference.channel === "stable" || preference.channel === "alpha")
+      ? preference.channel
+      : null;
+  } catch (error) {
+    if (error?.code === "ENOENT") return "stable";
+    return null;
+  }
+}
 
 export function localAddress(value) {
   const url = new URL(value);
@@ -214,7 +227,7 @@ async function readProbe(response, firstLine = false) {
 /** Node/Pi remain outside Electron. The shared launcher owns the state-file lock. */
 export class DesktopBackend {
   constructor({ agentDir, version, node, launcher, piCli, npmCli, cwd, env = process.env,
-    spawnProcess = spawn, fetchRequest = fetch, isAlive = alive, timeoutMs = 70000 }) {
+    spawnProcess = spawn, fetchRequest = fetch, isAlive = alive, timeoutMs = 70000, packageUpdatesPaused = undefined }) {
     this.agentDir = agentDir;
     this.version = version;
     this.node = node;
@@ -227,6 +240,7 @@ export class DesktopBackend {
     this.fetchRequest = fetchRequest;
     this.isAlive = isAlive;
     this.timeoutMs = timeoutMs;
+    this.packageUpdatesPaused = packageUpdatesPaused ?? env.PI_WEBAPP_PAUSE_PACKAGE_UPDATES === "1";
     this.statePath = join(agentDir, "pi-web", "launcher.json");
     this.stopPath = join(agentDir, "pi-web", "launcher.stop");
     this.logPath = join(agentDir, "pi-web", "launcher.log");
@@ -463,7 +477,67 @@ export class DesktopBackend {
     if (intent) {
       try { preferredUrl = localAddress(intent.url).href; } catch { /* Ignore invalid settled intent URL. */ }
     }
-    Object.assign(this, selected ?? this.bundled);
+    const base = selected ?? this.bundled;
+    const channel = this.packageUpdatesPaused ? null : await readUpdateChannel(this.agentDir);
+    const { candidate } = channel
+      ? await evaluateColdStartCandidate({
+          agentDir: this.agentDir,
+          currentVersion: base.version,
+          channel,
+          paused: this.packageUpdatesPaused,
+          validateDesktop: async (entry) => {
+            await validateDesktopRelease(this.agentDir, {
+              version: entry.version,
+              launcher: entry.launcher,
+              desktopProtocolVersion,
+            });
+          },
+        })
+      : { candidate: null };
+    if (candidate) {
+      let selection;
+      try {
+        const candidateRelease = await validateDesktopRelease(this.agentDir, {
+          version: candidate.version,
+          launcher: candidate.launcher,
+          desktopProtocolVersion,
+        });
+        selection = await selectCandidate({ agentDir: this.agentDir, desktop: true, currentVersion: base.version, candidate });
+        await recordUpgradeTransaction(this.agentDir, { id: candidate.id, version: candidate.version, from: base.version, phase: "selected" });
+        Object.assign(this, { version: candidateRelease.version, launcher: candidateRelease.launcher, piCli: candidateRelease.piCli });
+        let state;
+        if (preferredUrl) {
+          try { state = await this.launch({ previousUrl: preferredUrl }); }
+          catch {
+            const raced = await this.existing().catch(() => null);
+            state = raced ?? await this.launch();
+          }
+        } else {
+          state = await this.launch();
+        }
+        if (!this.owned) {
+          if (state.version !== candidate.version) await rollbackSelection(selection).catch(() => {});
+          this.state = state;
+          return state;
+        }
+        await retireCandidate(this.agentDir, candidate.id, "committed").catch(() => {});
+        await recordUpgradeTransaction(this.agentDir, { id: candidate.id, version: candidate.version, from: base.version, phase: "committed", message: "New version reported ready" }).catch(() => {});
+        this.state = state;
+        return state;
+      } catch (error) {
+        const restored = selection ? await rollbackSelection(selection).catch(() => false) : false;
+        const cause = error instanceof Error ? error.message : String(error);
+        const message = selection
+          ? `Version ${candidate.version} failed to start (${cause}); ${restored ? "previous version restored" : "version selection was changed by another client and left as is"}`
+          : `Version ${candidate.version} was not selected: ${cause}; current version kept`;
+        await retireCandidate(this.agentDir, candidate.id, "rolled-back").catch(() => {});
+        await recordFailedVersion(this.agentDir, { version: candidate.version, reason: message }).catch(() => {});
+        await recordUpgradeTransaction(this.agentDir, { id: candidate.id, version: candidate.version, from: base.version, phase: "rolled-back", message }).catch(() => {});
+        this.owned = false;
+        this.state = undefined;
+      }
+    }
+    Object.assign(this, base);
     try {
       if (preferredUrl) {
         try { return await this.launch({ previousUrl: preferredUrl }); }

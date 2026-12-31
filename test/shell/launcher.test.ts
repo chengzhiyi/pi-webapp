@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { readCandidate, readUpgradeTransaction, writeCandidate } from "../../shared/release/upgrade-transaction.mjs";
+import { readCandidate, readFailedVersions, readUpgradeTransaction, writeCandidate } from "../../shared/release/upgrade-transaction.mjs";
 
 const launcher = fileURLToPath(new URL("../../bin/pi-webapp.mjs", import.meta.url));
 const extension = fileURLToPath(new URL("../../dist/extension.js", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const currentPackageVersion = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")).version;
 
 async function fakePi(path: string): Promise<void> {
   await writeFile(path, '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "0.87.1\\n"; exit 0; fi\nprintf "%s\\n" "$@" > "$PI_TEST_ARGS"\nIFS= read -r line\nprintf "%s\\n" "$line" > "$PI_TEST_RPC_QUERY"\nprintf \'{"type":"response","id":"list-commands","command":"get_commands","success":true,"data":{"commands":[{"name":"%s","source":"extension","sourceInfo":{"path":"%s"}},{"name":"web:2","source":"extension","sourceInfo":{"path":"/other/extension.js"}}]}}\\n\' "${PI_TEST_WEB_NAME:-web}" "$4"\nIFS= read -r line\nprintf "%s\\n" "$line" > "$PI_TEST_RPC_INPUT"\nprintf \'{"type":"extension_ui_request","method":"notify","message":"pi-webapp: http://127.0.0.1:12345/#test-token"}\\n\'\nwhile IFS= read -r line; do :; done\n');
@@ -309,6 +311,8 @@ test("launcher rolls back a candidate that fails health admission: exact previou
     const recovered = await previousServiceBack(f);
     assert.equal(recovered?.url, f.first.url, "the previous version serves the same address again");
     assert.ok(existsSync(join(f.agentDir, "pi-web", "upgrade", "history", `${f.candidate.id}-rolled-back.json`)));
+    const failed = await readFailedVersions(f.agentDir);
+    assert.ok(failed.some(entry => entry.version === "0.2.0" && /exit code 3/.test(entry.reason)), "rollback must suppress the failed version");
   } finally { run(["stop"], f.env); await rm(f.directory, { recursive: true, force: true }); }
 });
 
@@ -320,5 +324,141 @@ test("launcher rollback never overwrites a pointer another client changed meanwh
     assert.match(f.outcome?.message ?? "", /changed by another client and left as is/);
     assert.equal(await readFile(join(f.agentDir, "pi-web", "update.json"), "utf8"), foreign);
     assert.ok(await previousServiceBack(f), "the previous version is restarted");
+    const failed = await readFailedVersions(f.agentDir);
+    assert.ok(failed.some(entry => entry.version === "0.2.0" && /exit code 4/.test(entry.reason)));
   } finally { run(["stop"], f.env); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+async function stageCliCandidate(directory: string, version: string, { broken = false }: { broken?: boolean } = {}) {
+  const root = join(directory, `candidate-${version}`);
+  await mkdir(join(root, "bin"), { recursive: true });
+  await mkdir(join(root, "dist"), { recursive: true });
+  await mkdir(join(root, "web", "dist"), { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "pi-webapp", version, type: "module" }));
+  await writeFile(join(root, "dist", "extension.js"), "");
+  await writeFile(join(root, "web", "dist", "index.html"), "");
+  const candidateLauncher = join(root, "bin", "pi-webapp.mjs");
+  if (broken) {
+    await writeFile(candidateLauncher, "process.exit(3);\n");
+  } else {
+    await cp(join(repoRoot, "bin"), join(root, "bin"), { recursive: true });
+    await cp(join(repoRoot, "shared"), join(root, "shared"), { recursive: true });
+    await mkdir(join(root, "node_modules"), { recursive: true });
+    await symlink(join(repoRoot, "node_modules", "cross-spawn"), join(root, "node_modules", "cross-spawn"), "dir");
+    await symlink(join(repoRoot, "node_modules", "undici"), join(root, "node_modules", "undici"), "dir");
+  }
+  return { root, launcher: candidateLauncher };
+}
+
+test("CLI cold start promotes a valid staged candidate, updates update.json, retires candidate.json, and boots candidate version", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-web-cold-promote-"));
+  const agentDir = join(directory, "agent");
+  const env = { ...process.env, PATH: directory, PI_WEBAPP_AUTO_OPEN: "0", PI_CODING_AGENT_DIR: agentDir,
+    PI_TEST_ARGS: join(directory, "args"), PI_TEST_RPC_QUERY: join(directory, "rpc-query"), PI_TEST_RPC_INPUT: join(directory, "rpc-input") };
+  t.after(async () => { run(["stop"], env); await rm(directory, { recursive: true, force: true }); });
+  await fakePi(join(directory, "pi"));
+  const staged = await stageCliCandidate(directory, "0.2.0");
+  const candidate = await writeCandidate(agentDir, { id: randomUUID(), version: "0.2.0", launcher: staged.launcher, packageRoot: staged.root, channel: "stable", downgrade: false });
+
+  const started = run(["start"], env);
+  assert.equal(started.status, 0, started.stderr);
+
+  const state = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.json"), "utf8"));
+  assert.equal(state.version, "0.2.0");
+  const pointer = JSON.parse(await readFile(join(agentDir, "pi-web", "update.json"), "utf8"));
+  assert.equal(pointer.version, "0.2.0");
+  assert.equal(pointer.launcher, staged.launcher);
+  assert.equal(await readCandidate(agentDir), null, "promoted candidate must be retired");
+  assert.equal((await readUpgradeTransaction(agentDir))?.phase, "committed");
+  assert.ok(existsSync(join(agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-committed.json`)));
+});
+
+test("CLI cold start --foreground skips candidate promotion", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-web-cold-fg-"));
+  const agentDir = join(directory, "agent");
+  const env = { ...process.env, PATH: directory, PI_WEBAPP_AUTO_OPEN: "0", PI_CODING_AGENT_DIR: agentDir,
+    PI_TEST_ARGS: join(directory, "args"), PI_TEST_RPC_QUERY: join(directory, "rpc-query"), PI_TEST_RPC_INPUT: join(directory, "rpc-input") };
+  await fakePi(join(directory, "pi"));
+  const staged = await stageCliCandidate(directory, "0.2.0");
+  const candidate = await writeCandidate(agentDir, { id: randomUUID(), version: "0.2.0", launcher: staged.launcher, packageRoot: staged.root, channel: "stable", downgrade: false });
+
+  const child = spawn(process.execPath, [launcher, "start", "--foreground"], { env, stdio: "ignore" });
+  t.after(async () => {
+    run(["stop"], env);
+    if (child.exitCode === null) {
+      child.kill("SIGTERM");
+      await new Promise(resolveExit => child.once("exit", resolveExit));
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const statePath = join(agentDir, "pi-web", "launcher.json");
+  let state: { version?: string; url?: string } | null = null;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    state = await readFile(statePath, "utf8").then(JSON.parse).catch(() => null);
+    if (state?.url) break;
+    await delay(50);
+  }
+  assert.equal(state?.version, currentPackageVersion);
+  assert.equal((await readCandidate(agentDir))?.id, candidate.id);
+  await assert.rejects(readFile(join(agentDir, "pi-web", "update.json")), { code: "ENOENT" });
+});
+
+test("CLI cold start with a broken candidate rolls back update.json, retires candidate, records failed-versions.json, and boots previous version", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-web-cold-rollback-"));
+  const agentDir = join(directory, "agent");
+  const env = { ...process.env, PATH: directory, PI_WEBAPP_AUTO_OPEN: "0", PI_CODING_AGENT_DIR: agentDir,
+    PI_TEST_ARGS: join(directory, "args"), PI_TEST_RPC_QUERY: join(directory, "rpc-query"), PI_TEST_RPC_INPUT: join(directory, "rpc-input") };
+  t.after(async () => { run(["stop"], env); await rm(directory, { recursive: true, force: true }); });
+  await fakePi(join(directory, "pi"));
+  const previous = JSON.stringify({ version: currentPackageVersion, launcher: "/previous/bin/pi-webapp.mjs", baseVersion: currentPackageVersion, marker: "exact bytes" });
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  await writeFile(join(agentDir, "pi-web", "update.json"), previous);
+  const staged = await stageCliCandidate(directory, "0.2.0", { broken: true });
+  const candidate = await writeCandidate(agentDir, { id: randomUUID(), version: "0.2.0", launcher: staged.launcher, packageRoot: staged.root, channel: "stable", downgrade: false });
+
+  const started = run(["start"], env);
+  assert.equal(started.status, 0, started.stderr);
+
+  const state = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.json"), "utf8"));
+  assert.equal(state.version, currentPackageVersion);
+  assert.equal(await readFile(join(agentDir, "pi-web", "update.json"), "utf8"), previous);
+  assert.equal(await readCandidate(agentDir), null, "failed candidate must be retired");
+  assert.equal((await readUpgradeTransaction(agentDir))?.phase, "rolled-back");
+  assert.ok(existsSync(join(agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-rolled-back.json`)));
+  const failed = await readFailedVersions(agentDir);
+  assert.ok(failed.some(entry => entry.version === "0.2.0" && /exit code 3/.test(entry.reason)));
+});
+
+test("CLI cold start skips candidate on channel mismatch, downgrade flag, or live backend", { skip: process.platform === "win32" }, async (t) => {
+  for (const reason of ["channel-mismatch", "downgrade", "already-running"] as const) {
+    await t.test(reason, async (sub) => {
+      const directory = await mkdtemp(join(tmpdir(), `pi-web-cold-skip-${reason}-`));
+      const agentDir = join(directory, "agent");
+      const env = { ...process.env, PATH: directory, PI_WEBAPP_AUTO_OPEN: "0", PI_CODING_AGENT_DIR: agentDir,
+        PI_TEST_ARGS: join(directory, "args"), PI_TEST_RPC_QUERY: join(directory, "rpc-query"), PI_TEST_RPC_INPUT: join(directory, "rpc-input") };
+      sub.after(async () => { run(["stop"], env); await rm(directory, { recursive: true, force: true }); });
+      await fakePi(join(directory, "pi"));
+      let firstPid: number | undefined;
+      if (reason === "already-running") {
+        assert.equal(run(["start"], env).status, 0);
+        firstPid = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.json"), "utf8")).pid;
+      }
+      if (reason === "channel-mismatch") {
+        await mkdir(join(agentDir, "pi-web"), { recursive: true });
+        await writeFile(join(agentDir, "pi-web", "update-preferences.json"), JSON.stringify({ channel: "alpha" }));
+      }
+      const staged = await stageCliCandidate(directory, "0.2.0");
+      const candidate = await writeCandidate(agentDir, { id: randomUUID(), version: "0.2.0", launcher: staged.launcher, packageRoot: staged.root, channel: "stable", downgrade: reason === "downgrade" });
+
+      const started = run(["start"], env);
+      assert.equal(started.status, 0, started.stderr);
+
+      const state = JSON.parse(await readFile(join(agentDir, "pi-web", "launcher.json"), "utf8"));
+      assert.equal(state.version, currentPackageVersion);
+      if (firstPid !== undefined) assert.equal(state.pid, firstPid);
+      assert.equal((await readCandidate(agentDir))?.id, candidate.id, "skipped candidate must remain untouched");
+      await assert.rejects(readFile(join(agentDir, "pi-web", "update.json")), { code: "ENOENT" });
+    });
+  }
 });

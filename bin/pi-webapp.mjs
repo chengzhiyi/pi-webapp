@@ -12,10 +12,10 @@ import { npmCommand } from "../shared/network/npm-command.mjs";
 import { packagePiCli } from "./lib/package-pi-cli.mjs";
 import { observeStopOutcome } from "./lib/launcher-state.mjs";
 import { compareVersions, parseVersion } from "../shared/release/release-version.mjs";
-import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease } from "../shared/release/managed-release.mjs";
+import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease, validateDesktopRelease } from "../shared/release/managed-release.mjs";
 
 import { launcherHandoffProtocol, readHandoff, writeHandoff } from "../shared/release/launcher-handoff.mjs";
-import { readCandidate, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
+import { evaluateColdStartCandidate, readCandidate, recordFailedVersion, recordUpgradeTransaction, retireCandidate, rollbackSelection, selectCandidate } from "../shared/release/upgrade-transaction.mjs";
 import { findUnrecognizedPiWebappEnvVars, formatUnrecognizedPiWebappEnvWarning } from "../shared/runtime/env-vars.mjs";
 
 const minimum = [0, 87, 1];
@@ -633,32 +633,61 @@ async function serve(pi, args, { report = notifyParent, piCli = process.env.PI_W
 /** The launcher-owned upgrade transaction: select the candidate's pointer, admit the new host only
  * when its launcher reports ready (plugins are not part of admission), otherwise restore the exact
  * previous pointer and restart this release. Every outcome, with its real cause, goes to history. */
-async function upgradeInto(candidate, runLauncher) {
-  const base = { id: candidate.id, version: candidate.version, from: packageVersion };
-  // Retire the candidate before recording an outcome, so anyone who sees the outcome sees it consumed.
+async function upgradeInto(candidate, runLauncher, { currentVersion = packageVersion, restartCurrent = true } = {}) {
+  const base = { id: candidate.id, version: candidate.version, from: currentVersion };
+  // Retire the candidate and suppress the failed version before recording the outcome so callers
+  // observing the terminal transaction always see consistent rollback state.
   const recover = async (message) => {
     await retireCandidate(agentDir, candidate.id, "rolled-back").catch(() => {});
+    await recordFailedVersion(agentDir, { version: candidate.version, reason: message }).catch(() => {});
     await recordUpgradeTransaction(agentDir, { ...base, phase: "rolled-back", message }).catch(() => {});
     console.error(`pi-webapp: ${message}`);
-    if (await runLauncher(launcher) !== 0) console.error(`pi-webapp: 旧版恢复失败。日志：${logPath}`);
+    if (restartCurrent && await runLauncher(launcher) !== 0) console.error(`pi-webapp: 旧版恢复失败。日志：${logPath}`);
+    return "rolled-back";
   };
   let selection;
   try {
-    selection = await selectCandidate({ agentDir, desktop: desktopPackages, currentVersion: packageVersion, candidate });
+    selection = await selectCandidate({ agentDir, desktop: desktopPackages, currentVersion, candidate });
     await recordUpgradeTransaction(agentDir, { ...base, phase: "selected" });
   } catch (error) {
     if (selection) await rollbackSelection(selection).catch(() => {});
-    await recover(`Version ${candidate.version} was not selected: ${error instanceof Error ? error.message : String(error)}; current version kept`);
-    return;
+    return recover(`Version ${candidate.version} was not selected: ${error instanceof Error ? error.message : String(error)}; current version kept`);
   }
   const code = await runLauncher(candidate.launcher);
   if (code === 0) {
     await retireCandidate(agentDir, candidate.id, "committed").catch(() => {});
     await recordUpgradeTransaction(agentDir, { ...base, phase: "committed", message: "New version reported ready" }).catch(() => {});
-    return;
+    return "committed";
   }
   const restored = await rollbackSelection(selection).catch(() => false);
-  await recover(`Version ${candidate.version} failed to start (launcher exit code ${code}); ${restored ? "previous version restored" : "version selection was changed by another client and left as is"}. Log: ${logPath}`);
+  return recover(`Version ${candidate.version} failed to start (launcher exit code ${code}); ${restored ? "previous version restored" : "version selection was changed by another client and left as is"}. Log: ${logPath}`);
+}
+
+async function readUpdateChannel(dir) {
+  try {
+    const preference = JSON.parse(await readFile(join(dir, "pi-web", "update-preferences.json"), "utf8"));
+    return preference && typeof preference === "object" && (preference.channel === "stable" || preference.channel === "alpha")
+      ? preference.channel
+      : null;
+  } catch (error) {
+    if (error?.code === "ENOENT") return "stable";
+    return null;
+  }
+}
+
+async function resolveCurrentVersion() {
+  if (desktopPackages) {
+    const selected = await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion);
+    return selected?.version ?? packageVersion;
+  }
+  try {
+    if (existsSync(fileURLToPath(new URL("../.git", import.meta.url)))) return packageVersion;
+    const update = JSON.parse(await readFile(updatePath, "utf8"));
+    parseVersion(update.version);
+    if (compareVersions(update.version, packageVersion) < 0 && !(update.allowDowngrade === true && update.baseVersion === packageVersion)) return packageVersion;
+    if (existsSync(update.launcher)) return update.version;
+  } catch { /* Fall back to packageVersion. */ }
+  return packageVersion;
 }
 
 async function clearManagedLauncher(path) {
@@ -714,6 +743,36 @@ async function start(args, { cwd = process.cwd(), requireNew = false } = {}) {
     console.log(existing.url ? `pi-webapp 已在后台运行：${existing.url}` : "pi-webapp 正在启动");
     if (existing.url && !noOpen) await openPageIfLocal(existing.url);
     return;
+  }
+  if (!foreground) {
+    const channel = await readUpdateChannel(agentDir);
+    const currentVersion = await resolveCurrentVersion();
+    const { candidate } = channel
+      ? await evaluateColdStartCandidate({
+          agentDir,
+          currentVersion,
+          channel,
+          paused: process.env.PI_WEBAPP_PAUSE_PACKAGE_UPDATES === "1",
+          ...(desktopPackages ? {
+            validateDesktop: async (entry) => {
+              await validateDesktopRelease(agentDir, { version: entry.version, launcher: entry.launcher, desktopProtocolVersion });
+            },
+          } : {}),
+        })
+      : { candidate: null };
+    if (candidate) {
+      const runLauncher = async (path) => {
+        const selected = desktopPackages ? await readDesktopRelease(agentDir, packageVersion, desktopFallbackVersion) : null;
+        const env = selected && selected.launcher === path ? { ...process.env, PI_WEBAPP_PI_CLI: selected.piCli } : process.env;
+        return new Promise((resolveExit) => {
+          const next = spawnNode(process.execPath, [path, "start", ...args], { cwd, env, stdio: "inherit" });
+          next.once("error", () => resolveExit(1));
+          next.once("exit", (status) => resolveExit(status ?? 1));
+        });
+      };
+      const outcome = await upgradeInto(candidate, runLauncher, { currentVersion, restartCurrent: false });
+      if (outcome === "committed") return;
+    }
   }
   const managed = await managedLauncher();
   if (managed) {
