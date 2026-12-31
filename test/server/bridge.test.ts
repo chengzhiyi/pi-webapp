@@ -9,6 +9,8 @@ import { join, sep } from "node:path";
 import test from "node:test";
 import { startBridge } from "../../src/server/transport/bridge.ts";
 import { EventSubscribers } from "../../src/server/transport/event-subscribers.ts";
+import { applySessionSnapshotPatch } from "../../src/contracts/session-patch.ts";
+import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
 import type { SessionView } from "../../src/server/sessions/view.ts";
 import {
   WORKSPACE_REGISTRY_LOCKED_MESSAGE,
@@ -677,6 +679,57 @@ test("a slow event subscriber cannot build an unbounded queue or delay a drainin
   subscribers.close(true);
   assert.deepEqual(reconnected.events, ["snapshot", "shutdown"]);
   assert.deepEqual(fast.events, ["snapshot", "stream", "shutdown"]);
+});
+
+test("EventSubscribers sends snapshot_patch only to patch-capable streams and falls back to full snapshot on switch or rewrite", () => {
+  class FakeStream extends EventEmitter {
+    destroyed = false;
+    writableLength = 0;
+    frames: ReturnType<typeof parseBridgeEvent>[] = [];
+    write(line: string) {
+      this.writableLength += Buffer.byteLength(line);
+      this.frames.push(parseBridgeEvent(JSON.parse(line)));
+    }
+    end(line: string) { this.write(line); this.emit("close"); }
+    destroy() { this.destroyed = true; this.emit("close"); }
+  }
+  const broadcasts: Array<{ type: string; bytes: number; count: number }> = [];
+  const subscribers = new EventSubscribers(undefined, (type, bytes, count) => {
+    broadcasts.push({ type, bytes, count });
+  });
+  const legacy = new FakeStream();
+  const patchClient = new FakeStream();
+  const baseMsg: SessionView["messages"][number] = { id: "m-0", role: "user", timestamp: "2026-01-01T00:00:00Z", blocks: [{ kind: "text", text: "hello" }] };
+  const initialSession: SessionView = { ...fixture(), messages: [baseMsg] };
+
+  subscribers.add(legacy, { type: "snapshot", session: initialSession });
+  subscribers.add(patchClient, { type: "snapshot", session: initialSession }, { supportsPatches: true });
+
+  // Mutating the original messages array in-place must not corrupt the subscriber baseline.
+  const appendedMsg: SessionView["messages"][number] = { id: "m-1", role: "assistant", timestamp: "2026-01-01T00:00:01Z", blocks: [{ kind: "text", text: "world" }] };
+  initialSession.messages.push(appendedMsg);
+  const nextSession = { ...initialSession, idle: false };
+  subscribers.publish({ type: "snapshot", session: nextSession });
+
+  assert.equal(legacy.frames.at(-1)!.type, "snapshot");
+  const patchFrame = patchClient.frames.at(-1)!;
+  assert.equal(patchFrame.type, "snapshot_patch");
+  const initialPatchFrame = patchClient.frames[0]!;
+  assert.equal(initialPatchFrame.type, "snapshot");
+  const reconstructed = applySessionSnapshotPatch(initialPatchFrame.session, patchFrame.patch);
+  assert.deepEqual(reconstructed, nextSession);
+  assert.ok(broadcasts.some((b) => b.type === "snapshot_patch" && b.count === 1));
+  assert.ok(broadcasts.some((b) => b.type === "snapshot" && b.count === 1));
+
+  // Branch truncation falls back to full snapshot for patch-capable subscribers too.
+  const truncatedSession = { ...nextSession, messages: [baseMsg] };
+  subscribers.publish({ type: "snapshot", session: truncatedSession });
+  assert.equal(patchClient.frames.at(-1)!.type, "snapshot");
+
+  // Switching to a different sessionId also sends a full snapshot.
+  const switchedSession = { ...fixture(), sessionId: "session-b", messages: [] };
+  subscribers.publish({ type: "snapshot", session: switchedSession });
+  assert.equal(patchClient.frames.at(-1)!.type, "snapshot");
 });
 
 test("protects model and configuration actions and validates configuration input", async () => {

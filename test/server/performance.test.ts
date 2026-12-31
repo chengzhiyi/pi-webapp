@@ -10,6 +10,9 @@ import { clearSessionIndexCache, listAllSessions, sessionIndexStats } from "../.
 import { sessionsForWorkspace } from "../../src/server/sessions/sessions-for-workspace.ts";
 import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
 import { startBridge, type BridgeEvent, type BridgeHost } from "../../src/server/transport/bridge.ts";
+import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
+import { applySessionSnapshotPatch } from "../../src/contracts/session-patch.ts";
+import type { SessionView } from "../../src/contracts/bridge-contract.ts";
 import { WebPluginRuntime } from "../../src/client/plugins/plugin-manager.ts";
 import { conversationTurns, sameMessages, sameTurn, sameTurnResults, toolResults } from "../../src/client/conversation/model/conversation-turns.ts";
 import type { ViewMessage } from "../../src/client/bridge/pi-bridge.ts";
@@ -781,5 +784,148 @@ test("perf: ServerPerfMonitor exempts external-network and interactive routes li
     assert.equal(warnings[1]!.fields.perfKind, "slow_route");
   } finally {
     monitor.dispose();
+  }
+});
+
+test("perf: incremental same-session updates over /api/events use compact snapshot_patch frames without triggering large_broadcast warnings", async () => {
+  const makeMessage = (index: number, payloadSize = 4_500): ViewMessage => ({
+    id: `msg-${index}`,
+    role: index % 2 === 0 ? "assistant" : "tool",
+    timestamp: "2026-12-30T14:20:00.000Z",
+    blocks: [{ kind: "text", text: `output-${index}-${"a".repeat(payloadSize)}` }],
+    ...(index % 2 === 1 ? { toolCallId: `call-${index}`, toolName: "read", isError: false } : {}),
+  });
+
+  // Start with a small session, then grow it past the 1 MiB largeBroadcastBytes threshold
+  // (mirroring a 500+ message active agent run that previously re-broadcast ~2 MB snapshots).
+  let currentSession = {
+    schemaVersion: 1 as const,
+    sessionId: "session-large-sse",
+    cwd: process.cwd(),
+    name: "Long coding session",
+    model: "deepseek/deepseek-flash" as string | null,
+    thinkingLevel: "high" as string | null,
+    thinkingLevels: ["low", "medium", "high"],
+    idle: true,
+    activityId: 1,
+    contextUsage: { tokens: 12_000, contextWindow: 128_000, percent: 9.4 },
+    messages: Array.from({ length: 4 }, (_, i) => makeMessage(i, 200)),
+    pluginEntries: [],
+    streaming: null as ViewMessage | null,
+  };
+
+  const host: BridgeHost = {
+    snapshot: () => currentSession,
+    sessionMeta: () => ({ sessionId: currentSession.sessionId, cwd: currentSession.cwd, idle: currentSession.idle }),
+    send() {},
+    abort() {},
+    async newSession() {},
+    workspaces: async () => ({ items: [], activeId: null, sessions: [] }),
+    async addWorkspace() {},
+    async selectWorkspace() {},
+    async newSessionInWorkspace() {},
+    async removeWorkspace() {},
+    async selectSession() {},
+    models: () => [],
+    async setModel() {},
+    async setThinkingLevel() {},
+    config: () => ({ projectTrusted: true, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+    async updateConfig() { return this.config(); },
+  };
+
+  const root = await mkdtemp(join(tmpdir(), "pi-perf-sse-patch-"));
+  const bridge = await startBridge(host, webRoot, undefined, { pluginSettingsFile: join(root, "plugins.json") });
+  try {
+    const url = new URL(bridge.url);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin };
+    const eventsRes = await fetch(`${url.origin}/api/events`, {
+      headers: { ...headers, "X-Pi-Event-Patches": "1" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(eventsRes.status, 200);
+    assert.ok(eventsRes.body);
+    const reader = eventsRes.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    const readFrame = async (): Promise<{ raw: string; parsed: Record<string, unknown> }> => {
+      while (true) {
+        const newline = pending.indexOf("\n");
+        if (newline !== -1) {
+          const line = pending.slice(0, newline);
+          pending = pending.slice(newline + 1);
+          if (line) return { raw: line, parsed: JSON.parse(line) as Record<string, unknown> };
+          continue;
+        }
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false, "event stream closed unexpectedly");
+        pending += decoder.decode(chunk.value, { stream: true });
+      }
+    };
+
+    try {
+      const initialFrame = await readFrame();
+      const initialEvent = parseBridgeEvent(initialFrame.parsed);
+      assert.equal(initialEvent.type, "snapshot");
+      let clientState: SessionView = initialEvent.session;
+
+      // Grow the session past 1.4 MiB via incremental message appends (280 messages * ~4.6 KB).
+      for (let i = 4; i < 284; i++) {
+        currentSession = {
+          ...currentSession,
+          idle: false,
+          messages: [...currentSession.messages, makeMessage(i, 4_500)],
+        };
+        bridge.publish({ type: "snapshot", session: currentSession });
+        const frame = await readFrame();
+        const event = parseBridgeEvent(frame.parsed);
+        assert.equal(event.type, "snapshot_patch", `append #${i} must stream as snapshot_patch`);
+        assert.ok(
+          Buffer.byteLength(frame.raw) < 64 * 1024,
+          `append #${i} frame was ${Buffer.byteLength(frame.raw)} bytes, expected < 64 KiB`,
+        );
+        const applied = applySessionSnapshotPatch(clientState, event.patch);
+        assert.ok(applied, `append #${i} patch must apply cleanly`);
+        clientState = applied;
+      }
+
+      // Confirm serialized full snapshot is indeed well above the 1 MiB threshold.
+      const fullSnapshotBytes = Buffer.byteLength(JSON.stringify({ type: "snapshot", session: currentSession }));
+      assert.ok(fullSnapshotBytes > 1_200_000, `expected full snapshot > 1.2 MB, got ${fullSnapshotBytes}`);
+
+      // Emit metadata-only and single-message updates on the >1.2 MiB session.
+      currentSession = { ...currentSession, idle: true, activityId: 2 };
+      bridge.publish({ type: "snapshot", session: currentSession });
+      const settleFrame = await readFrame();
+      const settleEvent = parseBridgeEvent(settleFrame.parsed);
+      assert.equal(settleEvent.type, "snapshot_patch");
+      assert.ok(
+        Buffer.byteLength(settleFrame.raw) < 8 * 1024,
+        `metadata-only update frame was ${Buffer.byteLength(settleFrame.raw)} bytes, expected < 8 KiB`,
+      );
+      const settledState = applySessionSnapshotPatch(clientState, settleEvent.patch);
+      assert.deepEqual(settledState, currentSession);
+
+      const perfRes = await fetch(`${url.origin}/api/runtime/perf`, { headers });
+      assert.equal(perfRes.status, 200);
+      const perf = await perfRes.json() as {
+        streams: { largeBroadcasts: number; maxPayloadBytes: number };
+        warnings: Array<{ perfKind: string; message: string }>;
+      };
+      assert.equal(
+        perf.streams.largeBroadcasts,
+        0,
+        `incremental updates on >1.2 MB session must not trigger largeBroadcasts, warnings: ${JSON.stringify(perf.warnings)}`,
+      );
+      assert.equal(
+        perf.warnings.filter((w) => w.perfKind === "large_broadcast").length,
+        0,
+        "must emit zero large_broadcast warnings",
+      );
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

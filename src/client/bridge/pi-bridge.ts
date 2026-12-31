@@ -42,6 +42,7 @@ export type {
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { HttpError } from "./http-error.ts";
+import { applySessionSnapshotPatch } from "../../contracts/session-patch.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
 import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
@@ -243,9 +244,22 @@ export function usePiBridge() {
       return;
     }
     let streamingActive = false;
-    return startBridgeEventStream({
+    let latestSession: SessionView | null = null;
+    let sessionEpoch = 0;
+    let resyncAbort: AbortController | null = null;
+    const cancelResync = () => {
+      resyncAbort?.abort();
+      resyncAbort = null;
+    };
+    const applySession = (next: SessionView) => {
+      latestSession = next;
+      setSession(next);
+      setTelemetryState({ sessionId: next.sessionId, idle: next.idle, model: next.model, thinkingLevel: next.thinkingLevel, messageCount: next.messages?.length ?? 0 });
+      if (next.idle || "streaming" in next) setStreaming(next.streaming ?? null);
+    };
+    const stopStream = startBridgeEventStream({
       connect: (signal) => bridgeFetch("/api/events", {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "X-Pi-Event-Patches": "1" },
         // Firefox serializes concurrent cacheable GETs for an identical URL
         // until the first response completes. This NDJSON stream never does.
         cache: "no-store",
@@ -267,9 +281,29 @@ export function usePiBridge() {
       },
       onEvent: (event) => {
         if (event.type === "snapshot") {
-          setSession(event.session);
-          setTelemetryState({ sessionId: event.session.sessionId, idle: event.session.idle, model: event.session.model, thinkingLevel: event.session.thinkingLevel, messageCount: event.session.messages?.length ?? 0 });
-          if (event.session.idle || "streaming" in event.session) setStreaming(event.session.streaming ?? null);
+          sessionEpoch += 1;
+          cancelResync();
+          applySession(event.session);
+        }
+        if (event.type === "snapshot_patch") {
+          const patched = applySessionSnapshotPatch(latestSession, event.patch);
+          if (patched) {
+            sessionEpoch += 1;
+            cancelResync();
+            applySession(patched);
+          } else {
+            cancelResync();
+            const controller = new AbortController();
+            resyncAbort = controller;
+            const expectedEpoch = sessionEpoch;
+            void get<WireSessionView>("/api/session", controller.signal).then((fresh) => {
+              if (!controller.signal.aborted && sessionEpoch === expectedEpoch) {
+                sessionEpoch += 1;
+                resyncAbort = null;
+                applySession(fresh);
+              }
+            }).catch(() => {});
+          }
         }
         if (event.type === "stream") {
           const active = event.message !== null;
@@ -340,7 +374,7 @@ export function usePiBridge() {
         if (!isPageUnloading()) reportError(cause, context);
       },
       onError: setError,
-      onDisconnected: () => { disabledPluginsRef.current = null; setModelsStatus("loading"); },
+      onDisconnected: () => { sessionEpoch += 1; cancelResync(); disabledPluginsRef.current = null; setModelsStatus("loading"); },
       onReload: () => {
         markPageUnloading();
         window.location.reload();
@@ -352,6 +386,11 @@ export function usePiBridge() {
         connectionClosed: () => t("Pi 网页连接已关闭", "The Pi web connection has closed"),
       },
     });
+    return () => {
+      sessionEpoch += 1;
+      cancelResync();
+      stopStream();
+    };
   }, []);
 
   useEffect(() => {
