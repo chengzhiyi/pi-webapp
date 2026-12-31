@@ -45,7 +45,24 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
   const checkAbort = useRef<AbortController | null>(null);
   const prevStageRef = useRef<UpdateStatus["stage"]>(undefined);
   const lastTargetRef = useRef<string | null>(null);
+  const activeTargetRef = useRef<string | null>(null);
+  const reloadingRef = useRef(false);
   const mounted = useRef(true);
+  const armTargetVersion = (version: string) => {
+    activeTargetRef.current = version;
+    setRestartTimedOut(false);
+    setTargetVersion(version);
+  };
+  const clearTargetVersion = () => {
+    activeTargetRef.current = null;
+    setTargetVersion(null);
+  };
+  const triggerReload = () => {
+    if (reloadingRef.current) return;
+    reloadingRef.current = true;
+    markPageUnloading();
+    location.reload();
+  };
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -67,15 +84,21 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
     const prevStage = prevStageRef.current;
     const nextStage = status?.stage;
     prevStageRef.current = nextStage;
+    // On reconnect after a planned restart, vNew answers GET /api/update with { current: target, stage: "idle" }.
+    // Reload immediately instead of cancelling targetVersion polling and stranding the old JS bundle.
+    const activeTarget = activeTargetRef.current ?? targetVersion;
+    if (activeTarget && status?.current === activeTarget) {
+      triggerReload();
+      return;
+    }
     if (nextStage === "restarting" && prevStage !== "restarting") {
       if (candidate) {
-        setRestartTimedOut(false);
-        setTargetVersion(candidate);
+        armTargetVersion(candidate);
       }
     } else if (prevStage === "restarting" && nextStage !== undefined && nextStage !== "restarting") {
-      setTargetVersion(null);
+      clearTargetVersion();
     }
-  }, [status]);
+  }, [status, targetVersion]);
 
   const clearError = () => { setError(""); setErrorKind(null); setErrorTone("error"); };
   const recordError = (message: string, kind: "check" | "install", tone: "info" | "error" = "error") => { setError(message); setErrorKind(kind); setErrorTone(tone); };
@@ -145,6 +168,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       controller.abort();
       clearTimeout(timer);
       setTargetVersion(null);
+      activeTargetRef.current = null;
       setRestartTimedOut(true);
       setError(textFor(locale, "新版未能及时就绪，后台可能已回退到旧版。请刷新页面检查当前版本；若无法连接，请重新打开应用。", "The new version was not ready in time; the backend may have rolled back. Refresh to check the running version, or reopen the app if disconnected."));
       setErrorKind("install");
@@ -154,7 +178,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       try {
         const result = await getRunningVersion(controller.signal);
         if (cancelled) return;
-        if (result.current === targetVersion) { clearTimeout(timeout); markPageUnloading(); location.reload(); return; }
+        if (result.current === targetVersion) { clearTimeout(timeout); triggerReload(); return; }
       } catch { /* The old service is shutting down. */ }
       if (!cancelled) timer = setTimeout(() => { void poll(); }, 1200);
     };
@@ -197,8 +221,7 @@ export function useAppUpdate({ getUpdate, getRunningVersion, setUpdateChannel, c
       return;
     }
     if (version) {
-      setRestartTimedOut(false);
-      setTargetVersion(version);
+      armTargetVersion(version);
     }
   };
 

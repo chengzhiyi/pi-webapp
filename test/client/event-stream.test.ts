@@ -252,3 +252,54 @@ test("unexpected stream_read network errors while active still report telemetry 
     dispose();
   }
 });
+
+test("planned shutdown with reconnect=true reconnects silently without error or telemetry report", async () => {
+  const lifecycle = new FakeLifecycleTarget();
+  const streams: ControlledStream[] = [];
+  const reported: Array<{ cause: unknown; context: DiagnosticFields }> = [];
+  const errors: string[] = [];
+  const breadcrumbs: string[] = [];
+  const connections: string[] = [];
+  let disconnectedCount = 0;
+
+  const dispose = startBridgeEventStream({
+    lifecycleTarget: lifecycle,
+    reconnectDelayMs: 10,
+    connect: async () => {
+      const next = createControlledStream();
+      streams.push(next);
+      return {
+        response: next.response,
+        correlation: { requestId: `req-restart-${streams.length}` },
+        route: "/api/events",
+      };
+    },
+    readErrorResponse: async () => undefined,
+    onConnected: () => {},
+    onEvent: () => {},
+    onConnectionChange: (state) => { connections.push(state); },
+    onTelemetryState: () => {},
+    onBreadcrumb: (category) => { breadcrumbs.push(category); },
+    onReportError: (cause, context) => { reported.push({ cause, context }); },
+    onError: (message) => { if (message) errors.push(message); },
+    onDisconnected: () => { disconnectedCount += 1; },
+    onReload: () => {},
+    messages: defaultMessages,
+  });
+
+  try {
+    await flushMicrotasks();
+    assert.equal(streams.length, 1);
+    streams[0]!.enqueue({ type: "shutdown", reconnect: true });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(streams[0]!.cancelled(), true);
+    assert.equal(streams.length, 2);
+    assert.equal(disconnectedCount, 1);
+    assert.deepEqual(reported, []);
+    assert.deepEqual(errors, []);
+    assert.ok(breadcrumbs.includes("bridge_restarting"));
+    assert.ok(connections.includes("disconnected"));
+  } finally {
+    dispose();
+  }
+});

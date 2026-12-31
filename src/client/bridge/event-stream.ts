@@ -97,7 +97,8 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         options.onConnected(run.controller.signal, () => run.alive && acceptsWorkspaceBootstrap);
         const decoder = new TextDecoder();
         let pending = "";
-        while (run.alive) {
+        let plannedRestart = false;
+        while (run.alive && !plannedRestart) {
           stage = "stream_read";
           const { done, value } = await reader.read();
           if (!run.alive) return;
@@ -121,7 +122,14 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
               if (event.type === "shutdown") {
                 run.reader = undefined;
                 void reader.cancel().catch(() => {});
-                if (event.reconnect === true) throw new DOMException("Pi web service is restarting", "AbortError");
+                if (event.reconnect === true) {
+                  plannedRestart = true;
+                  options.onTelemetryState({ connection: "disconnected" });
+                  options.onBreadcrumb("bridge_restarting", { ...correlation, route: "/api/events" });
+                  options.onConnectionChange("disconnected");
+                  options.onDisconnected();
+                  break;
+                }
                 stopRun(run);
                 options.onConnectionChange("disconnected");
                 options.onTelemetryState({ connection: "disconnected" });
@@ -142,8 +150,10 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
             end = pending.indexOf("\n");
           }
         }
-        stage = "stream_end";
-        throw new Error(options.messages.connectionClosed());
+        if (!plannedRestart) {
+          stage = "stream_end";
+          throw new Error(options.messages.connectionClosed());
+        }
       } catch (cause) {
         const reader = run.reader;
         run.reader = undefined;

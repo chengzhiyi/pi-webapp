@@ -597,3 +597,66 @@ test("in-flight ready restart never flashes Cancel download and disables recover
     await expect(region.getByText(/正在重启并等待新版连接/)).toBeVisible();
   } finally { releaseRestart(); await bridge.close(); }
 });
+
+test("reconnecting to vNew idle status matching armed targetVersion reloads immediately instead of cancelling polling", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let upgraded = false;
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", route => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify(upgraded
+      ? { current: "0.1.91", latest: "0.1.91", available: false, canRestart: true, channel: "stable", stage: "idle" }
+      : { current: "0.1.90", latest: "0.1.91", available: true, canRestart: true, channel: "stable", stage: "ready", stagedVersion: "0.1.91" }),
+  }));
+  // Keep /api/update/version pinned to old version so only the reconnect status match can trigger reload.
+  await page.route("**/api/update/version", route => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ current: "0.1.90" }),
+  }));
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect(page.getByRole("button", { name: "重启更新到 v0.1.91", exact: true })).toBeVisible();
+
+    bridge.publish({
+      type: "update_state",
+      status: {
+        current: "0.1.90", latest: "0.1.91", available: true, canRestart: true,
+        channel: "stable", stage: "restarting", stagedVersion: "0.1.91",
+      },
+    });
+    await expect(page.getByRole("button", { name: /正在重启/ })).toBeDisabled();
+
+    const reload = page.waitForEvent("domcontentloaded", { timeout: 6_000 });
+    upgraded = true;
+    // Simulate planned shutdown/reconnect returning vNew { current: "0.1.91", stage: "idle" }.
+    bridge.publish({
+      type: "update_state",
+      status: {
+        current: "0.1.91", latest: "0.1.91", available: false, canRestart: true,
+        channel: "stable", stage: "idle",
+      },
+    });
+    await reload;
+    await expect(page.getByRole("button", { name: /Pi 设置/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /重启更新到/ })).toHaveCount(0);
+  } finally { await bridge.close(); }
+});
+
+test("planned shutdown with reconnect=true never flashes restarting error alert", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "en"));
+  await page.route("**/api/update", route => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ current: "0.1.90", latest: "0.1.90", available: false, canRestart: true, channel: "stable", stage: "idle" }),
+  }));
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect(page.getByRole("button", { name: "Pi Settings", exact: true })).toBeVisible();
+
+    bridge.publish({ type: "shutdown", reconnect: true });
+    await page.waitForTimeout(300);
+    await expect(page.getByText("Pi web service is restarting")).toHaveCount(0);
+  } finally { await bridge.close(); }
+});
