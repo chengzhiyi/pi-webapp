@@ -12,6 +12,7 @@ export const upgradeStateFiles = [
   "update-transaction.json",        // host-side download/validation record
   "upgrade/candidate.json",         // validated candidate awaiting the launcher
   "upgrade/transaction.json",       // launcher-owned switch record
+  "upgrade/failed-versions.json",   // failed-version suppression ledger
   "launcher.restart",               // pending restart request
   "launcher-handoff.json",          // launcher handoff receipt
   "desktop-handoff.json",           // desktop handoff intent

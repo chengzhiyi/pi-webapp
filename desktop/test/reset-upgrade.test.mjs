@@ -37,7 +37,7 @@ async function stuckState(root) {
 
 test("reset moves every upgrade record aside with a receipt and never deletes or touches user data", async t => {
   const { root } = await fixture(t), journal = await stuckState(root);
-  for (const name of ["launcher.restart", "desktop-update.json", "desktop-handoff.json", "launcher-handoff.json", "upgrade/transaction.json"]) await writeFile(join(root, "pi-web", name), name);
+  for (const name of ["launcher.restart", "desktop-update.json", "desktop-handoff.json", "launcher-handoff.json", "upgrade/transaction.json", "upgrade/failed-versions.json"]) await writeFile(join(root, "pi-web", name), name);
   const now = new Date("2026-11-02T08:00:00.000Z");
   const result = await resetUpgradeState(root, now);
   assert.deepEqual([...result.moved].sort(), [...upgradeStateFiles].sort());

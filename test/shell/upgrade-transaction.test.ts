@@ -4,7 +4,24 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { candidatePath, readCandidate, readUpgradeTransaction, recordUpgradeTransaction, rollbackSelection, selectCandidate, upgradeRoot, upgradeTransactionPath, writeCandidate } from "../../shared/release/upgrade-transaction.mjs";
+import {
+  candidatePath,
+  evaluateColdStartCandidate,
+  failedVersionsPath,
+  isFailedVersion,
+  readCandidate,
+  readFailedVersions,
+  readUpgradeTransaction,
+  recordFailedVersion,
+  recordUpgradeTransaction,
+  rollbackSelection,
+  selectCandidate,
+  upgradeRoot,
+  upgradeTransactionPath,
+  writeCandidate,
+} from "../../shared/release/upgrade-transaction.mjs";
+// @ts-expect-error The desktop reset-upgrade module has no declaration file.
+import { upgradeStateFiles } from "../../desktop/src/updater/reset-upgrade.mjs";
 import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
 
 async function agent(t: { after(fn: () => Promise<void>): void }) {
@@ -68,4 +85,125 @@ test("host health admission waits for plugin startup only up to its bound", asyn
   assert.ok(Date.now() - began < 2000, "the host continues instead of waiting for the plugin");
   integration.start = async () => {};
   assert.equal(await integration.admit(50), true);
+});
+
+async function stageCandidateFiles(root: string, version: string, { channel = "stable", downgrade = false, omit }: { channel?: "stable" | "alpha"; downgrade?: boolean; omit?: "launcher" | "extension" | "web" } = {}) {
+  const pkgRoot = join(root, version);
+  const launcher = join(pkgRoot, "bin/pi-webapp.mjs");
+  const extension = join(pkgRoot, "dist/extension.js");
+  const webIndex = join(pkgRoot, "web/dist/index.html");
+  await mkdir(join(pkgRoot, "bin"), { recursive: true });
+  await mkdir(join(pkgRoot, "dist"), { recursive: true });
+  await mkdir(join(pkgRoot, "web/dist"), { recursive: true });
+  if (omit !== "launcher") await writeFile(launcher, "#!/usr/bin/env node\n");
+  if (omit !== "extension") await writeFile(extension, "// extension\n");
+  if (omit !== "web") await writeFile(webIndex, "<html></html>\n");
+  return writeCandidate(root, { id: randomUUID(), version, launcher, packageRoot: pkgRoot, channel, downgrade });
+}
+
+test("failed-version ledger deduplicates by version, caps at 10 most recent, and queries accurately", async t => {
+  const root = await agent(t);
+  assert.deepEqual(await readFailedVersions(root), []);
+  assert.equal(await isFailedVersion(root, "0.2.0"), false);
+
+  for (let i = 1; i <= 12; i++) {
+    await recordFailedVersion(root, { version: `0.2.${i}`, reason: `boot failure ${i}` });
+  }
+  const entries = await readFailedVersions(root);
+  assert.equal(entries.length, 10);
+  assert.equal(await isFailedVersion(root, "0.2.1"), false, "oldest failed version evicted");
+  assert.equal(await isFailedVersion(root, "0.2.2"), false, "second oldest failed version evicted");
+  assert.equal(await isFailedVersion(root, "0.2.3"), true);
+  assert.equal(await isFailedVersion(root, "0.2.12"), true);
+  assert.equal(await isFailedVersion(root, "0.2.99"), false, "newer unrecorded version is not blocked");
+
+  // Re-recording an existing version updates its entry without creating duplicates or dropping below cap.
+  const updated = await recordFailedVersion(root, { version: "0.2.5", reason: "second boot crash" });
+  assert.equal(updated.length, 10);
+  assert.equal(updated.filter(entry => entry.version === "0.2.5").length, 1);
+  assert.equal(updated.find(entry => entry.version === "0.2.5")?.reason, "second boot crash");
+});
+
+test("corrupt failed-versions.json fails open and quarantines corrupt bytes", async t => {
+  const root = await agent(t);
+  await mkdir(upgradeRoot(root), { recursive: true });
+  await writeFile(failedVersionsPath(root), "{not valid json");
+  assert.deepEqual(await readFailedVersions(root), []);
+  assert.equal(await isFailedVersion(root, "0.2.0"), false);
+  const keptAfterSyntax = await readdir(upgradeRoot(root));
+  assert.ok(keptAfterSyntax.some(name => name.startsWith("failed-versions.json.corrupt-")));
+  assert.equal(keptAfterSyntax.includes("failed-versions.json"), false);
+
+  // Unknown schema or malformed structure also quarantines and fails open.
+  await writeFile(failedVersionsPath(root), JSON.stringify({ schema: 99, entries: [{ version: "0.2.0" }] }));
+  assert.deepEqual(await readFailedVersions(root), []);
+  const keptAfterSchema = await readdir(upgradeRoot(root));
+  assert.ok(keptAfterSchema.filter(name => name.startsWith("failed-versions.json.corrupt-")).length >= 1);
+});
+
+test("evaluateColdStartCandidate enforces files, downgrade, version, channel, pause, desktop validation, and failed-versions", async t => {
+  const root = await agent(t);
+  assert.equal((await evaluateColdStartCandidate({ agentDir: root, currentVersion: "0.1.0", channel: "stable" })).candidate, null);
+
+  // Valid candidate passes all checks.
+  const valid = await stageCandidateFiles(root, "0.2.0", { channel: "stable", downgrade: false });
+  const passed = await evaluateColdStartCandidate({
+    agentDir: root,
+    currentVersion: "0.1.0",
+    channel: "stable",
+    validateDesktop: async () => {},
+  });
+  assert.equal(passed.candidate?.id, valid.id);
+  assert.equal(passed.skipReason, undefined);
+
+  // Paused updates skip candidate.
+  const paused = await evaluateColdStartCandidate({ agentDir: root, currentVersion: "0.1.0", channel: "stable", paused: true });
+  assert.equal(paused.candidate, null);
+  assert.ok(paused.skipReason);
+
+  // Channel mismatch skips candidate.
+  const wrongChannel = await evaluateColdStartCandidate({ agentDir: root, currentVersion: "0.1.0", channel: "alpha" });
+  assert.equal(wrongChannel.candidate, null);
+  assert.ok(wrongChannel.skipReason);
+
+  // Version <= currentVersion skips candidate.
+  const notNewer = await evaluateColdStartCandidate({ agentDir: root, currentVersion: "0.2.0", channel: "stable" });
+  assert.equal(notNewer.candidate, null);
+  assert.ok(notNewer.skipReason);
+
+  // Desktop validator rejection skips candidate.
+  const invalidDesktop = await evaluateColdStartCandidate({
+    agentDir: root,
+    currentVersion: "0.1.0",
+    channel: "stable",
+    validateDesktop: async () => { throw new Error("protocol mismatch"); },
+  });
+  assert.equal(invalidDesktop.candidate, null);
+  assert.match(invalidDesktop.skipReason ?? "", /protocol mismatch/);
+
+  // Missing required files skips candidate.
+  for (const omit of ["launcher", "extension", "web"] as const) {
+    const subRoot = await agent(t);
+    await stageCandidateFiles(subRoot, "0.2.0", { omit });
+    const missing = await evaluateColdStartCandidate({ agentDir: subRoot, currentVersion: "0.1.0", channel: "stable" });
+    assert.equal(missing.candidate, null, `missing ${omit} should skip`);
+    assert.ok(missing.skipReason);
+  }
+
+  // Downgrade flag skips candidate even if version check is bypassed/checked.
+  const downgradeRoot = await agent(t);
+  await stageCandidateFiles(downgradeRoot, "0.2.0", { downgrade: true });
+  const downgrade = await evaluateColdStartCandidate({ agentDir: downgradeRoot, currentVersion: "0.1.0", channel: "stable" });
+  assert.equal(downgrade.candidate, null);
+  assert.ok(downgrade.skipReason);
+
+  // Failed version skips candidate.
+  await recordFailedVersion(root, { version: "0.2.0", reason: "boot crash" });
+  const failed = await evaluateColdStartCandidate({ agentDir: root, currentVersion: "0.1.0", channel: "stable" });
+  assert.equal(failed.candidate, null);
+  assert.ok(failed.skipReason);
+});
+
+test("upgradeStateFiles includes upgrade/failed-versions.json", () => {
+  assert.ok(upgradeStateFiles.includes("upgrade/failed-versions.json"));
 });
