@@ -82,6 +82,8 @@ test("official policies keep their reviewed capabilities and design launcher met
       scene3d_look: "look",
       scene3d_bundle: "bundle",
       scene3d_render: "render_offline",
+      scene3d_material_pack: "material_pack",
+      scene3d_character_forge: "character_forge",
     },
     readonlyActions: ["guide", "read", "video_handoff", "inspect_world", "look"],
     actions: ["list", "get", "new", "sync", "resolve_candidate", "open_file", "save_file", "read_glb", "read_asset", "list_assets", "export_bundle", "import_bundle", "import_glb", "commit_export", "upload", "render_status", "render_frame", "render_sequence", "render_export_blend", "render_job_status", "render_cancel"],
@@ -97,10 +99,11 @@ test("official policies keep their reviewed capabilities and design launcher met
     browser: { media: true, allow: ["clipboard-write", "fullscreen"] },
     jobs: {
       toolchain: "blender",
-      commands: ["probe", "render_frame", "render_sequence", "export_blend"],
+      commands: ["probe", "render_frame", "render_sequence", "export_blend", "forge_character"],
       services: [],
       scripts: {
         render: "dist/blender-bridge.py",
+        forge: "dist/blender-forge.py",
       },
     },
     workspace: {
