@@ -583,7 +583,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
   const UPDATE_SCHEDULE_POLL_MS = 250;
   interface UpdateTarget { channel: UpdateChannel; version: string; allowDowngrade?: boolean }
   interface CachedPreparedUpdate { version: string; channel?: UpdateChannel; allowDowngrade?: boolean; prepared: PreparedUpdate }
-  interface ScheduledUpdateState { version: string; target?: UpdateTarget; blockers: UpdateBlocker[]; canForce: boolean; prepared?: PreparedUpdate }
+  interface ScheduledUpdateState { version: string; target?: UpdateTarget; blockers: UpdateBlocker[]; canForce: boolean; prepared?: PreparedUpdate; awaitingConfirm?: boolean }
   interface ActivePrepareState { channel?: UpdateChannel; version?: string; allowDowngrade?: boolean; resolvedChannel?: UpdateChannel; resolvedVersion?: string; epoch: number; force: boolean; promise: Promise<PreparedUpdate> }
 
   let origin = "";
@@ -743,7 +743,6 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       await emitUpdateState();
       return { ok: false, status: "scheduled", version: prepared.version, blockers, canForce };
     }
-    const previousSchedule = scheduledUpdate;
     restarting = true;
     lastStagingError = undefined;
     clearSchedule(true);
@@ -756,23 +755,27 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       const code = (error as { code?: unknown })?.code;
       if (!options.force && (code === "view_barrier" || code === "drain_pending")) {
         const message = "部分插件视图未确认保存（未保存内容会保留在插件视图恢复记录中），插件后台任务也可能被中断";
-        scheduledUpdate = previousSchedule ?? {
+        scheduledUpdate = {
           version: prepared.version,
           target: options.target,
           blockers: [{ kind: "terminal", message }],
           canForce: true,
           prepared,
+          awaitingConfirm: true,
         };
+        stopScheduleTimer();
+        idleSince = null;
         await emitUpdateState();
         return { ok: false, status: "confirm", error: message };
       }
+      cachedPrepared = null;
       lastStagingError = error instanceof Error ? error.message : String(error);
       await emitUpdateState();
       throw error;
     }
   };
   const tickScheduledUpdate = async () => {
-    if (closed || restarting || !scheduledUpdate) {
+    if (closed || restarting || !scheduledUpdate || scheduledUpdate.awaitingConfirm) {
       stopScheduleTimer();
       return;
     }
@@ -901,7 +904,11 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         if (blockers.length > 0) {
           const canForce = canForceBlockers(blockers);
           if (canForce && effectiveForce) {
-            await performRestart(prepared, { force: true, target }).catch(() => {});
+            await performRestart(prepared, { force: true, target }).catch((error) => {
+              if (!closed && !isExpectedError(error)) {
+                telemetry.capture(error, { ...correlation, route: "/api/update", method: "POST", stage: "update_restart" });
+              }
+            });
             return;
           }
           idleSince = null;
@@ -921,7 +928,11 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
       if (pendingActivation && pendingActivation.epoch === epoch) {
         const activateForce = pendingActivation.force || effectiveForce;
         pendingActivation = null;
-        await performRestart(prepared, { force: activateForce, target }).catch(() => {});
+        await performRestart(prepared, { force: activateForce, target }).catch((error) => {
+          if (!closed && !isExpectedError(error)) {
+            telemetry.capture(error, { ...correlation, route: "/api/update", method: "POST", stage: "update_restart" });
+          }
+        });
         return;
       }
       await emitUpdateState();
@@ -2070,9 +2081,10 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
 
             // Un-staged manual click or background staging in flight: start/coalesce asynchronously.
             const versionHint = target?.version ?? cachedStatus?.stagedVersion ?? cachedStatus?.latest ?? undefined;
-            const stage = startOrCoalescePrepare(target, force, cachedStatus, correlation);
+            const allowForce = force && (blockers.length === 0 || canForce);
+            const stage = startOrCoalescePrepare(target, allowForce, cachedStatus, correlation);
             if (!stage.coalesced) { json(res, 409, { error: stage.error ?? "升级准备正在进行中" }); return; }
-            if (blockers.length > 0 && !(canForce && force)) {
+            if (blockers.length > 0 && !allowForce) {
               scheduledUpdate = { version: versionHint ?? "", target, blockers, canForce };
               pendingActivation = null;
               idleSince = null;
@@ -2083,7 +2095,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
             scheduledUpdate = null;
             idleSince = null;
             stopScheduleTimer();
-            pendingActivation = { force, epoch: activePrepare?.epoch ?? scheduleEpoch };
+            pendingActivation = { force: allowForce, epoch: activePrepare?.epoch ?? scheduleEpoch };
             await emitUpdateState();
             json(res, 202, { accepted: true, status: "staging", ...(versionHint ? { version: versionHint } : {}) }); return;
           }

@@ -610,3 +610,212 @@ test("bridge.publish preserves active scheduled view when background update_stat
     await bridge.close();
   }
 });
+
+test("force=true sent under a hard blocker does not auto-release terminals after hard blocker clears", async () => {
+  const { host } = terminalHost();
+  const baseSnapshot = host.snapshot();
+  let idle = false;
+  let releasePrepare!: () => void;
+  let prepareEntered!: () => void;
+  let restarted = 0;
+  const prepareStarted = new Promise<void>(resolve => { prepareEntered = resolve; });
+  const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve; });
+  host.snapshot = () => ({ ...baseSnapshot, idle });
+  host.selfUpdate = {
+    async status() {
+      return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable", stage: "idle" };
+    },
+    async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable" }; },
+    async runningVersion() { return "0.1.0"; },
+    async prepare() { prepareEntered(); await prepareGate; return { version: "0.2.0", launcher: "/prepared" }; },
+    async requestRestart() { restarted++; },
+  };
+  const bridge = await startBridge(host, webRoot);
+  const url = new URL(bridge.url);
+  const token = url.hash.slice(1);
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: url.origin };
+  const post = (path: string, extra = {}) => fetch(`${url.origin}${path}`, { method: "POST", headers, body: JSON.stringify({ sessionId: "terminal-a", ...extra }) });
+  const stream = await startEventStream(url.origin, token);
+  try {
+    const id = randomUUID();
+    assert.equal((await post("/api/terminal/create", { id, cols: 80, rows: 24 })).status, 201);
+
+    // Send force=true while hard blocker (active chat) AND terminal are both present.
+    const res = await post("/api/update", { channel: "stable", version: "0.2.0", force: true });
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.equal(body.status, "scheduled");
+    assert.equal(body.canForce, false);
+    await prepareStarted;
+
+    // Hard blocker clears while the terminal stays open; prepare completes.
+    idle = true;
+    releasePrepare();
+
+    const terminalWait = await stream.waitFor(
+      e => e.type === "update_state"
+        && e.status.stage === "scheduled"
+        && e.status.scheduled?.canForce === true
+        && e.status.scheduled.blockers.every(b => b.kind === "terminal"),
+      2_000,
+    );
+    assert.equal(terminalWait.type, "update_state");
+    assert.equal(restarted, 0, "force=true from a hard-blocked request must never auto-release terminals");
+  } finally {
+    releasePrepare?.();
+    await stream.close();
+    await bridge.close();
+  }
+});
+
+test("view_barrier replaces prior blockers with canForce=true confirmation and pauses auto-retry", async () => {
+  const { host } = terminalHost();
+  const baseSnapshot = host.snapshot();
+  let idle = false;
+  let restartCalls = 0;
+  let failBarrier = true;
+  host.snapshot = () => ({ ...baseSnapshot, idle });
+  host.selfUpdate = {
+    async status() {
+      return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable", stage: "ready", stagedVersion: "0.2.0" };
+    },
+    async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable" }; },
+    async runningVersion() { return "0.1.0"; },
+    async prepare() { return { version: "0.2.0", launcher: "/prepared" }; },
+    async requestRestart(_prepared, options) {
+      restartCalls++;
+      if (failBarrier && !options?.force) {
+        throw Object.assign(new Error("Missing view flush acknowledgement"), { code: "view_barrier" });
+      }
+    },
+  };
+  const bridge = await startBridge(host, webRoot);
+  const url = new URL(bridge.url);
+  const token = url.hash.slice(1);
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: url.origin };
+  const post = (path: string, extra = {}) => fetch(`${url.origin}${path}`, { method: "POST", headers, body: JSON.stringify({ sessionId: "terminal-a", ...extra }) });
+  const stream = await startEventStream(url.origin, token);
+  try {
+    // First schedule under a chat blocker so previousSchedule holds chat (canForce: false).
+    const first = await (await post("/api/update", { channel: "stable", version: "0.2.0" })).json();
+    assert.equal(first.status, "scheduled");
+    assert.equal(first.canForce, false);
+
+    // Become idle and retry immediately (force=false) -> hits view_barrier.
+    idle = true;
+    const barrierRes = await post("/api/update", { channel: "stable", version: "0.2.0" });
+    assert.equal(barrierRes.status, 409);
+    const barrierBody = await barrierRes.json();
+    assert.equal(barrierBody.reason, "update_confirm_required");
+    assert.equal(restartCalls, 1);
+
+    // Verify scheduled state was unconditionally replaced with confirmation blocker (canForce: true).
+    const status = await (await fetch(`${url.origin}/api/update`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    assert.equal(status.stage, "scheduled");
+    assert.equal(status.scheduled?.canForce, true);
+    assert.equal(status.scheduled?.blockers.length, 1);
+    assert.equal(status.scheduled?.blockers[0]?.kind, "terminal");
+    assert.match(status.scheduled?.blockers[0]?.message ?? "", /插件视图未确认保存/);
+
+    // Wait longer than the 2s idle debounce window: auto-retry must stay paused while awaiting confirmation.
+    await new Promise(resolve => setTimeout(resolve, 2_400));
+    assert.equal(restartCalls, 1, "auto-retry must remain paused while awaiting view_barrier confirmation");
+
+    // Explicit force=true confirms and completes restart.
+    failBarrier = false;
+    const confirmed = await post("/api/update", { channel: "stable", version: "0.2.0", force: true });
+    assert.equal(confirmed.status, 202);
+    assert.equal((await confirmed.json()).status, "restarting");
+    assert.equal(restartCalls, 2);
+  } finally {
+    await stream.close();
+    await bridge.close();
+  }
+});
+
+test("non-confirm requestRestart failure clears cachedPrepared so retry re-prepares cleanly", async () => {
+  const { host } = terminalHost();
+  let prepareCalls = 0;
+  let restartCalls = 0;
+  host.selfUpdate = {
+    async status() {
+      return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable", stage: "ready", stagedVersion: "0.2.0" };
+    },
+    async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable" }; },
+    async runningVersion() { return "0.1.0"; },
+    async prepare() {
+      prepareCalls++;
+      return { version: "0.2.0", launcher: prepareCalls === 1 ? "/stale" : "/fresh" };
+    },
+    async requestRestart(prepared) {
+      restartCalls++;
+      if (prepared.launcher === "/stale") {
+        throw new Error("更新候选已过期或被替换，请重新检查更新");
+      }
+    },
+  };
+  const bridge = await startBridge(host, webRoot);
+  const url = new URL(bridge.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, "Content-Type": "application/json", Origin: url.origin };
+  const post = (extra = {}) => fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "terminal-a", channel: "stable", version: "0.2.0", ...extra }) });
+  try {
+    const first = await post();
+    assert.equal(first.status, 400);
+    assert.equal(prepareCalls, 1);
+    assert.equal(restartCalls, 1);
+
+    const retry = await post();
+    assert.equal(retry.status, 202);
+    assert.equal((await retry.json()).status, "restarting");
+    assert.equal(prepareCalls, 2, "must clear cachedPrepared on non-confirm requestRestart failure and call prepare() again");
+    assert.equal(restartCalls, 2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("unexpected error from deferred performRestart after async staging is captured by telemetry", async () => {
+  const { host } = terminalHost();
+  let releasePrepare!: () => void;
+  let prepareEntered!: () => void;
+  const prepareStarted = new Promise<void>(resolve => { prepareEntered = resolve; });
+  const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve; });
+  host.selfUpdate = {
+    async status() {
+      return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable", stage: "idle" };
+    },
+    async check() { return { current: "0.1.0", latest: "0.2.0", available: true, canRestart: true, channel: "stable" }; },
+    async runningVersion() { return "0.1.0"; },
+    async prepare() { prepareEntered(); await prepareGate; return { version: "0.2.0", launcher: "/prepared" }; },
+    async requestRestart() { throw new Error("unexpected launcher IPC failure"); },
+  };
+  const captured: Array<{ fields?: Record<string, unknown> }> = [];
+  const { NodeTelemetry } = await import("../../src/platform/telemetry/telemetry.ts");
+  const telemetry = new NodeTelemetry({
+    env: { PI_WEB_TELEMETRY_ENABLED: "true" },
+    target: { hubUrl: "https://hub.example.test", deviceToken: "tok" },
+    monitor: false,
+    transport: async (events) => { captured.push(...(events as Array<{ fields?: Record<string, unknown> }>)); return true; },
+  });
+  const bridge = await startBridge(host, webRoot, telemetry);
+  const url = new URL(bridge.url);
+  const token = url.hash.slice(1);
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: url.origin };
+  const stream = await startEventStream(url.origin, token);
+  try {
+    const res = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "terminal-a", channel: "stable", version: "0.2.0" }) });
+    assert.equal(res.status, 202);
+    assert.equal((await res.json()).status, "staging");
+    await prepareStarted;
+    releasePrepare();
+
+    await stream.waitFor(e => e.type === "update_state" && e.status.stage === "idle" && e.status.backgroundError === "unexpected launcher IPC failure", 2_000);
+    await telemetry.flush();
+    assert.equal(captured.length, 1, "unexpected error from deferred performRestart must be captured by telemetry");
+  } finally {
+    releasePrepare?.();
+    await stream.close();
+    await telemetry.close();
+    await bridge.close();
+  }
+});
