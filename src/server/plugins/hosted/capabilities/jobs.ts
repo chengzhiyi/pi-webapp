@@ -454,22 +454,25 @@ export class HostedJobRunner {
     pluginId: string,
     policy: JobsPolicy,
     pkg?: Pick<HostedPackage, "root" | "resources">,
-  ): Promise<ReadonlyMap<string, string>> {
+  ): Promise<{ resolved: ReadonlyMap<string, string>; missing: ReadonlyMap<string, HostedPluginError> }> {
     const resolved = new Map<string, string>();
+    const missing = new Map<string, HostedPluginError>();
     const entries = Object.entries(policy.scripts ?? {});
-    if (!entries.length) return resolved;
+    if (!entries.length) return { resolved, missing };
     for (const [key, relPath] of entries) {
       if (this.options.resolveScript) {
         resolved.set(key, await this.options.resolveScript(pluginId, relPath));
         continue;
       }
       if (!pkg) {
-        throw new HostedPluginError("capability_denied", `Verified package context is required to run reviewed script "${key}"`, { status: 403 });
+        missing.set(key, new HostedPluginError("capability_denied", `Verified package context is required to run reviewed script "${key}"`, { status: 403 }));
+        continue;
       }
       const normalized = relPath.startsWith("./") ? relPath.slice(2) : relPath;
       const item = pkg.resources.get(normalized);
       if (!item) {
-        throw new HostedPluginError("capability_denied", `Reviewed script "${normalized}" is missing from verified package resources`, { status: 403 });
+        missing.set(key, new HostedPluginError("capability_denied", `Reviewed script "${normalized}" is missing from verified package resources`, { status: 403 }));
+        continue;
       }
       const bytes = await regularFile(pkg.root, normalized, Math.min(item.bytes, RESOURCE_LIMITS.other));
       if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) {
@@ -477,7 +480,7 @@ export class HostedJobRunner {
       }
       resolved.set(key, resolve(pkg.root, normalized));
     }
-    return resolved;
+    return { resolved, missing };
   }
   private async status(def: ToolchainDefinition): Promise<ToolchainStatus> {
     if (def.kind === "system-binary") {
@@ -664,12 +667,14 @@ export class HostedJobRunner {
     pkg?: Pick<HostedPackage, "root" | "resources">,
   ): Promise<Job> {
     const spec = def.commands[command] ?? deny("Unknown command");
-    const verifiedScripts = await this.resolvePolicyScripts(pluginId, policy, pkg);
+    const { resolved: verifiedScripts, missing: missingScripts } = await this.resolvePolicyScripts(pluginId, policy, pkg);
     const cmdCtx: ToolchainCommandContext = {
       script: (key: string) => {
         const resolvedPath = verifiedScripts.get(key);
-        if (!resolvedPath) deny(`Script "${key}" is not reviewed for this plugin`);
-        return resolvedPath!;
+        if (resolvedPath) return resolvedPath;
+        const missingError = missingScripts.get(key);
+        if (missingError) throw missingError;
+        return deny(`Script "${key}" is not reviewed for this plugin`);
       },
     };
     const argv = spec.argv(args, cmdCtx);
