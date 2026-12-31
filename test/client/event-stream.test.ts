@@ -303,3 +303,116 @@ test("planned shutdown with reconnect=true reconnects silently without error or 
     dispose();
   }
 });
+
+test("planned restart grace window suppresses transient Failed to fetch errors until reconnect succeeds", async () => {
+  const lifecycle = new FakeLifecycleTarget();
+  const streams: ControlledStream[] = [];
+  const reported: Array<{ cause: unknown; context: DiagnosticFields }> = [];
+  const errors: string[] = [];
+  const breadcrumbs: string[] = [];
+  let connectCount = 0;
+  let disconnectedCount = 0;
+
+  const dispose = startBridgeEventStream({
+    lifecycleTarget: lifecycle,
+    reconnectDelayMs: 10,
+    plannedRestartGraceMs: 5_000,
+    connect: async () => {
+      connectCount += 1;
+      if (connectCount === 2 || connectCount === 3) {
+        throw new TypeError("Failed to fetch");
+      }
+      const next = createControlledStream();
+      streams.push(next);
+      return {
+        response: next.response,
+        correlation: { requestId: `req-grace-${connectCount}` },
+        route: "/api/events",
+      };
+    },
+    readErrorResponse: async () => undefined,
+    onConnected: () => {},
+    onEvent: () => {},
+    onConnectionChange: () => {},
+    onTelemetryState: () => {},
+    onBreadcrumb: (category) => { breadcrumbs.push(category); },
+    onReportError: (cause, context) => { reported.push({ cause, context }); },
+    onError: (message) => { if (message) errors.push(message); },
+    onDisconnected: () => { disconnectedCount += 1; },
+    onReload: () => {},
+    messages: defaultMessages,
+  });
+
+  try {
+    await flushMicrotasks();
+    assert.equal(connectCount, 1);
+    streams[0]!.enqueue({ type: "shutdown", reconnect: true });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    assert.equal(connectCount, 4);
+    assert.equal(disconnectedCount, 3);
+    assert.deepEqual(reported, []);
+    assert.deepEqual(errors, []);
+    assert.equal(breadcrumbs.filter((name) => name === "bridge_restarting").length, 3);
+
+    // Once reconnected, the grace window is cleared so future failures report immediately.
+    streams[1]!.fail(new TypeError("network error"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(reported.length, 1);
+    assert.deepEqual(errors, ["network error"]);
+  } finally {
+    dispose();
+  }
+});
+
+test("planned restart grace window expires and resumes error reporting when restart never recovers", async () => {
+  const lifecycle = new FakeLifecycleTarget();
+  const streams: ControlledStream[] = [];
+  const reported: Array<{ cause: unknown; context: DiagnosticFields }> = [];
+  const errors: string[] = [];
+  let connectCount = 0;
+
+  const dispose = startBridgeEventStream({
+    lifecycleTarget: lifecycle,
+    reconnectDelayMs: 15,
+    plannedRestartGraceMs: 40,
+    connect: async () => {
+      connectCount += 1;
+      if (connectCount >= 2) throw new TypeError("Failed to fetch");
+      const next = createControlledStream();
+      streams.push(next);
+      return {
+        response: next.response,
+        correlation: { requestId: `req-expire-${connectCount}` },
+        route: "/api/events",
+      };
+    },
+    readErrorResponse: async () => undefined,
+    onConnected: () => {},
+    onEvent: () => {},
+    onConnectionChange: () => {},
+    onTelemetryState: () => {},
+    onBreadcrumb: () => {},
+    onReportError: (cause, context) => { reported.push({ cause, context }); },
+    onError: (message) => { if (message) errors.push(message); },
+    onDisconnected: () => {},
+    onReload: () => {},
+    messages: defaultMessages,
+  });
+
+  try {
+    await flushMicrotasks();
+    streams[0]!.enqueue({ type: "shutdown", reconnect: true });
+    // After ~22ms connect #2 has failed inside the 40ms grace window — still silent.
+    await new Promise((resolve) => setTimeout(resolve, 22));
+    assert.equal(connectCount, 2);
+    assert.equal(reported.length, 0);
+    assert.equal(errors.length, 0);
+    // After grace window expires, subsequent failures resume error/telemetry reporting.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(connectCount >= 4);
+    assert.ok(reported.length >= 1);
+    assert.ok(errors.includes("Failed to fetch"));
+  } finally {
+    dispose();
+  }
+});
