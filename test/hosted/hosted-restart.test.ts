@@ -194,3 +194,33 @@ test("a startup ownership error stays on the plugin card, never fences updates a
   } finally { await next.shutdown(); }
   assert.equal(createHash("sha256").update(await readFile(lock)).digest("hex"), createHash("sha256").update(bytes).digest("hex"));
 });
+
+test("integration prepareRestart(false, 'app_update') moves unacknowledged views to recovery with warning and restores on resume", async t => {
+  const f = await fixture(t);
+  const before = await f.broker.active();
+  const generation = before!.generation;
+  const identity = { pluginId: id, sessionId: "terminal-a", generation, mountId: "zombie-editor" };
+  const reg = await f.integration.handlers.views({ ...identity, operation: "register", kind: "editor" }) as { viewToken: string };
+  const view = { ...identity, viewToken: reg.viewToken };
+  await f.integration.handlers.views({ ...view, operation: "change", dirty: true, busy: false });
+
+  // Active long poll makes the view look connected, yet it never sends an ack for "freeze".
+  const poll = f.integration.handlers.views({ ...view, operation: "poll", after: 0 }) as Promise<{ commands: Array<{ id: number; type: string }> }>;
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); });
+
+  const start = Date.now();
+  const resume = await f.integration.prepareRestart(false, "app_update");
+  const elapsed = Date.now() - start;
+  const polled = await poll;
+  assert.ok(polled.commands.some(cmd => cmd.type === "freeze"), "live view must receive a freeze attempt first");
+  assert.ok(elapsed >= 2_500 && elapsed < 6_000, `app_update freeze must be bounded near 3_000ms, got ${elapsed}ms`);
+  assert.ok(warnings.some(msg => msg.includes("app_update") && msg.includes("zombie-editor")), "must log a non-blocking warning");
+  assert.equal(f.integration.manager.tools.length, 0, "worker stops cleanly despite unacknowledged view");
+  assert.equal((await f.integration.handlers.views({ ...view, operation: "status" }) as { recovery?: { state: string } }).recovery?.state, "retained");
+
+  await resume();
+  assert.equal(f.integration.adapter.isFrozen, false);
+  assert.equal(f.integration.manager.tools.length, 1, "resume restores worker even after app_update timeout");
+  assert.equal((await f.integration.handlers.views({ ...view, operation: "status" }) as { recovery?: { state: string } }).recovery?.state, "retained", "timed-out view stays in recovery after resume");
+});

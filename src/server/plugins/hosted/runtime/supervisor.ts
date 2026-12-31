@@ -7,6 +7,8 @@ import { HostedStateBroker, type ActiveHostedPlugin } from "../state/state-broke
 import { HostedPluginError } from "./errors.ts";
 import type { CapabilityBroker } from "../capabilities/broker.ts";
 
+export type RestartDrainMode = "strict" | "app_update";
+
 export interface HostedSwitchHooks {
   /** Pure precommit policy/ownership validation against the VERIFIED candidate, never the old worker. */
   validateCandidate?(tools: readonly HostedToolDescriptor[]): void | Promise<void>;
@@ -14,6 +16,8 @@ export interface HostedSwitchHooks {
   canSwitch(): boolean | Promise<boolean>;
   /** All affected clients and tool batches must reach a safe boundary, flush and freeze, or fail. */
   freeze(): Promise<void>;
+  /** Optional app-update freeze hook that prunes stale views and bounds live view waits. */
+  freezeForAppUpdate?(): Promise<void>;
   /** Reconnect frames and atomically publish tool descriptions; old-generation writes are already fenced. */
   committed(active: ActiveHostedPlugin): Promise<void>;
   /** Resume the old generation after a failed preparation. */
@@ -135,7 +139,11 @@ export class HostedPluginSupervisor {
    */
   /** force: the user confirmed the update; views/work that do not drain in time keep their
    * client-side recovery records and the worker stops anyway. A plugin never refuses an update. */
-  suspendForRestart(timeoutMs = 30_000, force = false): Promise<() => Promise<void>> {
+  suspendForRestart(timeoutMs?: number, force = false, options?: { mode?: RestartDrainMode }): Promise<() => Promise<void>> {
+    const mode: RestartDrainMode = options?.mode ?? "strict";
+    const isAppUpdate = mode === "app_update";
+    const drainTimeoutMs = timeoutMs ?? (isAppUpdate ? 5_000 : 30_000);
+    const tolerateFailure = force || isAppUpdate;
     return this.serialize(async () => {
       const old = this.worker, previous = this.phaseValue;
       const active = await this.broker.active();
@@ -163,11 +171,22 @@ export class HostedPluginSupervisor {
       };
       this.phaseValue = "draining";
       try {
-        const tolerate = async (step: () => Promise<void>) => { try { await step(); } catch (error) { if (!force) throw error; } };
-        await tolerate(async () => { if (old && !await old.waitForIdle(timeoutMs)) throw new HostedPluginError("drain_pending", "Plugin work is still draining; current host retained"); });
-        await tolerate(() => this.hooks.freeze());
-        await tolerate(async () => { if (old && !await old.waitForIdle(timeoutMs)) throw new HostedPluginError("drain_pending", "Checkpoint work is still draining; current host retained"); });
-        await old?.dispose(); this.worker = null; this.phaseValue = "disabled";
+        const tolerate = async (step: () => Promise<void>) => { try { await step(); } catch (error) { if (!tolerateFailure) throw error; } };
+        let initialDrainTimedOut = false;
+        await tolerate(async () => {
+          if (old && !await old.waitForIdle(drainTimeoutMs)) {
+            initialDrainTimedOut = true;
+            throw new HostedPluginError("drain_pending", "Plugin work is still draining; current host retained");
+          }
+        });
+        const freezeStep = isAppUpdate && this.hooks.freezeForAppUpdate
+          ? () => this.hooks.freezeForAppUpdate!()
+          : () => this.hooks.freeze();
+        await tolerate(freezeStep);
+        if (!isAppUpdate || !initialDrainTimedOut) {
+          await tolerate(async () => { if (old && !await old.waitForIdle(drainTimeoutMs)) throw new HostedPluginError("drain_pending", "Checkpoint work is still draining; current host retained"); });
+        }
+        await old?.dispose(tolerateFailure); this.worker = null; this.phaseValue = "disabled";
         await this.releaseOwnership?.();
       } catch (error) {
         try {
