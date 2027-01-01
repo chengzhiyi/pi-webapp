@@ -387,14 +387,16 @@ test("un-staged manual POST /api/update coalesces with background staging and re
   const packageRoot = join(root, "current");
   await mkdir(packageRoot, { recursive: true });
   await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "pi-webapp", version: "0.1.0" }));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   let releaseInstall!: () => void;
   let installEntered!: () => void;
+  let restartDone!: () => void;
   let installCount = 0;
   let restarted = 0;
   const installStarted = new Promise<void>(resolve => { installEntered = resolve; });
   const installGate = new Promise<void>(resolve => { releaseInstall = resolve; });
+  const restartCompleted = new Promise<void>(resolve => { restartDone = resolve; });
 
   const updater = new SelfUpdater({
     agentDir: root,
@@ -418,7 +420,11 @@ test("un-staged manual POST /api/update coalesces with background staging and re
   const origRequestRestart = updater.requestRestart.bind(updater);
   updater.requestRestart = async (prepared, opts) => {
     restarted++;
-    await origRequestRestart(prepared, opts);
+    try {
+      await origRequestRestart(prepared, opts);
+    } finally {
+      restartDone();
+    }
   };
 
   const { host } = terminalHost();
@@ -448,10 +454,12 @@ test("un-staged manual POST /api/update coalesces with background staging and re
     releaseInstall();
     await bgStaging;
     await stream.waitFor(e => e.type === "update_state" && e.status.stage === "restarting", 3_000);
+    await restartCompleted;
     assert.equal(restarted, 1);
     assert.equal(installCount, 1);
   } finally {
     releaseInstall?.();
+    updater.stopBackgroundStaging();
     await stream.close();
     await bridge.close();
   }
