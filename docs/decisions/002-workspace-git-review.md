@@ -1,3 +1,11 @@
+---
+id: adr-002-workspace-git-review
+title: "ADR-002: Read-Only Workspace Git Review"
+layer: architecture
+triggers: [adr, git, review, workspace]
+updated: "2026-12-26"
+status: active
+---
 # ADR-002: Read-only workspace Git review
 
 Status: Accepted

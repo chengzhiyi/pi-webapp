@@ -1,3 +1,11 @@
+---
+id: prompt-delivery-queue
+title: "Prompt Delivery and Queue Interaction"
+layer: domain
+triggers: [prompt, queue, steer, composer, delivery]
+updated: "2026-12-26"
+status: active
+---
 # 运行中追加提示词：DSH 完整交互（ORI-18）
 
 ## 当前交互与验收口径

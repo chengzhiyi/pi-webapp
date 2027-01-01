@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { GitControlState } from "../contract/workspace-git.ts";
 import type { GitPanelModel } from "./git-panel-model.ts";
 import { gitWriteFeedback } from "./git-write-feedback.ts";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
-import { MenuSurface } from "../../../../../web/src/ui/shared/primitives/MenuSurface.tsx";
-import { useModalLayer } from "../../../../../web/src/ui/shared/primitives/useModalLayer.ts";
-import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconPlusOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
-import filesCss from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import { localize as t } from "#ui/locale/preference.ts";
+import { MenuSurface } from "#ui/shared/primitives/MenuSurface.tsx";
+import { useModalLayer } from "#ui/shared/primitives/useModalLayer.ts";
+import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconPlusOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import css from "./workspace-git.module.css";
 
 type BranchAction = "create-branch" | "switch-branch";

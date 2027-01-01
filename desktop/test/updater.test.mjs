@@ -5,9 +5,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkDesktopRelease, compareDesktop, downloadDesktopAsset, repository, releasesUrl, validateManifest } from "../update-release.mjs";
-import { assertDesktopInstallSafe, hasPublisherSignature, stageNativeUpdate } from "../update-native.mjs";
-import { DesktopUpdater } from "../updater.mjs";
+import { checkDesktopRelease, compareDesktop, downloadDesktopAsset, repository, releasesUrl, validateManifest } from "../src/updater/update-release.mjs";
+import { assertDesktopInstallSafe, hasPublisherSignature, stageNativeUpdate } from "../src/updater/update-native.mjs";
+import { DesktopUpdater } from "../src/updater/updater.mjs";
 
 const bytes = Buffer.from("test update bytes");
 const sha = value => createHash("sha256").update(value).digest("hex");

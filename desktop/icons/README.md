@@ -2,12 +2,10 @@
 
 Original artwork for this project, covered by the repository's MIT license.
 
-- **π**: a custom-drawn monogram for Pi (no fonts or third-party logo assets).
-- **>_**: a small terminal prompt for the local coding/agent workflow.
-- Deep teal tile (`#244B50` → `#0B202A`), ivory ink (`#FFFEF5` → `#DDEEE4`),
-  mint accent (`#87E7CB`). A subtle rim keeps the tile visible on dark desktops.
-- The 1024px canvas includes a 64px transparent margin; the tile has rounded
-  corners and no baked-in desktop background or drop shadow.
+- **π**: custom-drawn unbroken architectural `π` monogram (`U2 Monolith Ink`, no fonts or third-party assets).
+- **Holographic orbital hub**: cobalt-to-sky orbital ring (`#3451D1` → `#0EA5E9`) representing the local Agent core orchestrating interactive plugins.
+- Luminous porcelain Apple-squircle tile (`#FFFFFF` → `#F3F6FF` → `#E3EBFF`), deep obsidian ink (`#0F172A`), and subtle rim bevel.
+- The 1024px canvas includes a 64px transparent margin; the tile uses a continuous-curvature superellipse (`n=4.6`) with no baked-in desktop background or drop shadow.
 
 Edit `icon.svg`, then run `npm run desktop:icons`. This requires Playwright
 Chromium, or `PI_WEB_TEST_CHROME=true` with an installed Google Chrome. The

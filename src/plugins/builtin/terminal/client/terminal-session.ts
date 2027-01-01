@@ -1,10 +1,11 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { accessToken } from "../../../../host/client/access-token.ts";
-import { bridgeFetch, bridgeJson } from "../../../../host/client/telemetry-fetch.ts";
-import { HttpError } from "../../../../host/client/http-error.ts";
-import type { TerminalFrame } from "../contract/terminal.ts";
-import { writeClipboard } from "../../../../../web/src/ui/shared/primitives/clipboard.ts";
+import { accessToken } from "#client/bridge/access-token.ts";
+import { bridgeFetch, bridgeJson } from "#client/app/telemetry/telemetry-fetch.ts";
+import { HttpError } from "#client/bridge/http-error.ts";
+import type { TerminalFrame, TerminalInputDecision } from "../contract/terminal.ts";
+import { metadata } from "../contract/manifest.ts";
+import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
 
 export interface TerminalState { phase: "starting" | "connected" | "disconnected" | "failed" | "exited"; exitCode?: number; reason?: string }
 
@@ -19,6 +20,11 @@ function openTerminal(terminal: Terminal, container: HTMLElement) {
     return element;
   } as typeof create;
   try { terminal.open(container); } finally { document.createElement = create; }
+}
+
+/** Answer the agent's request to type into a terminal from the terminal tab itself (the composer may be hidden). */
+export async function answerTerminalApproval(sessionId: string, requestId: string, value: TerminalInputDecision): Promise<void> {
+  await bridgeJson(await bridgeFetch("/api/plugin-interaction", { method: "POST", headers: { Authorization: `Bearer ${accessToken()}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionId, pluginId: metadata.id, requestId, value }) }));
 }
 
 /** Owned by a Dock tab, never by the lifetime of a rendered pane or active session. */
@@ -115,8 +121,7 @@ export class TerminalSession {
           if (done) break;
           pending += decoder.decode(value, { stream: true });
           if (pending.length > 2 * 1024 * 1024) throw new Error("Terminal stream overflow");
-          let index: number;
-          while ((index = pending.indexOf("\n")) >= 0) {
+          for (let index = pending.indexOf("\n"); index >= 0; index = pending.indexOf("\n")) {
             const frame = JSON.parse(pending.slice(0, index)) as TerminalFrame; pending = pending.slice(index + 1);
             if (frame.type === "snapshot") {
               this.terminal.reset(); this.terminal.resize(frame.cols, frame.rows);

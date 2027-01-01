@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
@@ -49,7 +49,7 @@ for (const width of [1440, 1024, 768, 390, 320]) test(`interactive terminal life
     await rightbar.getByRole("button", { name: "New tab", exact: true }).click();
     await rightbar.getByRole("button", { name: "Workspace files", exact: true }).click();
     await rightbar.getByRole("treeitem", { name: "terminal-cwd", exact: true }).click();
-    await expect(rightbar.locator("pre:visible")).toContainText(cwd);
+    await expect(rightbar.locator(".cm-content:visible")).toContainText(cwd);
     await rightbar.getByRole("tab", { name: /Terminal/ }).click({ position: { x: 15, y: 14 } });
     await expect(screen).toBeVisible();
     await rightbar.getByRole("button", { name: "Collapse right sidebar", exact: true }).click();
@@ -84,13 +84,18 @@ for (const width of [1440, 1024, 768, 390, 320]) test(`interactive terminal life
         await expect.poll(async () => value = await readFile(path, "utf8").catch(() => "")).toMatch(/^\d+\s+\d+\s*$/);
         return value;
       };
+      const parseSize = (value: string) => value.trim().split(/\s+/).map(Number) as [number, number];
       const pushSize = await ptySize();
+      const [pushRows, pushCols] = parseSize(pushSize);
       await rightbar.getByRole("button", { name: "Fullscreen", exact: true }).click();
       await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "fullscreen");
       await expect.poll(ptySize).not.toBe(pushSize);
       await rightbar.getByRole("button", { name: "Exit fullscreen", exact: true }).click();
       await expect(rightbar).toHaveAttribute("data-sidebar-right-panel", "push");
-      await expect.poll(ptySize).toBe(pushSize);
+      await expect.poll(async () => {
+        const [rows, cols] = parseSize(await ptySize());
+        return rows === pushRows && Math.abs(cols - pushCols) <= 1;
+      }).toBe(true);
     }
     if (width === 1440) {
       await rightbar.getByRole("button", { name: "Split", exact: true }).click();

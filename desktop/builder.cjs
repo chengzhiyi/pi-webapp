@@ -9,8 +9,9 @@ module.exports = {
   electronVersion: pkg.devDependencies.electron,
   directories: { app: "desktop", output: "desktop-release" },
   extraMetadata: { version: pkg.version },
-  files: ["main.mjs", "backend.mjs", "quit.mjs", "locale.mjs", "context-menu.mjs", "external-links.mjs", "docs-links.mjs", "reset-upgrade.mjs", "stop-outcome.mjs", "launcher-handoff.mjs", "downloads.mjs", "managed-release.mjs", "release-version.mjs", "connect.mjs", "updater.mjs", "update-release.mjs", "update-native.mjs", "package.json", "release.json", "icons/icon.png", "!node_modules{,/**/*}"],
-  extraResources: [{ from: ".desktop/runtime", to: "runtime", filter: ["**/*"] }],
+  files: ["dist/main.mjs", "src/preview/web-preview-preload.cjs", "update-project-key.pem", "package.json", "release.json", "icons/icon.png", "!node_modules{,/**/*}"],
+  extraResources: [{ from: ".desktop/runtime", to: "runtime", filter: ["**/*"] },
+    ...(process.platform === "darwin" && process.arch === "arm64" ? [{ from: ".desktop/update-swap", to: "update-swap" }] : [])],
   asar: true,
   npmRebuild: false, // Native modules live beside the standalone Node runtime, not in Electron.
   nodeGypRebuild: false,
@@ -18,7 +19,8 @@ module.exports = {
   // Test builds still need a complete resource seal, not Electron's leftover linker signature.
   // Only an explicitly selected publisher identity may replace the ad-hoc default.
   mac: { icon: "desktop/icons/icon.icns", category: "public.app-category.developer-tools", target: ["dmg", "zip"],
-    identity: process.env.CSC_NAME || "-", hardenedRuntime: true, strictVerify: true },
+    identity: process.env.CSC_NAME || "-", hardenedRuntime: true, strictVerify: true,
+    entitlements: "desktop/entitlements.mac.plist", entitlementsInherit: "desktop/entitlements.mac.plist" },
   win: { icon: "desktop/icons/icon.ico", target: ["nsis"] },
   nsis: { oneClick: false, allowToChangeInstallationDirectory: true },
   linux: { icon: "desktop/icons/icon.png", target: ["AppImage"], category: "Development" },

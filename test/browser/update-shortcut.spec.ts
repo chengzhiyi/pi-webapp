@@ -1,8 +1,8 @@
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "update-test", cwd: "/tmp", name: "Update test", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };
 const host: BridgeHost = {
@@ -149,5 +149,79 @@ for (const leave of ["section", "dialog"] as const) test(`settings update remain
     await reload;
     await expect(page.getByRole("button", { name: "Download updates", exact: true })).toHaveCount(0);
     expect(installs).toBe(1);
+  } finally { await bridge.close(); }
+});
+
+test("opening without an access token does not request /api/update or show an update-failed toast", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let updateRequests = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/update") updateRequests++;
+  });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(new URL(bridge.url).origin);
+    await expect(page.getByRole("alert")).toContainText(/请在 Pi 终端输入 \/web|Enter \/web in the Pi terminal/);
+    await expect(page.getByText(/升级未完成|Update did not finish/)).toHaveCount(0);
+    expect(updateRequests).toBe(0);
+  } finally { await bridge.close(); }
+});
+
+test("background update-check failure does not show an update-failed toast outside Settings", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let checkDone = false;
+  await page.route("**/api/update", async route => {
+    checkDone = true;
+    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "npm 暂不可用" }) });
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await expect.poll(() => checkDone).toBe(true);
+    await expect(page.getByText(/升级未完成|Update did not finish/)).toHaveCount(0);
+    await page.getByRole("button", { name: /Pi 设置|Pi Settings/ }).click();
+    await expect(page.getByRole("region", { name: /^(应用更新|App updates)$/ }).getByRole("alert")).toContainText("npm 暂不可用");
+  } finally { await bridge.close(); }
+});
+
+test("deferred 409 after download shows visible reason directly and switches action to restart-ready", async ({ page }) => {
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)));
+  let prepared = false;
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  await page.route("**/api/update", async route => {
+    if (route.request().method() === "POST") {
+      prepared = true;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "下载完成；当前聊天仍在运行，请结束任务后再升级",
+          reason: "update_busy_after_download",
+          errorCode: "validation_error",
+        }),
+      });
+    } else {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(prepared
+          ? { ...updateStatus, recovery: { version: "0.1.18", phase: "prepared", canCancel: true } }
+          : updateStatus),
+      });
+    }
+  });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(bridge.url);
+    await page.getByRole("button", { name: "下载升级", exact: true }).click();
+
+    const toast = page.locator("[data-toast-viewport] [role='status']");
+    await expect(toast).toBeVisible();
+    await expect(toast.locator("p")).toHaveText("下载完成；当前聊天仍在运行，请结束任务后再升级");
+    await expect(toast.locator("details")).toHaveCount(0);
+    await expect(page.getByText(/升级未完成/)).toHaveCount(0);
+
+    await expect(page.getByRole("button", { name: "重启完成升级", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Pi 设置", exact: true }).click();
+    await expect(page.getByRole("region", { name: "应用更新" }).getByRole("button", { name: "重启完成升级", exact: true })).toBeVisible();
   } finally { await bridge.close(); }
 });

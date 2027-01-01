@@ -3,8 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { integrationFixture, hostedId as id, integrity } from "../helpers/hosted-integration-fixture.ts";
@@ -12,7 +12,7 @@ import { integrationFixture, hostedId as id, integrity } from "../helpers/hosted
 test("independent plugin check/update and compatible host synchronization preserve disablement", async ({ page }) => {
   const root = await mkdtemp(join(tmpdir(), "hosted-policy-browser-")), old = integrationFixture(), next = integrationFixture("0.2.0");
   const workerEntry = join(root, "worker.mjs"); let bridge: Bridge | undefined, downloads = 0;
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   const integration = new HostedPluginIntegration({ root: join(root, "hosted"), workerEntry, hostVersion: "0.1.29", ownerId: "local", resolveSession: () => null,
     changed: () => bridge?.publish({ type: "hosted_plugins_changed" }),
     fetch: (async url => { if (String(url).endsWith(".tgz")) { downloads++; return new Response(new Uint8Array(next.bytes)); } return Response.json({ versions: { "0.1.0": old.release, "0.2.0": next.release } }); }) as typeof fetch });
@@ -25,7 +25,7 @@ test("independent plugin check/update and compatible host synchronization preser
     await page.goto(bridge.url);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]"); await expect(panel).toBeVisible();
-    await panel.getByRole("button", { name: "Excalidraw (Official)", exact: true }).click();
+    await panel.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(panel).toContainText("Compatible plugins update independently");
     await expect(panel.getByRole("combobox")).toHaveCount(0);
     await panel.getByRole("button", { name: "Check updates", exact: true }).click();
@@ -34,7 +34,9 @@ test("independent plugin check/update and compatible host synchronization preser
     expect(await integration.manager.reconcileHostUpgrade()).toBe(true); expect(downloads).toBe(0);
     await panel.getByRole("button", { name: "Update", exact: true }).click();
     await expect(panel).toContainText("Installed · Disabled 0.2.0"); expect(downloads).toBe(1);
+    const refreshed = page.waitForResponse(response => response.url().endsWith("/api/hosted-plugins") && response.ok());
     await page.getByRole("button", { name: "Refresh plugins", exact: true }).click();
+    await refreshed;
     await expect(panel).toContainText("Installed · Disabled 0.2.0"); await expect(panel.getByRole("combobox")).toHaveCount(0);
   } finally { await bridge?.close(); await integration.shutdown(); await rm(root, { recursive: true, force: true }); }
 });

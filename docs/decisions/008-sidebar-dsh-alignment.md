@@ -1,3 +1,11 @@
+---
+id: adr-008-sidebar-dsh-alignment
+title: "ADR-008: Sidebar Visual Alignment"
+layer: design
+triggers: [adr, sidebar, design, ui]
+updated: "2026-12-26"
+status: active
+---
 # Sidebar visual alignment with DSH
 
 ## Reference

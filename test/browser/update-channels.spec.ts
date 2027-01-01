@@ -1,7 +1,8 @@
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import type { SessionView } from "../../src/contracts/bridge-contract.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "channel-test", cwd: "/tmp", name: "Channels", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };
@@ -32,6 +33,7 @@ for (const mobile of [false, true]) for (const locale of ["zh", "en"]) {
     try {
       await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
       await page.goto(bridge.url);
+      await ensureSidebarVisible(page);
       await page.getByRole("button", { name: /Pi 设置|Pi Settings/ }).click();
       const preference = page.getByRole("button", { name: /^(更新偏好|Update preference)$/ });
       const language = page.getByRole("button", { name: /^(语言|Language)$/ });
@@ -69,6 +71,7 @@ for (const mobile of [false, true]) for (const locale of ["zh", "en"]) {
       await expect(page.getByRole("button", { name: /^(升级并重启|Update and restart)$/ })).toBeEnabled();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await page.reload();
+      await ensureSidebarVisible(page);
       await page.getByRole("button", { name: /Pi 设置|Pi Settings/ }).click();
       await expect(preference).toHaveText(/体验版|Preview/);
       await preference.click();

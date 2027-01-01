@@ -1,19 +1,36 @@
+---
+id: web-plugins-guide
+title: "Web Plugins and Chat Controls"
+layer: guide
+triggers: [web-plugins, builtin, protocol, workbench, dev-roots]
+updated: "2026-12-26"
+status: active
+---
 # Web 插件与聊天控制
 
 ## 内置插件与管理
 
-当前目录与启停语义见 [architecture.md](architecture.md)。Git、文件、终端、手绘图集中在 `src/plugins/builtin/<能力>/{server,client,contract}/`，通过宿主注册表接入。浏览器模块沿用协议 v1 的加载校验与生命周期，并声明独立版本的 `workbench` 入口/面板贡献；后端由各插件声明请求处理与资源清理。侧栏「新会话」下方的「插件」提供全局开关，设置中不重复提供插件入口。面向用户的操作说明见[新用户指南](zh/configuration.md)（英文见 [English guide](en/configuration.md)）；本站尚未公开部署。
+当前目录与启停语义见 [architecture.md](architecture.md)。Git、文件、终端、手绘图集中在 `src/plugins/builtin/<能力>/{server,client,contract}/`，通过宿主注册表接入。浏览器模块沿用协议 v1 的加载校验与生命周期，并声明独立版本的 `workbench` 入口/面板贡献；后端由各插件声明请求处理与资源清理。侧栏「新会话」下方的「插件」提供全局开关，设置中不重复提供插件入口。面向用户的操作说明见[新用户指南](../website/zh/configuration.md)（英文见 [English guide](../website/en/configuration.md)）；本站尚未公开部署。
 
 外部 Pi 扩展不等于可独立卸载的 Web 模块：现有外部协议未声明安全的运行时停用操作，管理页对此展示只读状态，包的安装/移除继续走「包与扩展」。不以隐藏前端入口代替运行时停用。
 
 内置手绘图的入口、工具、保存及资源边界见 [diagrams.md](diagrams.md)。采用内置插件，复用同源 Vite 分包与本地字体；外部 Web 插件的 JS/CSS 资源契约未因此扩大。宿主附加 `workbench.toolViews` 接收工具参数流及结果，在对应工具位置呈现交互图稿；`workbench.beforeSend(sessionId)` 在主对话发送前同步手改，失败则不发送并保留输入。二者为可选原生贡献，不改变外部协议 v1 slots，也不表示实现了通用 MCP Apps/AppBridge 或可直接加载任意远端 HTML。
 
-## 插件接入
+## 插件接入与社区发现
 
-宿主通过 `@chengzhiyi/pi-web-protocol` v1 接入 Web 插件。插件包在
-`package.json` 中声明 `piWebapp` 清单，提供客户端模块和可选样式；宿主从
-Pi 已启用的扩展包中发现插件。客户端通过插槽、交互和面板贡献界面，
-通过宿主桥接调用插件 action，不直接依赖 Pi SDK 的业务对象。
+宿主通过 `@chengzhiyi/pi-web-protocol` v1/v2 接入 Web 插件。v2 托管插件在
+`package.json` 中声明 `piWebapp` 清单、`display`（中英文名称/简介）和 `contribution`（面板/入口）。
+
+### 官方与社区插件统一自动发现
+
+- **npm 发现关键词**：在 `package.json` 中添加 `"keywords": ["pi-webapp-plugin", ...]` 并发布到 npm 后，无需修改 `pi-webapp` 源码，即可在「插件 → 发现」页被自动发现（`@chengzhiyi/*` 作用域自动认证为官方插件）。
+- **三层网络容灾与缓存**：发现接口 `GET /api/hosted-plugins/discover` 按以下优先级读取并缓存近 30 天下载量与元数据：
+  1. 静态已校验 `catalog.json` 快照（默认经全球 CDN 读取，可通过 `PI_WEBAPP_CATALOG_URL` 自定义为逗号分隔的 `https://` 地址）；
+  2. 直连 npm 搜索接口 `registry.npmjs.org/-/v1/search?text=keywords:pi-webapp-plugin`（尊重系统代理）；
+  3. 本机磁盘缓存（`community-catalog-cache.json`）与内置离线官方种子。
+- **安装前只读校验与镜像源**：社区插件或搜索框直接粘贴的 npm 包名会先通过 `POST /api/hosted-plugins/inspect-external` 只读校验 `piWebapp` v2 清单并展示白话权限确认；下载 tarball 时可通过 `PI_WEBAPP_PLUGIN_REGISTRY` 指定 bare `https://` 镜像源（仍强制校验 SHA-512 完整性）。
+
+### 本地联合开发
 
 开发时先在同级 `pi-extensions` 目录构建插件，再启动宿主：
 

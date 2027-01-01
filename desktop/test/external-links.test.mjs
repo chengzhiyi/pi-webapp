@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ExternalLinkPreferences } from "../external-links.mjs";
+import { ExternalLinkPreferences } from "../src/app/external-links.mjs";
 
 const builder = createRequire(import.meta.url)("../builder.cjs");
 
@@ -15,7 +15,7 @@ async function fixture(t) {
 }
 
 test("external-link preferences ship inside the desktop application", () => {
-  assert.ok(builder.files.includes("external-links.mjs"));
+  assert.ok(builder.files.includes("dist/main.mjs"));
 });
 
 test("confirmation stays opt-in by default and always-open persists across launches", async t => {

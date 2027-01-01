@@ -2,8 +2,8 @@ import { test, expect } from "@playwright/test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { hostedId as id, integrationFixture, integrity } from "../helpers/hosted-integration-fixture.ts";
@@ -24,15 +24,15 @@ for (const fault of ["cancel", "interrupt"] as const) test(`actual management UI
     await page.addInitScript(() => localStorage.setItem("pi-web-locale", "en"));
     await page.goto(bridge.url); await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const manager = page.locator("[data-hosted-management]");
+    await manager.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(manager).toContainText("Installed · Disabled");
     await manager.getByRole("button", { name: "Update", exact: true }).click();
     await expect.poll(() => started).toBe(true);
     if (fault === "cancel") {
-      await manager.getByRole("button", { name: "Cancel download (no rollback after commit)", exact: true }).click();
+      await manager.getByRole("button", { name: "Cancel download", exact: true }).click();
       await expect.poll(() => cancelled).toBe(true);
     } else stream.error(new Error("connection reset during archive"));
     await expect(page.getByRole("alert").first()).toContainText(fault === "cancel" ? /cancel/i : /Cannot reach/);
-    await manager.getByRole("button", { name: "Excalidraw (Official)", exact: true }).click();
     if (fault === "interrupt") await expect(manager.getByRole("alert")).toContainText("connection reset");
     await expect(page.getByRole("button", { name: "Refresh plugins", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "Refresh plugins", exact: true }).click();

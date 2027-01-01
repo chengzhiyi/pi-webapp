@@ -1,8 +1,8 @@
 import { emptyHosted } from "../helpers/empty-hosted.ts";
 import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
-import type { SessionView } from "../../src/host/server/sessions/view.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
+import type { SessionView } from "../../src/server/sessions/view.ts";
 
 const snapshot: SessionView = { schemaVersion: 1, sessionId: "help-test", cwd: "/tmp", name: "Help test", model: "example/model", thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [] };
 const host: BridgeHost = {
@@ -38,6 +38,7 @@ for (const collapsed of [false, true]) {
         await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("href", href);
         await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("target", "_blank");
       }
+      await expect(menu.getByRole("menuitem", { name: "Copy diagnostic summary" })).toBeVisible();
       const box = await menu.boundingBox();
       const anchor = await trigger.boundingBox();
       expect(box!.y + box!.height).toBeLessThanOrEqual(anchor!.y);
@@ -58,5 +59,6 @@ test("Settings → General links to the Chinese docs", async ({ page }) => {
     const row = page.getByRole("region", { name: "帮助与文档" });
     await expect(row.getByRole("link", { name: "使用文档" })).toHaveAttribute("href", "https://pi.emath.top/zh/");
     await expect(row.getByRole("link", { name: "故障排查" })).toHaveAttribute("href", "https://pi.emath.top/zh/troubleshooting");
+    await expect(row.getByRole("button", { name: "复制脱敏诊断摘要" })).toBeVisible();
   } finally { await bridge.close(); }
 });

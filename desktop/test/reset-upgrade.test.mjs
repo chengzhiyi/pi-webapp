@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { DesktopBackend, alive } from "../backend.mjs";
-import { desktopUpdatePath, writeDesktopRelease } from "../managed-release.mjs";
-import { resetUpgradeState, upgradeStateFiles } from "../reset-upgrade.mjs";
+import { DesktopBackend, alive } from "../src/app/backend.mjs";
+import { desktopUpdatePath, writeDesktopRelease } from "../../shared/release/managed-release.mjs";
+import { resetUpgradeState, upgradeStateFiles } from "../src/updater/reset-upgrade.mjs";
 import { fakePi, stageRuntime } from "./fixtures/runtime.mjs";
 
 const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));

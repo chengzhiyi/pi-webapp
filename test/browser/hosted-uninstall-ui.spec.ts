@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { boxes, hostedParity, pluginId } from "../helpers/hosted-parity.ts";
 
 for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers and owned tabs, offers reinstall and retains drawings (${locale})`, async ({ page }, info) => {
@@ -21,12 +22,13 @@ for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers an
     const checkpoint = (await h.action("get", { id: created.id })).scene.elements;
     await expect(page.locator("[data-hosted-recovery]")).toHaveCount(0);
     await page.getByRole("button", { name: t("New tab", "新标签页"), exact: true }).click();
-    const guide = page.locator('[role="group"]').filter({ has: page.getByRole("button", { name: "Excalidraw", exact: true }) });
-    const workspaceIcon = await guide.getByRole("button", { name: "Excalidraw", exact: true }).locator("svg").innerHTML();
+    const designGroup = page.getByRole("group", { name: t("Drawing & design", "绘图与设计"), exact: true });
+    const workspaceIcon = await designGroup.getByRole("button", { name: "Excalidraw", exact: true }).locator("svg").first().innerHTML();
     await page.locator("[data-sidebar-right-toggle]").click();
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: t("Plugins", "插件"), exact: true }).click();
     const management = page.locator("[data-hosted-management]");
-    await management.getByRole("button", { name: t("Excalidraw (Official)", "Excalidraw（官方）"), exact: true }).click();
+    await management.getByRole("button", { name: "Excalidraw", exact: true }).click();
     expect(await management.locator("[data-hosted-detail] svg").first().innerHTML()).toBe(workspaceIcon);
     // The actual old editor is still mounted during management and every failed operation.
     const uninstall = management.getByRole("button", { name: t("Uninstall", "卸载"), exact: true });
@@ -67,7 +69,7 @@ for (const locale of ["en", "zh"] as const) test(`uninstall removes launchers an
     await expect(page.locator('[role="tab"]').filter({ hasText: "Excalidraw" })).toHaveCount(0);
     const restoredEntry = page.locator('[aria-label="' + t("Workspace tools", "工作区工具") + '"] button[aria-label="Excalidraw"]');
     await expect(restoredEntry).toHaveCount(1);
-    expect(await restoredEntry.locator("svg").innerHTML()).toBe(workspaceIcon);
+    expect(await restoredEntry.locator("svg").first().innerHTML()).toBe(workspaceIcon);
     expect(h.errors).toEqual([]);
   } finally {
     if (lost) await h.integration.handlers.views({ ...lost, operation: "discard", confirmation: "discard-unconfirmed-edits" });

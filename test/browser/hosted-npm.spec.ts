@@ -1,15 +1,16 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
-import { environmentFetch } from "../../bin/http-transport.mjs";
+import { environmentFetch } from "../../shared/network/http-transport.mjs";
 
 // Explicit online opt-in. No local archive, fake release/version, or registry response substitution.
 const upgradeFrom = process.env.HOSTED_NPM_UPGRADE_FROM;
@@ -24,7 +25,7 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
   const registry: { url: string; status: number; error?: string }[] = [];
   const nativeFetch = globalThis.fetch;
   const workerEntry = join(root, "worker.mjs");
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   let bridge: Bridge | undefined, sessions!: WorkspaceSessions;
   const scope = (cwd: string, sessionId: string) => ({ cwd, sessionId, workspaceId: "workspace" });
   const integration = new HostedPluginIntegration({ root: join(root, "hosted"), workerEntry, hostVersion: "0.1.29", ownerId: "npm-verification-principal",
@@ -68,9 +69,14 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
     const showManager = async () => {
       const collapse = page.getByRole("button", { name: "Collapse right sidebar", exact: true });
       if (width < 767 && await collapse.isVisible()) await collapse.click();
+      await ensureSidebarVisible(page);
       await page.getByRole("button", { name: "Plugins", exact: true }).click(); await expect(manager).toBeVisible();
-      const open = manager.getByRole("button", { name: "Excalidraw (Official)", exact: true });
-      if (await open.isVisible()) await open.click();
+      const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
+      if (!(await open.isVisible())) {
+        await page.getByRole("tab", { name: "Discover", exact: true }).click();
+        await expect(open).toBeVisible();
+      }
+      await open.click();
     };
     await page.goto(bridge.url);
     const bootId = await page.evaluate(() => { const value = crypto.randomUUID(); (window as any).__npmTestBoot = value; return value; });
@@ -92,6 +98,7 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
     const model = retained.modelRuntime.getModels("openai")[0]!;
     await retained.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await retained.setModel(model);
     let stage = 0;
+    integration.adapter.activatePluginTools(sessionId, id);
     retained.agent.streamFunction = async model => {
       const first = stage++ === 0;
       const message: AssistantMessage = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), content: first ? [{ type: "toolCall", id: "npm-draw", name: "excalidraw_create_view", arguments: { title: "npm 中文绘图", elements: JSON.stringify([{ type: "rectangle", id: "npm-box", x: 0, y: 0, width: 200, height: 100, label: { text: "npm 中文绘图" } }]) } }] : [{ type: "text", text: "Ready" }], stopReason: first ? "toolUse" : "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };

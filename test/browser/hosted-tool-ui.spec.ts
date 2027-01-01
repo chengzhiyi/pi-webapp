@@ -55,7 +55,10 @@ test("native Chinese editing and repeated enable/dispose leave no host dialogs o
   test.skip(!process.env.HOSTED_TOOL_UI_TGZ, "Explicit UI-capable published archive required");
   test.setTimeout(100_000);
   const consoleErrors: string[] = [];
-  page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  // The pinned published Excalidraw bundle registers a window "unload" listener;
+  // the Chromium shipped with Playwright 1.65+ blocks unload by default and reports it as a console error.
+  const chromiumUnloadDeprecation = "Permissions policy violation: unload is not allowed in this document.";
+  page.on("console", message => { if (message.type() === "error" && message.text() !== chromiumUnloadDeprecation) consoleErrors.push(message.text()); });
   // Observe host listeners only; every iframe has its own document and realm.
   await page.addInitScript(() => {
     const add = document.addEventListener.bind(document), remove = document.removeEventListener.bind(document);
@@ -154,7 +157,7 @@ test("independent cards/editors retain dirty views when close, uninstall and upd
     if (await collapse.isVisible()) await collapse.click();
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     const manager = page.locator("[data-hosted-management]");
-    await manager.getByRole("button", { name: "Excalidraw (Official)", exact: true }).click();
+    await manager.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await manager.getByRole("button", { name: "Uninstall", exact: true }).click();
     const uninstall = page.getByRole("dialog", { name: "Uninstall Excalidraw?", exact: true });
     await expect(uninstall).toContainText("failed save stops uninstallation");
@@ -191,7 +194,13 @@ test("independent cards/editors retain dirty views when close, uninstall and upd
     expect((await h.action("get", { id: second.id })).scene.elements).toEqual(saved.elements);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(h.errors).toEqual([]); expect(h.external).toEqual([]);
-  } finally { failSync = false; await h.close(); }
+  } catch (error) {
+    failSync = false;
+    // The harness attaches shutdown failures; don't let one replace the original assertion.
+    await h.close().catch(() => {});
+    throw error;
+  }
+  await h.close();
 });
 
 test("legacy published iframe keeps its own tool chrome and editor without host UI negotiation", async ({ page }, info) => {

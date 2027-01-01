@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { ensureSidebarVisible } from "../helpers/mobile-sidebar.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,12 +7,15 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { integrationFixture } from "../helpers/hosted-integration-fixture.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
+// Excalidraw fixtures: the mocked registry answers every lookup with an Excalidraw release.
+const EXCALIDRAW_ONLY = OFFICIAL_PLUGINS.filter(plugin => plugin.id === "@chengzhiyi/pi-excalidraw");
 
 const id = "@chengzhiyi/pi-excalidraw";
 /** A second local test release of identical payload, NOT a published upstream version. */
@@ -41,9 +45,9 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
   const bytes = await readFile(process.env.HOSTED_EXCALIDRAW_TGZ!);
   let selected = localRelease(bytes, "0.1.0"), version = "0.1.0", downloads = 0, bridge: Bridge | undefined, sessions!: WorkspaceSessions;
   const workerEntry = join(root, "worker.mjs");
-  await build({ entryPoints: [new URL("../../src/host/server/plugins/hosted/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
   const scope = (cwd: string, sessionId: string) => ({ cwd, sessionId, workspaceId: "workspace" });
-  const integration = new HostedPluginIntegration({ root: join(root, "hosted"), workerEntry, hostVersion: "0.1.29", ownerId: "local-test-principal",
+  const integration = new HostedPluginIntegration({ catalog: EXCALIDRAW_ONLY, root: join(root, "hosted"), workerEntry, hostVersion: "0.1.29", ownerId: "local-test-principal",
     resolveSession: sessionId => { const retained = sessions?.hostedScope(sessionId); return retained ? scope(retained.cwd, sessionId) : null; },
     changed: () => bridge?.publish({ type: "hosted_plugins_changed" }),
     fetch: (async (url: string | URL | Request) => {
@@ -73,17 +77,22 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
   const showManager = async () => {
     const collapse = page.getByRole("button", { name: "Collapse right sidebar", exact: true });
     if (width < 767 && await collapse.isVisible()) await collapse.click();
+    await ensureSidebarVisible(page);
     await page.getByRole("button", { name: "Plugins", exact: true }).click();
     await expect(manager).toBeVisible();
-    const open = manager.getByRole("button", { name: "Excalidraw (Official)", exact: true });
-    if (await open.isVisible()) await open.click();
+    const open = manager.getByRole("button", { name: "Excalidraw", exact: true });
+    if (!(await open.isVisible())) {
+      await page.getByRole("tab", { name: "Discover", exact: true }).click();
+      await expect(open).toBeVisible();
+    }
+    await open.click();
   };
   let primaryError: unknown;
   try {
     await page.goto(bridge.url);
     const bootId = await page.evaluate(() => { const value = crypto.randomUUID(); (window as any).__hostedTestBoot = value; return value; });
     await showManager(); await expect(manager).toContainText("Not installed"); expect(downloads).toBe(0);
-    expect(requests.filter(url => /\/hosted-plugins\/|Excalifont|Virgil|Xiaolai|mermaid/i.test(url))).toEqual([]);
+    expect(requests.filter(url => /\/hosted-plugins\/(?!discover(?:\?|$))|Excalifont|Virgil|Xiaolai|mermaid/i.test(url))).toEqual([]);
     expect(retained.getAllTools().some(tool => /^(diagram_|excalidraw_)/.test(tool.name))).toBe(false);
     await manager.getByRole("button", { name: "Download", exact: true }).click();
     await expect(manager).toContainText("Installed · Disabled"); expect(downloads).toBe(1);
@@ -93,6 +102,7 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
     const model = retained.modelRuntime.getModels("openai")[0]!;
     await retained.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network"); await retained.setModel(model);
     let stage = 0;
+    integration.adapter.activatePluginTools(sessionId, id);
     const drawing = { title: "中文热插拔", elements: JSON.stringify([{ type: "rectangle", id: "box", x: 0, y: 0, width: 200, height: 100, label: { text: "中文热插拔" } }]) };
     retained.agent.streamFunction = async model => {
       const first = stage++ === 0;
@@ -155,11 +165,22 @@ for (const width of [1440, 390]) test(`real hosted archive + complete host UI + 
       const expandRight = page.getByRole("button", { name: "Expand right sidebar", exact: true });
       if (await expandRight.isVisible()) await expandRight.click();
       // The host refuses to close a view with an action in flight ("View action still
-      // in flight"); close only once every view has settled, as a user would retry.
-      await expect.poll(() => [...(integration as any).views.values()].every((coordinator: any) => [...coordinator.views.values()].every((view: any) => !view.activeActions && !view.busy)), { timeout: 10_000 }).toBe(true);
-      await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
-      await page.locator(`[data-dockkit-tab-close="${tabId}"]`).click();
-      await expect(page.locator('iframe[title="Excalidraw editor"]')).toHaveCount(0);
+      // in flight"); returning to the session triggers an async visibility update in the
+      // editor, so retry closing once views settle, as a user would.
+      const editorFrame = page.locator('iframe[title="Excalidraw editor"]');
+      await expect.poll(async () => {
+        if (await editorFrame.count() === 0) return true;
+        const idle = [...(integration as any).views.values()].every((coordinator: any) => [...coordinator.views.values()].every((view: any) => !view.activeActions && !view.busy));
+        if (!idle) return false;
+        const closeBtn = page.locator(`[data-dockkit-tab-close="${tabId}"]`);
+        if (await closeBtn.count()) {
+          await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
+          await closeBtn.click();
+          await editorFrame.waitFor({ state: "detached", timeout: 1_500 }).catch(() => {});
+        }
+        return await editorFrame.count() === 0;
+      }, { timeout: 10_000 }).toBe(true);
+      await expect(editorFrame).toHaveCount(0);
       // The retained controller/tool realms acknowledge the normal switch barrier.
       await showManager();
       await manager.getByRole("button", { name: "Apply pending update", exact: true }).click();

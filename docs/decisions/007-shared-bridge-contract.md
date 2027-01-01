@@ -1,3 +1,11 @@
+---
+id: adr-007-shared-bridge-contract
+title: "ADR-007: Shared Browser Bridge Contract"
+layer: architecture
+triggers: [adr, bridge, contract, transport]
+updated: "2026-12-26"
+status: active
+---
 # ADR-007: Shared browser bridge contract
 
 Status: Accepted

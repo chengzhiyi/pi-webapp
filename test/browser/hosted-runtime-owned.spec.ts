@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { HostedPluginIntegration } from "../../src/host/server/plugins/hosted/integration.ts";
-import { HostedStateBroker } from "../../src/host/server/plugins/hosted/state-broker.ts";
-import { startBridge, type Bridge } from "../../src/host/server/transport/bridge.ts";
+import { HostedPluginIntegration } from "../../src/server/plugins/hosted/lifecycle/integration.ts";
+import { HostedStateBroker } from "../../src/server/plugins/hosted/state/state-broker.ts";
+import { startBridge, type Bridge } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 import { hostedId as id, integrationFixture, integrity } from "../helpers/hosted-integration-fixture.ts";
@@ -31,7 +31,7 @@ for (const locale of ["zh", "en"] as const) test(`retained runtime lock is unava
     await page.getByRole("button", { name: locale === "zh" ? "插件" : "Plugins", exact: true }).click();
     const panel = page.locator("[data-hosted-management]");
     await expect(panel).toContainText(locale === "zh" ? "运行时不可用" : "Runtime unavailable");
-    await panel.getByRole("button", { name: locale === "zh" ? "Excalidraw（官方）" : "Excalidraw (Official)", exact: true }).click();
+    await panel.getByRole("button", { name: "Excalidraw", exact: true }).click();
     await expect(panel.getByRole("alert")).toContainText(locale === "zh" ? "重新安装不会清除此锁" : "reinstalling does not clear the lock");
     await panel.getByRole("button", { name: locale === "zh" ? "卸载" : "Uninstall", exact: true }).click();
     await page.getByRole("dialog", { name: locale === "zh" ? "卸载 Excalidraw？" : "Uninstall Excalidraw?", exact: true }).getByRole("button", { name: locale === "zh" ? "卸载" : "Uninstall", exact: true }).click();
@@ -42,5 +42,7 @@ for (const locale of ["zh", "en"] as const) test(`retained runtime lock is unava
     assert.equal(await readFile(lock, "utf8"), bytes);
     assert.deepEqual(await broker.active(), before);
     await page.screenshot({ path: info.outputPath(`runtime-owned-${locale}.png`), fullPage: true });
-  } finally { await page.close(); await bridge?.close(); await integration.shutdown(); await rm(root, { recursive: true, force: true }); }
+  } finally { await page.close(); await bridge?.close(); await integration.shutdown();
+    // A request still settling after shutdown can add a storage file under packages/ mid-delete (ENOTEMPTY); rm retries that.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

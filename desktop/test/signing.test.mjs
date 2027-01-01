@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { inspectMacAppSignature, validateSigningManifest } from "../../scripts/desktop-signing.mjs";
+import { inspectMacAppSignature, validateSigningManifest } from "../../scripts/desktop/desktop-signing.mjs";
 
 const adhoc = "Signature=adhoc\nTeamIdentifier=not set\nSealed Resources version=2 rules=13 files=42\n";
 const publisher = "Authority=Developer ID Application: Example (ABCDEFGHIJ)\nTeamIdentifier=ABCDEFGHIJ\nSealed Resources version=2 rules=13 files=42\n";
@@ -16,6 +16,20 @@ test("test packaging explicitly selects ad-hoc, but never overrides an explicit 
   assert.equal(load("Developer ID Application: Example (ABCDEFGHIJ)").identity, "Developer ID Application: Example (ABCDEFGHIJ)");
   assert.equal(load("").strictVerify, true);
   assert.equal(load("").hardenedRuntime, true);
+  assert.equal(load("").entitlements, "desktop/entitlements.mac.plist");
+  assert.equal(load("").entitlementsInherit, "desktop/entitlements.mac.plist");
+});
+
+test("macOS hardened runtime entitlements include audio-input for main app and helper AudioService", async () => {
+  const plist = await readFile(new URL("../entitlements.mac.plist", import.meta.url), "utf8");
+  for (const key of [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.device.audio-input",
+  ]) {
+    assert.match(plist, new RegExp(`<key>${key.replaceAll(".", "\\.")}</key>\\s*<true/>`), `missing entitlement ${key}`);
+  }
 });
 
 test("signature gate deep/strict-verifies the app before inspecting its resource seal and identity", async () => {
@@ -48,10 +62,10 @@ test("ad-hoc never becomes publisher authenticated in release metadata", () => {
 });
 
 test("packaging gate is read-only and the wrapper retains no-publish/no-certificate-discovery behavior", async () => {
-  const gate = await readFile(new URL("../../scripts/desktop-signing.mjs", import.meta.url), "utf8");
+  const gate = await readFile(new URL("../../scripts/desktop/desktop-signing.mjs", import.meta.url), "utf8");
   assert.ok(!gate.includes("xattr"));
   assert.ok(!gate.includes('"--force"'));
-  const wrapper = await readFile(new URL("../../scripts/package-desktop.mjs", import.meta.url), "utf8");
+  const wrapper = await readFile(new URL("../../scripts/desktop/package-desktop.mjs", import.meta.url), "utf8");
   assert.match(wrapper, /"--publish", "never"/);
   assert.match(wrapper, /CSC_IDENTITY_AUTO_DISCOVERY: "false"/);
   assert.match(wrapper, /await inspectMacAppSignature\(app\)/);

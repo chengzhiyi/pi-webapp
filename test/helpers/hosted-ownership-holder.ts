@@ -1,4 +1,4 @@
-import { acquireStorageOwnership } from "../../src/host/server/plugins/hosted/storage.ts";
+import { acquireStorageOwnership } from "../../src/server/plugins/hosted/state/storage.ts";
 
 const [root, name] = process.argv.slice(2);
 if (!root || (name !== "runtime" && name !== "transaction")) throw new Error("fixture arguments required");

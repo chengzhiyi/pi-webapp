@@ -1,0 +1,161 @@
+/* Visual surfaces for SVG, Mermaid, and HTML code-block previews.
+   Follows docs/agent-knowledge/design/README.md: borderless tonal hierarchy,
+   semantic design tokens only, zero hard 1px borders. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+  padding: 16px 20px 20px;
+  background: var(--dsl-code-block-background, var(--dsw-alias-markdown-code-block));
+  border-bottom-left-radius: var(--dsl-code-block-border-radius, var(--dsw-radius-lg));
+  border-bottom-right-radius: var(--dsl-code-block-border-radius, var(--dsw-radius-lg));
+}
+
+.svgSurface {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+}
+
+.svgSurfaceLight {
+  background: #ffffff;
+}
+
+.imageTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.imageTrigger:focus-visible {
+  outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.graphic {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.statusText {
+  padding: 20px 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font: 12px/18px var(--dsw-font-family);
+}
+
+.errorBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  color: var(--dsw-alias-state-error, #cf222e);
+  background: var(--dsw-alias-interactive-bg-hover);
+  font: 12px/18px var(--dsw-font-family);
+}
+
+.errorText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.htmlWrap {
+  padding: 0 12px 12px;
+  background: var(--dsl-code-block-background, var(--dsw-alias-markdown-code-block));
+  border-bottom-left-radius: var(--dsl-code-block-border-radius, var(--dsw-radius-lg));
+  border-bottom-right-radius: var(--dsl-code-block-border-radius, var(--dsw-radius-lg));
+}
+
+.htmlFrame {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+}
+
+.modalMask {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.56);
+}
+
+.modalPanel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, calc(100vw - 56px));
+  height: min(82vh, 840px);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.28);
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-secondary);
+  font: 12px/18px var(--dsw-font-family);
+}
+
+.modalClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.modalClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.modalFrame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--dsw-alias-bg-base);
+}

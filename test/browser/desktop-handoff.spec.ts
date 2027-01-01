@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
 for (const build of [12,14]) test.describe(`desktop build ${build}`,()=>{

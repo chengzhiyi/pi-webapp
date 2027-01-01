@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { startBridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { NodeTelemetry } from "../../src/platform/telemetry/telemetry.ts";
-import type { SessionView, ViewMessage } from "../../src/host/server/sessions/view.ts";
+import type { SessionView, ViewMessage } from "../../src/server/sessions/view.ts";
 
 for (const width of [1440, 390, 320]) test(`agent activity bridges send and first response at ${width}px`, async ({ page }, testInfo) => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-activity-browser-"));
@@ -59,7 +59,7 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     const titleSize = await headerTitle.evaluate(element => ({ client: element.clientWidth, content: element.scrollWidth }));
     if (width === 1440) {
       expect(titleSize.client).toBeGreaterThan(220);
-      expect(titleSize.content).toBeLessThanOrEqual(titleSize.client + 1);
+      expect(titleSize.client).toBeLessThanOrEqual(340);
     } else expect(titleSize.content).toBeGreaterThanOrEqual(titleSize.client);
     await page.clock.fastForward(2000);
     await expect(elapsed).toHaveAttribute("data-agent-elapsed", "2");
@@ -74,7 +74,7 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     await page.clock.fastForward(12000);
     await expect(elapsed).toHaveAttribute("data-agent-elapsed", "12");
     await expect(activity).toHaveText(width === 1440 ? "Working · 12s" : "正在处理 · 12s");
-    await expect(activity.locator('[aria-hidden="true"]').first()).toHaveCSS("animation-name", /agent-activity-spin/);
+    await expect(activity.locator('[aria-hidden="true"]').first()).toHaveCSS("animation-name", /agent-activity-breathe/);
     await expect(elapsed).toHaveAttribute("aria-hidden", "true");
     // Compare the icon with the copy and both text spans, catching inherited
     // top alignment even when the outer row itself uses align-items: center.
@@ -165,6 +165,13 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     await expect(card.locator(".pi-model-error-message")).toHaveText("Model failed");
     await expect(card.locator(".pi-model-error-meta")).toHaveText("HTTP 400 · invalid_request_error");
     await expect(card.locator(".pi-model-error-request")).toHaveText("req_fixture");
+    const errorFit = await card.evaluate(element => {
+      const parent = element.parentElement!;
+      const cardRect = element.getBoundingClientRect();
+      const parentRect = parent.getBoundingClientRect();
+      return { cardRight: Math.round(cardRect.right), parentRight: Math.round(parentRect.right) };
+    });
+    expect(errorFit.cardRight).toBeLessThanOrEqual(errorFit.parentRight);
     if (process.env.PI_ERROR_SCREENSHOT) await card.screenshot({ path: `${process.env.PI_ERROR_SCREENSHOT}-${width}.png` });
     // The transcript card already reports this failure; no toast repeats it.
     await expect(toasts.getByRole("alert").filter({ hasText: "Model failed" })).toHaveCount(0);

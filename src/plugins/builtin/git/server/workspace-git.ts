@@ -13,21 +13,12 @@ function workspaceRelative(scope: string, path: string): string | undefined {
   return path.startsWith(scope) ? path.slice(scope.length) || undefined : undefined;
 }
 
-export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitStatus> {
-  const repository = await gitRepository(cwd);
-  if (repository.kind !== "repository") return repository;
-  const { root, scope } = repository;
-  const output = await git(repository.cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--", "."]);
-  const status: Extract<WorkspaceGitStatus, { kind: "repository" }> = {
-    kind: "repository", root, scope, branch: null, head: null, upstream: null, ahead: null, behind: null, entries: [], truncated: false,
-  };
+function parseStatusEntries(output: string, scope: string, maxFiles = MAX_FILES): { entries: GitFileChange[]; truncated: boolean } {
+  const entries: GitFileChange[] = [];
+  let truncated = false;
   const records = output.split("\0");
   for (let index = 0; index < records.length; index++) {
     const record = records[index]!;
-    if (record.startsWith("# branch.oid ")) { const value = record.slice(13); status.head = value === "(initial)" ? null : value; continue; }
-    if (record.startsWith("# branch.head ")) { const value = record.slice(14); status.branch = value === "(detached)" ? null : value; continue; }
-    if (record.startsWith("# branch.upstream ")) { status.upstream = record.slice(18); continue; }
-    if (record.startsWith("# branch.ab ")) { const match = record.match(/\+(\d+) -(\d+)/); if (match) { status.ahead = Number(match[1]); status.behind = Number(match[2]); } continue; }
     const type = record[0];
     if (!["1", "2", "u", "?"].includes(type ?? "")) continue;
     // Split only the fixed metadata fields: spaces and newlines in filenames are literal with -z.
@@ -37,7 +28,7 @@ export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitStatu
     const path = workspaceRelative(scope, record.slice(start));
     const original = type === "2" ? records[++index] : undefined;
     if (!path) continue;
-    if (status.entries.length === MAX_FILES) { status.truncated = true; continue; }
+    if (entries.length === maxFiles) { truncated = true; continue; }
     const metadata = record.slice(0, start).split(" ");
     const change: GitFileChange = {
       path, index: type === "?" ? "?" : metadata[1]![0]!, worktree: type === "?" ? "?" : metadata[1]![1]!,
@@ -45,18 +36,47 @@ export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitStatu
     };
     const originalPath = original === undefined ? undefined : workspaceRelative(scope, original);
     if (originalPath) change.originalPath = originalPath;
-    status.entries.push(change);
+    entries.push(change);
   }
+  return { entries, truncated };
+}
+
+export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitStatus> {
+  const repository = await gitRepository(cwd);
+  if (repository.kind !== "repository") return repository;
+  const { root, scope } = repository;
+  const output = await git(repository.cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--", "."]);
+  const status: Extract<WorkspaceGitStatus, { kind: "repository" }> = {
+    kind: "repository", root, scope, branch: null, head: null, upstream: null, ahead: null, behind: null, entries: [], truncated: false,
+  };
+  const records = output.split("\0");
+  for (const record of records) {
+    if (record.startsWith("# branch.oid ")) { const value = record.slice(13); status.head = value === "(initial)" ? null : value; }
+    else if (record.startsWith("# branch.head ")) { const value = record.slice(14); status.branch = value === "(detached)" ? null : value; }
+    else if (record.startsWith("# branch.upstream ")) { status.upstream = record.slice(18); }
+    else if (record.startsWith("# branch.ab ")) { const match = record.match(/\+(\d+) -(\d+)/); if (match) { status.ahead = Number(match[1]); status.behind = Number(match[2]); } }
+    else if (!record.startsWith("# ")) break;
+  }
+  const parsed = parseStatusEntries(output, scope);
+  status.entries = parsed.entries;
+  status.truncated = parsed.truncated;
   return status;
 }
 
 export async function workspaceGitDiff(cwd: string, path: string, area: GitDiffArea): Promise<WorkspaceGitDiff> {
   validateGitPath(path);
   if (!["staged", "unstaged", "untracked"].includes(area)) throw new WorkspaceGitError("Git 差异范围无效");
-  const status = await workspaceGitStatus(cwd);
-  if (status.kind !== "repository") throw new WorkspaceGitError("当前工作区没有可读取的 Git 仓库", 404);
+  const repository = await gitRepository(cwd);
+  if (repository.kind !== "repository") throw new WorkspaceGitError("当前工作区没有可读取的 Git 仓库", 404);
+  // Staged diffs need rename detection across tracked files without scanning untracked files;
+  // unstaged/untracked diffs only need status for the single requested path.
+  const statusArgs = area === "staged"
+    ? ["status", "--porcelain=v2", "-z", "--untracked-files=no", "--", "."]
+    : ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path];
+  const output = await git(repository.cwd, statusArgs);
+  const { entries } = parseStatusEntries(output, repository.scope, Number.POSITIVE_INFINITY);
   const meta = { path, area };
-  const change = status.entries.find(entry => entry.path === path);
+  const change = entries.find(entry => entry.path === path);
   if (!change) return { ...meta, kind: "empty" };
   if (change.conflict) return { ...meta, kind: "conflict" };
   if (change.submodule) return { ...meta, kind: "submodule" };

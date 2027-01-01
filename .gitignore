@@ -2,11 +2,13 @@ node_modules/
 .idea/
 .DS_Store
 coverage/
-/docs/.vitepress/cache/
+/website/.vitepress/cache/
+.diagnostics-maps/
 .sentry-artifacts/
 playwright-report/
 test-results/
 dist/
+desktop/dist/
 .env
 .env.*
 !.env.example
@@ -19,4 +21,5 @@ dist/
 /desktop-release/
 
 # A symlinked node_modules is not matched by "node_modules/".
-/docs/node_modules
+/website/node_modules
+.pi/cache/

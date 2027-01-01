@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GitPatch } from "../contract/workspace-git.ts";
-import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconRefreshOutlineRegular } from "../../../../../web/src/ui/shared/primitives/icons/index.tsx";
-import { localize as t } from "../../../../../web/src/ui/locale/preference.ts";
+import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconRefreshOutlineRegular } from "#ui/shared/primitives/icons/index.tsx";
+import { localize as t } from "#ui/locale/preference.ts";
 import { previewGitPatch, type GitPatchNotice } from "./git-patch.ts";
-import filesCss from "../../../../../web/src/ui/workbench/WorkspacePanel.module.css";
+import filesCss from "#ui/workbench/WorkspacePanel.module.css";
 import css from "./workspace-git.module.css";
 
 /** Shared rendering for mutable workspace diffs and immutable commit comparisons. */

@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { DesktopBackend, externalAddress, localAddress, runtimeEnvironment, sameDocument } from "../backend.mjs";
+import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { allowMainWindowRedirect, backendIdentity, DesktopBackend, externalAddress, formatStopCommand, localAddress, parseSystemProxyRule, resolveSystemProxyEnv, runtimeEnvironment, sameDocument } from "../src/app/backend.mjs";
+import { setDesktopLocale } from "../src/app/locale.mjs";
 
 const token = "a".repeat(32);
 const address = `http://127.0.0.1:12345/#${token}`;
@@ -44,6 +47,14 @@ test("navigation stays in the UI document and external links are protocol-allowl
   assert.equal(externalAddress("https://example.com/login?code=example"), "https://example.com/login?code=example");
   for (const value of ["file:///tmp/app", "javascript:alert(1)", "shell:open", "vscode://x", "https://user:secret@example.com/", "garbage"]) {
     assert.equal(externalAddress(value), null);
+  }
+  assert.equal(allowMainWindowRedirect(address, address, true), true);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo", address, true), false);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo", address, undefined), false);
+  assert.equal(allowMainWindowRedirect("http://127.0.0.1:24568/projects/demo?piAppearanceParent=http%3A%2F%2F127.0.0.1%3A12345", address, false), true);
+  for (const value of ["https://127.0.0.1:24568/projects/demo", "http://127.0.0.1/no-port", "http://localhost:24568/projects/demo",
+    "http://user@127.0.0.1:24568/projects/demo", "https://evil.test/", "file:///tmp/x", "garbage"]) {
+    assert.equal(allowMainWindowRedirect(value, address, false), false);
   }
 });
 
@@ -262,4 +273,233 @@ test("an unreadable startup state during a pending stop is not proof the owner e
     await stopped;
     assert.equal(result, "stopped");
   } finally { backend.owned = false; }
+});
+
+test("health failures say whether the backend timed out or was unreachable, and which backend it was", async t => {
+  const backend = await fixture(t);
+  await save(backend, { ...state, cwd: "/Users/me/pi-webapp-spike-pencil" });
+  backend.fetchRequest = async () => { throw new DOMException(`The operation was aborted ${address}`, "TimeoutError"); };
+  for (const [locale, text] of [["zh", "5 秒内没有响应"], ["en", "did not answer its health check within 5 seconds"]]) {
+    setDesktopLocale(locale);
+    try {
+      await assert.rejects(backend.connect(), error => error.code === "health-failed" && error.reason === "timeout" && error.message.includes(text)
+        && !error.message.includes(token) && !error.browserUrl && !JSON.stringify(error.backend).includes(token)
+        && error.backend.version === pkg.version && error.backend.runtimeKind === "npm" && error.backend.pid === 123
+        && error.backend.cwd === "/Users/me/pi-webapp-spike-pencil" && error.backend.stoppable === true);
+    } finally { setDesktopLocale("zh"); }
+  }
+  // A stalled body hits the same 5s signal and is a timeout, not "invalid data".
+  backend.fetchRequest = async () => ({ ok: true, json: async () => { throw new DOMException("aborted", "TimeoutError"); } });
+  await assert.rejects(backend.connect(), { code: "health-failed", reason: "timeout" });
+
+  // A 503 io_stalled response from /api/update/version surfaces a distinct io-stalled health failure.
+  backend.fetchRequest = async () => ({
+    ok: false, status: 503,
+    headers: new Headers({ "content-type": "application/json; charset=utf-8" }),
+    json: async () => ({ error: "本地文件 I/O 无响应", code: "io_stalled", idle: true }),
+  });
+  for (const [locale, text] of [["zh", "文件 I/O 已无响应"], ["en", "stalled file I/O"]]) {
+    setDesktopLocale(locale);
+    try {
+      await assert.rejects(backend.connect(), error => error.code === "health-failed" && error.reason === "io-stalled"
+        && error.message.includes(text) && !error.message.includes(token) && error.backend?.stoppable === true);
+    } finally { setDesktopLocale("zh"); }
+  }
+  assert.equal(JSON.parse(await readFile(backend.statePath, "utf8")).pid, 123, "launcher.json is left untouched");
+  await assert.rejects(readFile(backend.stopPath), { code: "ENOENT" });
+
+  // A real closed loopback port is refused, never a timeout.
+  const server = createServer();
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise(resolve => server.close(resolve));
+  await save(backend, { ...state, url: `http://127.0.0.1:${port}/#${token}` });
+  backend.fetchRequest = fetch;
+  for (const [locale, text] of [["zh", "连接被拒绝或被关闭"], ["en", "the connection was refused or closed"]]) {
+    setDesktopLocale(locale);
+    try {
+      await assert.rejects(backend.connect(), error => error.reason === "unreachable" && error.message.includes(text) && !error.message.includes(token));
+    } finally { setDesktopLocale("zh"); }
+  }
+  await assert.rejects(readFile(backend.stopPath), { code: "ENOENT" });
+});
+
+test("backend identity only carries allow-listed launcher.json fields", () => {
+  assert.deepEqual(backendIdentity({ ...state, cwd: "/work/repo" }), { version: pkg.version, runtimeKind: "npm", pid: 123, cwd: "/work/repo", stoppable: true });
+  assert.equal(backendIdentity({ pid: 9, launcherVersion: "0.1.52" }).version, "0.1.52");
+  const hostile = backendIdentity({ pid: -1, nonce: "", version: "1.0.0\nInstall now", runtimeKind: "<b>evil</b>", url: address,
+    cwd: `/tmp/${token}` });
+  assert.deepEqual(hostile, { version: "未知", runtimeKind: "未知", pid: undefined, cwd: undefined, stoppable: false });
+  for (const cwd of ["relative/path", "/tmp/a\u202eb", "/tmp/a\nb", `/${"x".repeat(400)}`, 42]) assert.equal(backendIdentity({ cwd }).cwd, undefined);
+  assert.equal(backendIdentity({ cwd: "C:\\Users\\me\\repo" }).cwd, "C:\\Users\\me\\repo");
+  assert.equal(backendIdentity(null), undefined);
+});
+
+test("the copyable stop command is quoted for its shell and targets the same agent directory", { skip: process.platform === "win32" }, async t => {
+  assert.equal(formatStopCommand({ node: "/A/node", launcher: "/A/pi.mjs", agentDir: "/home/me/.pi/agent", home: "/home/me", platform: "darwin" }),
+    "'/A/node' '/A/pi.mjs' stop");
+  assert.equal(formatStopCommand({ node: "/A/node", launcher: "/it's/pi.mjs", agentDir: "/agent dir", force: true, home: "/home/me", platform: "linux" }),
+    "PI_CODING_AGENT_DIR='/agent dir' '/A/node' '/it'\\''s/pi.mjs' stop --force");
+  assert.equal(formatStopCommand({ node: "C:\\pi\\node.exe", launcher: "C:\\pi\\it's.mjs", agentDir: "D:\\agent", home: "C:\\Users\\me", platform: "win32" }),
+    "$env:PI_CODING_AGENT_DIR='D:\\agent'; & 'C:\\pi\\node.exe' 'C:\\pi\\it''s.mjs' stop");
+  // Run the exact text through a real shell (paths with spaces and CJK) against an empty agent dir.
+  const backend = await fixture(t);
+  const command = backend.stopCommand();
+  assert.ok(command.startsWith("PI_CODING_AGENT_DIR="));
+  const result = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", env: { PATH: process.env.PATH, PI_WEB_SENTRY_ENABLED: "false" } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /pi-webapp 未运行/);
+});
+
+test("stopExternal validates the exact PID before invoking bundled stop and rejects replacements", async t => {
+  const spawns = [];
+  const backend = await fixture(t, {
+    spawnProcess: (...args) => {
+      spawns.push(args);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    },
+  });
+  // No live state -> no-op.
+  assert.equal(await backend.stopExternal({ pid: 123 }), false);
+  assert.equal(spawns.length, 0);
+
+  // Replacement PID -> refuses without spawning.
+  await save(backend, { ...state, pid: 999 });
+  await assert.rejects(backend.stopExternal({ pid: 123 }), /已变化/);
+  assert.equal(spawns.length, 0);
+
+  // Exact matching PID -> invokes bundled launcher with stop --force directly for io-stalled or force: true.
+  await save(backend, { ...state, pid: 123 });
+  assert.equal(await backend.stopExternal({ pid: 123, force: true }), true);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0][0], process.execPath);
+  assert.deepEqual(spawns[0][1], [backend.bundled.launcher, "stop", "--force"]);
+
+  assert.equal(await backend.stopExternal({ pid: 123, reason: "io-stalled" }), true);
+  assert.equal(spawns.length, 2);
+  assert.deepEqual(spawns[1][1], [backend.bundled.launcher, "stop", "--force"]);
+
+  // Timeout with no prior stop marker tries short graceful stop first, then escalates to stop --force.
+  assert.equal(await backend.stopExternal({ pid: 123, reason: "timeout", gracefulTimeoutMs: 120 }), true);
+  assert.equal(spawns.length, 3);
+  assert.deepEqual(spawns[2][1], [backend.bundled.launcher, "stop", "--force"]);
+  assert.equal((await readFile(backend.stopPath, "utf8")).trim(), state.nonce);
+
+  // Dead PID cleans up stale launcher.json and launcher.stop without spawning.
+  backend.isAlive = () => false;
+  assert.equal(await backend.stopExternal({ pid: 123 }), false);
+  assert.equal(await backend.readState(), null);
+  await assert.rejects(readFile(backend.stopPath), { code: "ENOENT" });
+  assert.equal(spawns.length, 3);
+});
+
+test("checkIdleForQuit returns true only for owned backends reporting idle with at most one subscriber", async t => {
+  const backend = await fixture(t);
+  backend.state = state;
+  backend.owned = true;
+  backend.fetchRequest = async url => {
+    assert.equal(url, "http://127.0.0.1:12345/api/runtime/activity");
+    return { ok: true, json: async () => ({ idle: true, subscriberCount: 1 }) };
+  };
+  assert.equal(await backend.checkIdleForQuit(), true);
+
+  backend.fetchRequest = async () => ({ ok: true, json: async () => ({ idle: true, subscriberCount: 2 }) });
+  assert.equal(await backend.checkIdleForQuit(), false, "extra browser tab must block silent idle quit");
+
+  backend.fetchRequest = async () => ({ ok: true, json: async () => ({ idle: false, subscriberCount: 1 }) });
+  assert.equal(await backend.checkIdleForQuit(), false);
+
+  backend.fetchRequest = async () => ({ ok: false, status: 404, body: { cancel: async () => {} } });
+  assert.equal(await backend.checkIdleForQuit(), false);
+
+  backend.owned = false;
+  backend.fetchRequest = async () => { throw new Error("must not probe unowned backend"); };
+  assert.equal(await backend.checkIdleForQuit(), false);
+});
+
+test("parseSystemProxyRule and resolveSystemProxyEnv adopt OS HTTP(S) proxy only when env vars are absent", async () => {
+  assert.equal(parseSystemProxyRule("DIRECT"), null);
+  assert.equal(parseSystemProxyRule("SOCKS5 127.0.0.1:1080; DIRECT"), null);
+  assert.equal(parseSystemProxyRule("PROXY 127.0.0.1:8088; DIRECT"), "http://127.0.0.1:8088");
+  assert.equal(parseSystemProxyRule("SOCKS5 127.0.0.1:1080; HTTPS proxy.corp.internal:443"), "https://proxy.corp.internal");
+
+  // Respects user-explicit proxy env vars without calling resolver.
+  let called = false;
+  assert.deepEqual(
+    await resolveSystemProxyEnv({ HTTPS_PROXY: "http://127.0.0.1:9999" }, async () => { called = true; return "PROXY 127.0.0.1:8088"; }),
+    {},
+  );
+  assert.equal(called, false);
+
+  // Injects HTTP_PROXY, HTTPS_PROXY, and default NO_PROXY when absent.
+  assert.deepEqual(
+    await resolveSystemProxyEnv({}, async () => "PROXY 127.0.0.1:8088; DIRECT"),
+    { HTTP_PROXY: "http://127.0.0.1:8088", HTTPS_PROXY: "http://127.0.0.1:8088", NO_PROXY: "localhost,127.0.0.1,::1" },
+  );
+
+  // Preserves existing NO_PROXY if present.
+  assert.deepEqual(
+    await resolveSystemProxyEnv({ NO_PROXY: "127.0.0.1,.internal" }, async () => "PROXY 127.0.0.1:8088"),
+    { HTTP_PROXY: "http://127.0.0.1:8088", HTTPS_PROXY: "http://127.0.0.1:8088" },
+  );
+
+  // Gracefully returns empty on timeout or resolver error.
+  assert.deepEqual(await resolveSystemProxyEnv({}, async () => { throw new Error("boom"); }), {});
+  assert.deepEqual(await resolveSystemProxyEnv({}, () => new Promise(() => {}), { timeoutMs: 25 }), {});
+
+  // runtimeEnvironment strips inherited IPC channel variables.
+  const stripped = runtimeEnvironment(
+    { PATH: "p", NODE_CHANNEL_FD: "3", NODE_CHANNEL_SERIALIZATION_MODE: "json" },
+    { node: "/runtime/bin/node", npmCli: "/runtime/npm-cli.js", piCli: "/runtime/pi-cli.js" },
+  );
+  assert.equal(stripped.NODE_CHANNEL_FD, undefined);
+  assert.equal(stripped.NODE_CHANNEL_SERIALIZATION_MODE, undefined);
+});
+
+test("launcher logs startup failure stage and sanitized stderr tail without inheriting NODE_CHANNEL_FD", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-startup-diag-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fakePi = join(dir, "fake-pi.mjs");
+  await writeFile(
+    fakePi,
+    [
+      'console.error("leaked_channel=" + String(process.env.NODE_CHANNEL_FD ?? "none"));',
+      'console.error("failing URL http://127.0.0.1:9999/#secretToken12345678901234567890");',
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  const launcher = fileURLToPath(new URL("../../bin/pi-webapp.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [launcher, "__serve", process.execPath],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PI_CODING_AGENT_DIR: dir,
+        PI_WEBAPP_PI_CLI: fakePi,
+        NODE_CHANNEL_FD: "3",
+        NODE_CHANNEL_SERIALIZATION_MODE: "json",
+      },
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  assert.notEqual(result.status, 0);
+  const events = result.stderr
+    .split(/\r?\n/)
+    .map(line => { try { return JSON.parse(line); } catch { return null; } })
+    .filter(Boolean);
+  const failedEvent = events.find(ev => ev.event === "launcher_startup_failed");
+  assert.ok(failedEvent, `expected launcher_startup_failed event in stderr:\n${result.stderr}`);
+  assert.equal(failedEvent.stage, "waiting-command-list");
+  assert.equal(failedEvent.sawStdout, false);
+  assert.match(failedEvent.stderrTail, /leaked_channel=none/);
+  assert.doesNotMatch(failedEvent.stderrTail, /secretToken/);
+  assert.match(failedEvent.stderrTail, /\[URL\]/);
 });

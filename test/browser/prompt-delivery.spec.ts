@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { WorkspaceSessions } from "../../src/host/server/sessions/workspace-sessions.ts";
-import { startBridge, type Bridge, type BridgeHost } from "../../src/host/server/transport/bridge.ts";
+import { WorkspaceSessions } from "../../src/server/sessions/workspace-sessions.ts";
+import { startBridge, type Bridge, type BridgeHost } from "../../src/server/transport/bridge.ts";
 import { controlledReply } from "../helpers/controlled-reply.ts";
 
 for (const width of [1440, 390, 320]) test(`DSH send → queue → edit/delete/steer at ${width}px`, async ({ page }, testInfo) => {
@@ -73,7 +73,7 @@ for (const width of [1440, 390, 320]) test(`DSH send → queue → edit/delete/s
     await expect(send).toHaveCount(0);
     await editor.fill("Follow-up one");
     await expect(send).toBeEnabled();
-    await expect(pause).toHaveCSS("width", "28px");
+    await expect(pause).toHaveCSS("width", "34px");
     await send.click();
     await expect(editor).toHaveText("Follow-up one");
     await expect(page.getByRole("alert")).toContainText("Fixture send failed");

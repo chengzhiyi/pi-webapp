@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { OFFICIAL_PLUGINS } from "../../src/host/server/plugins/hosted/official-catalog.ts";
+import { OFFICIAL_PLUGINS } from "../../src/server/plugins/hosted/catalog/official-catalog.ts";
 export const hostedId = OFFICIAL_PLUGINS[0]!.id;
 export const integrity = (bytes: Buffer) => "sha512-" + createHash("sha512").update(bytes).digest("base64");
 export function integrationFixture(version = "0.1.0", badReadonly = false, hostRange = ">=0.1.0 <1.0.0") {

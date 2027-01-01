@@ -1,5 +1,7 @@
 import type { PluginEntry, WebInteraction } from "@chengzhiyi/pi-web-protocol";
+import type { FleetSnapshotView } from "./fleet.ts";
 import type { ErrorCorrelation } from "./telemetry.ts";
+import type { HostedSessionActivityEvent } from "./voice-companion.ts";
 
 /** Wire DTOs only: no Pi runtime objects, Node values or browser-owned File state. */
 export const SESSION_SCHEMA_VERSION = 1 as const;
@@ -18,18 +20,37 @@ export interface ViewUsage {
   reasoning?: number;
   totalTokens: number;
   cost: number;
+  /** Milliseconds from request start to first streamed content delta (includes network & queue). */
+  ttftMs?: number;
+  /** Milliseconds spent decoding tokens (first delta to message end; excludes tool execution). */
+  decodeMs?: number;
+}
+export interface SubagentNotice {
+  status: "completed" | "failed" | "cancelled" | "unknown";
+  description?: string;
+}
+export interface BranchSummaryNotice {
+  fromId: string;
 }
 export interface ViewMessage {
   id: string;
   role: "user" | "assistant" | "tool" | "notice";
   timestamp: string;
   blocks: ViewBlock[];
+  /** The blocks of a subagent notice are details for the trajectory, not chat text. */
+  subagentNotice?: SubagentNotice;
+  /** Present on a notice message projected from a Pi branch_summary session entry. */
+  branchSummary?: BranchSummaryNotice;
+  /** Provenance of a user-role message in a read-only subagent transcript. */
+  subagentInput?: "dispatch" | "steering";
   isError?: boolean;
   toolCallId?: string;
   toolName?: string;
   usage?: ViewUsage;
   model?: string;
   error?: string;
+  /** Transient live-stream rate estimate (tokens/sec), present only on active streaming snapshots. */
+  liveTokPerSec?: number;
 }
 /** Runtime delivery policy, not an interruption or a new concurrent run. */
 export type PromptDelivery = "steer" | "followUp";
@@ -74,13 +95,59 @@ export interface WorkspaceView {
   title: string;
   /** Computed availability, absent in older records. */
   available?: boolean;
+  /** Managed scratch workspace backing directory-free Quick Chats. */
+  scratch?: boolean;
 }
-export interface WorkspaceSessionView { id: string; workspaceId: string; path: string | null; name: string; modified: string; idle?: boolean }
+export interface SubagentSessionView {
+  parentSessionId: string | null;
+  agentId: string;
+  agentType: string;
+  dispatchCallId?: string;
+  description?: string;
+  status: SubagentNotice["status"] | "running";
+}
+export interface WorkspaceSessionView { id: string; workspaceId: string; path: string | null; name: string; modified: string; idle?: boolean; subagent?: SubagentSessionView }
 export interface WorkspaceListView { items: WorkspaceView[]; activeId: string | null; sessions: WorkspaceSessionView[] }
+export type SessionTreeEntryKind = "user" | "assistant" | "tool" | "branch_summary" | "compaction" | "custom" | "system";
+export interface SessionTreeNodeView {
+  id: string;
+  parentId: string | null;
+  kind: SessionTreeEntryKind;
+  timestamp: string;
+  text: string;
+  fullText?: string;
+  toolName?: string;
+  isError?: boolean;
+  label?: string;
+  labelTimestamp?: string;
+  settingsOnly?: boolean;
+  children: SessionTreeNodeView[];
+}
+export interface SessionTreeView {
+  sessionId: string;
+  currentLeafId: string | null;
+  canNavigate: boolean;
+  canNavigateReason?: string;
+  canAbortSummary?: boolean;
+  roots: SessionTreeNodeView[];
+}
+export interface SessionTreeNavigateRequest {
+  targetId: string;
+  summarize?: boolean;
+  customInstructions?: string;
+  replaceInstructions?: boolean;
+  label?: string;
+}
+export interface SessionTreeNavigateResult {
+  cancelled: boolean;
+  aborted?: boolean;
+  editorText?: string;
+  summaryEntryId?: string;
+}
 export interface DirectoryEntry { name: string; path: string; hidden: boolean }
-export interface DirectoryListing { path: string; home: string; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
+export interface DirectoryListing { path: string; home: string; separator: "/" | "\\"; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
 export type DirectoryPickerKind = "native" | "browse";
-export interface ModelOption { provider: string; id: string; name: string }
+export interface ModelOption { provider: string; providerName?: string; id: string; name: string }
 export interface CommandOption { name: string; description?: string }
 export interface AttachmentReceipt { id: string; name: string; bytes: number }
 
@@ -97,13 +164,19 @@ export interface ConfigChange { sessionId: string; kind: ConfigKind; scope: Conf
 export type UpdateChannel = "stable" | "alpha";
 export interface UpdateRequest { channel?: UpdateChannel; version?: string; allowDowngrade?: boolean; /** The user confirmed closing terminals / unconfirmed plugin views. */ force?: boolean }
 /** desktopShell identifies the shell that launched this backend, which may be shared by newer windows. */
-export interface UpdateStatus { current: string; latest: string | null; available: boolean; canRestart: boolean; channel?: UpdateChannel; downgrade?: boolean; reason?: string; requiresDesktopUpgrade?: boolean; desktopShell?: { version: string; build: string }; launcher?: { version: string; desktopShell: { version: string; build: string }; packageUpdates: boolean; releaseChannels: boolean; handoffProtocol: number }; launcherHandoff?: { supported: boolean; required: boolean }; recovery?: { version: string; phase: string; canCancel: boolean }; pluginWarnings?: Array<{ pluginId: string; message: string }>; lastFailure?: { version: string; message: string } }
+export interface UpdateStatus { current: string; latest: string | null; available: boolean; canRestart: boolean; channel?: UpdateChannel; downgrade?: boolean; reason?: string; updatesPaused?: boolean; requiresDesktopUpgrade?: boolean; desktopShell?: { version: string; build: string }; launcher?: { version: string; desktopShell: { version: string; build: string }; packageUpdates: boolean; releaseChannels: boolean; handoffProtocol: number }; launcherHandoff?: { supported: boolean; required: boolean }; recovery?: { version: string; phase: string; canCancel: boolean }; pluginWarnings?: Array<{ pluginId: string; message: string }>; lastFailure?: { version: string; message: string } }
 export type LoginMethod = "api_key" | "oauth";
 export interface ProviderView { id: string; name: string; configured: boolean; storedCredential: boolean; methods: LoginMethod[] }
 export interface ProviderModelFields { id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: Array<"text" | "image"> }
-export interface ProviderModelRow extends ProviderModelFields { source: "builtin" | "custom"; overridden: boolean }
+export interface ProviderModelRow extends ProviderModelFields { source: "builtin" | "custom"; overridden: boolean; enabled?: boolean }
 export interface ProviderModelsView { providerId: string; baseUrl?: string; models: ProviderModelRow[] }
-export type ProviderModelChange = { action: "save"; originalId?: string; model: ProviderModelFields } | { action: "remove"; id: string } | { action: "base_url"; baseUrl: string | null };
+export type ProviderModelChange =
+  | { action: "save"; originalId?: string; model: ProviderModelFields }
+  | { action: "remove"; id: string }
+  | { action: "base_url"; baseUrl: string | null }
+  | { action: "set_enabled"; id: string; enabled: boolean }
+  | { action: "set_all_enabled"; enabled: boolean }
+  | { action: "reset"; scope: "visibility" | "all" };
 export type CustomProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages";
 export interface CustomProviderInput { id: string; name: string; baseUrl: string; api: CustomProviderApi; modelId: string }
 export type LoginPrompt =
@@ -128,13 +201,69 @@ export interface LoginView {
 export interface WebPluginView { id: string; client: string; style?: string }
 export interface WebPluginCatalogView { plugins: WebPluginView[]; errors: string[] }
 
+export type SideChatMode = "chat" | "readonly";
+export interface SideChatView {
+  sideChatId: string;
+  parentSessionId: string;
+  cwd: string;
+  mode: SideChatMode;
+  includeParentContext: boolean;
+  parentMessageCount: number;
+  model: string | null;
+  thinkingLevel: string | null;
+  thinkingLevels: string[];
+  idle: boolean;
+  messages: ViewMessage[];
+  streaming?: ViewMessage | null;
+  error?: string;
+}
+
+export interface SessionSnapshotPatch {
+  schemaVersion: typeof SESSION_SCHEMA_VERSION;
+  sessionId: string;
+  /** Expected length of the client's current messages array before appending. */
+  baseMessageCount: number;
+  /** ID of the last message currently held by the client (null when baseMessageCount === 0). */
+  baseLastMessageId: string | null;
+  cwd: string;
+  name: string;
+  model: string | null;
+  thinkingLevel: string | null;
+  thinkingLevels: string[];
+  idle: boolean;
+  /** Increments on every agent run, distinguishing restarts within one chat. */
+  activityId?: number;
+  paused?: boolean;
+  /** Native SDK queue; pending prompts are not yet transcript messages. */
+  promptQueue?: PromptQueue;
+  /** Host-owned pending submissions remain editable until handed to Pi. */
+  queuedPrompts?: QueuedPrompt[];
+  /** TUI contexts expose only whether a native queue is pending. */
+  hasPendingPrompts?: boolean;
+  contextUsage: { tokens: number | null; contextWindow: number; percent: number | null } | null;
+  appendMessages: ViewMessage[];
+  /** Expected length of the client's current pluginEntries array when patching incrementally. */
+  basePluginEntryCount?: number;
+  appendPluginEntries?: PluginEntry[];
+  /** Full replacement when pluginEntries shrank or changed in-place. */
+  pluginEntries?: PluginEntry[];
+  interactions?: WebInteraction[];
+  streaming?: ViewMessage | null;
+}
+
 /** Bridge reload protocolVersion and plugin apiVersion are separate from session schema. */
 export type BridgeEvent =
   | { type: "shutdown"; reconnect?: boolean }
   | { type: "plugins_changed" }
   | { type: "hosted_plugins_changed" }
+  | { type: "session_activity"; event: HostedSessionActivityEvent }
   | { type: "plugin_state"; disabled: string[] }
   | { type: "snapshot"; session: SessionView }
+  | { type: "snapshot_patch"; patch: SessionSnapshotPatch }
   | { type: "stream"; message: ViewMessage | null }
+  | { type: "side_chat"; chat: SideChatView }
+  | { type: "side_chat_stream"; sideChatId: string; parentSessionId: string; message: ViewMessage | null }
+  | { type: "side_chat_closed"; sideChatId: string; parentSessionId: string }
   | { type: "workspaces"; value: WorkspaceListView }
+  | { type: "fleet"; snapshot: FleetSnapshotView }
   | ({ type: "error"; message: string; errorCode?: string; errorReported?: boolean; /** The failed assistant message already shows this error in the transcript. */ inTranscript?: boolean } & ErrorCorrelation);

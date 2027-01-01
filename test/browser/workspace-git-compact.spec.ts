@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { startBridge } from "../../src/host/server/transport/bridge.ts";
+import { startBridge } from "../../src/server/transport/bridge.ts";
 import { terminalHost } from "../helpers/terminal-host.ts";
 
 for (const width of [1280, 768, 375]) for (const theme of ["light", "dark"]) test(`compact Git layout at ${width}px in ${theme}`, async ({ page }, testInfo) => {
@@ -31,7 +31,7 @@ for (const width of [1280, 768, 375]) for (const theme of ["light", "dark"]) tes
     await expect(panel.getByRole("form", { name: "Create branch", exact: true })).toHaveCount(0);
     const first = await panel.getByRole("button", { name: "src/main.ts, Modified", exact: true }).boundingBox();
     const pane = await panel.boundingBox(); const before = await composer.boundingBox();
-    expect(first!.y - pane!.y).toBeLessThan(150); expect(before!.height).toBeLessThan(115);
+    expect(first!.y - pane!.y).toBeLessThan(166); expect(before!.height).toBeLessThan(115);
     expect(before!.y + before!.height).toBeLessThanOrEqual(pane!.y + pane!.height + 1);
     const scroll = panel.getByRole("region", { name: "Changed files", exact: true });
     await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });

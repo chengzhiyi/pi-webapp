@@ -1,3 +1,11 @@
+---
+id: desktop-application
+title: "Desktop Application (Electron Shell)"
+layer: domain
+triggers: [desktop, electron, ipc, updater, runtime, compatibility]
+updated: "2026-12-26"
+status: active
+---
 # Desktop application
 
 The desktop application **pi** is an optional Electron host for the existing Web UI.
@@ -37,11 +45,47 @@ The staging directory is `.desktop/runtime/`:
   including Pi. It is outside ASAR, so Node and native PTY helpers run normally.
 - `build-info.json`: app/runtime versions, platform, architecture and Node checksum.
 
-Electron's renderer has no Node integration or preload bridge. It loads the same
-loopback HTTP page as a browser, with sandboxing, context isolation, normal CSP,
-and the existing bearer-token authentication. External HTTP(S) links require a
-native confirmation and open in the default browser. Other OS protocols, webviews,
-page-created windows, permission requests and downloads are not enabled.
+Electron's renderer has no Node integration. It loads the same loopback HTTP
+page as a browser, with sandboxing, context isolation, normal CSP, and the
+existing bearer-token authentication. Its preload exposes narrow desktop controls,
+with sender checks in the main process:
+
+- `window.piDesktopWindow` (`getState` / `onChange`, implemented in
+  `desktop/src/app/window-state.mjs` and `desktop/src/preview/web-preview-preload.cjs`):
+  main-frame-only read-only window state (`{ fullscreen: boolean }`) driven by
+  `BrowserWindow`'s `enter-full-screen` / `leave-full-screen` events and
+  `isFullScreen()`, verified against the active trusted main frame and backend
+  URL. On macOS, `AppFrame` uses this signal to slide the top-left sidebar
+  toggle from `left: 80px` to `left: 14px` and relax topbar/dock leading insets
+  when native fullscreen hides the traffic lights; when a newer business package
+  runs inside an older desktop shell without `piDesktopWindow`, `desktop-client.ts`
+  falls back to `matchMedia("(display-mode: fullscreen)")`.
+
+Previewed pages run in a
+separate, in-memory session without that bridge. They can load HTTP(S) resources
+and WebSockets, but the Pi backend port is reserved across hostnames and URL
+aliases. The preview uses Chromium's normal network and certificate checks;
+popups, downloads and permission requests are blocked. The Pi workbench's
+external HTTP(S) links still go to the default browser.
+
+On macOS and Windows, select a local workspace file or folder and use **Open**
+in the top-right toolbar. Its arrow lists available apps from the system's file
+associations and includes Finder or File Explorer. Choosing an app changes the
+button without launching it or changing the operating system's default; Pi
+remembers the choice by file extension, with a separate preference for folders.
+Some types and folders only offer the file manager. For files that action
+selects the file; for folders it opens the directory. Right-click and the
+workspace's sidebar menu remain available. A browser opened by the local Pi
+launcher (or **Window → Open in Browser**) has the same actions, without
+installing the desktop app. A manually copied status URL, an SSH-forwarded
+session, or a headless or Linux host does not grant access to system apps.
+
+After `npm run desktop:prepare`, run `npm run desktop:smoke:web-preview` on a
+machine with a GUI to exercise the preview in a real Electron window using a
+temporary profile and a local development server. The omnibox smoke verifies
+query routing and result navigation with a fixture. Set `PI_WEB_PREVIEW_SMOKE_PUBLIC=1`
+to check a live public page, or `PI_WEB_PREVIEW_SMOKE_GOOGLE=1` to check live
+access to Google (which depends on your system network and Google's response).
 
 ## Create an installer
 
@@ -118,9 +162,9 @@ aggregate metadata must agree with the selected macOS arm64 receipt and its asse
   to 2 GiB / 15 minutes, and verify the exact byte count and SHA-256. Only fixed
   official GitHub URLs and release-asset redirects are accepted. Progress uses
   the OS window indicator; **取消桌面更新下载** aborts and cleans partial files.
-- An ad-hoc/unsigned current app or target, or a manifest without an update ZIP,
-  only downloads a checked DMG and reveals it in Finder for **manual installation**.
-  Checksums do not prove publisher identity; Gatekeeper is not bypassed.
+- Without a matching Developer ID update ZIP, this menu downloads a checked DMG
+  and reveals it in Finder for **manual installation**. Checksums alone do not
+  prove publisher identity. See the separate opt-in test updater below.
 - A publisher-signed current app and target ZIP still require a separate
   **安装并重启** confirmation before Squirrel.Mac sees an update. The native
   updater verifies the installed signing identity; a token-bound private loopback
@@ -134,12 +178,31 @@ aggregate metadata must agree with the selected macOS arm64 receipt and its asse
   A staged native update is guarded on normal exit too, because Squirrel may
   apply it then. Failed checks leave the original app and background work intact.
 
-Automatic installation is limited to publisher-signed macOS arm64 applications;
+The Squirrel updater is limited to publisher-signed macOS arm64 applications;
 Intel macOS, Windows/Linux, and source runs open official Releases instead.
-Actual signed replacement still needs signed old/new applications and separate
-release QA; unit tests and ad-hoc smoke do not certify it. Existing desktop builds
-without this updater need one manual upgrade. Public signing/notarization remains
-separately authorized; the wrapper does not discover certificates automatically.
+Actual Developer ID replacement needs signed old/new applications and separate
+release QA; ad-hoc tests do not certify it. Public signing and notarization
+remain separate from project signing.
+
+#### Auto-update on quit (macOS Apple Silicon test builds)
+
+Install a test build with the project's update public key manually once. Open
+`pi.app` from a writable `/Applications` or `~/Applications`, then enable
+**pi → Auto-Update Desktop on Quit (Test Builds)** (off by default).
+It downloads only project-authenticated test releases, verifies the Ed25519
+signature on the release manifest and the DMG's size and SHA-256, then stages
+and checks the app without running it. The regular Check for Desktop Updates
+menu is still available for manual installation.
+
+When the menu shows **Desktop Test Update Ready**, finish work and quit normally.
+The updater never stops a service itself. If you leave a bundled service
+running, an installation is deferred; a known external npm service can keep
+running. After the shell and its bundled processes are gone, a helper swaps the
+bundles on the same volume without admin privileges. It keeps the old app and
+does not touch `~/.pi` or relaunch the desktop. Filesystem or verification
+failures leave the installed app alone. Test builds are not Apple-notarized:
+quarantine remains active and macOS may ask you to explicitly allow the new app.
+See [test release setup and Finder recovery](desktop-testing.md#opt-in-desktop-updates-by-the-project).
 ### Business-package updates (independent of the desktop shell)
 
 Capable desktop shells set `PI_WEBAPP_DESKTOP_PACKAGE_UPDATES=1`. In these shells,
@@ -215,31 +278,42 @@ keeps its existing name; this rename is for the native desktop application.
 
 Download builds from **[GitHub Releases](https://github.com/chengzhiyi/pi-webapp/releases)**,
 not the npm package, source ZIP or an expired Actions artifact. The current
-[build 16 release](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.39-b16) offers macOS arm64/Intel, Windows x64, and Linux x64 test installers. Build 12 fixes quit responsiveness, loading-window shutdown alerts and backend-stop recovery. It also supports persistent stable/preview business-package updates from Settings; older build 10 shells need this one-time installer upgrade.
+[build 22 release](https://github.com/chengzhiyi/pi-webapp/releases/tag/desktop-v0.1.68-b22) offers macOS arm64/Intel, Windows x64, and Linux x64 test installers. Build 12 fixes quit responsiveness, loading-window shutdown alerts and backend-stop recovery. It also supports persistent stable/preview business-package updates from Settings; older build 10 shells need this one-time installer upgrade.
 Use each release's actual asset list and acceptance notes, not matrix configuration
 alone, to determine support.
 
 `.github/workflows/desktop-release.yml` supports:
 
+- **On-demand release after `main` merges (`workflow_run`)**: automatically runs
+  after `CI and npm publish` succeeds on `main` (rejecting PRs, forks, failed CI,
+  and superseded `main` commits). Its `detect` job computes the deterministic
+  desktop shell fingerprint (`scripts/release/package-fingerprint.mjs`) covering
+  `desktop/src/**`, `desktop/icons/**`, `desktop/builder.cjs`,
+  `desktop/runtime-manifest/**`, `shared/**`, Electron/Pi runtime pins, and desktop
+  packaging scripts (excluding `desktop/test/**` and business-only Web/Server code
+  that hot-updates via npm). If the shell is unchanged since the latest published
+  `desktop-release.json`, the four native runners are skipped immediately. If the
+  shell changed, CI derives `version = npm latest` (or a higher committed base)
+  and `buildNumber = max(latestPublishedBuild, repoBuildNumber - 1) + 1` in the
+  isolated checkout (no bot commits back to Git), runs full four-platform packaging
+  and smoke gates, creates `desktop-v<version>-b<build>`, publishes the signed
+  GitHub Prerelease, and syncs Cloudflare R2 (`https://dl.emath.top/latest/`).
 - **Tag push**: `desktop-v<backend-version>-b<desktop-build>`, such as
-  `desktop-v0.1.20-b5`. The tag must match package.json and desktop/release.json
+  `desktop-v0.1.20-b5`. The tag must match `package.json` and `desktop/release.json`
   at that exact source commit; mismatches fail before installation/build.
 - **Manual build only** (default): `gh workflow run desktop-release.yml --ref main`.
   This produces checksummed Actions artifacts without a public release.
 - **Explicit manual publication**: add `-f publish=true`. The workflow pins the
-  dispatch commit, derives the tag from it, and only creates a missing tag at
-  that same commit. Existing tags pointing elsewhere are never moved.
+  dispatch commit, derives the next safe tag if needed, and only creates a missing
+  tag at that same commit. Existing tags pointing elsewhere are never moved.
 
-For repeatable publication, commit the intended version/build and push a tag
-pointing to that verified source SHA; do not silently follow a moving main while
-its independent npm pipeline may write another version. Prepare each delivered
-rebuild with `npm run desktop:prepare-build`: it increments the desktop build
-number and sets package.json to the next unreleased npm base (for example
-0.1.52 while npm latest is 0.1.51). npm publishes never write their version
-back, and the shell treats package.json as its bundled backend version. A stale
-value lets an older npm package selected in Settings outrank the newer bundled
-code. `--check-source` fails when package.json is older than npm latest. Tag creation/release is an intentional
-publication action, not part of an ordinary main commit.
+Release notes resolve in priority order: `{#build-N}` in `website/en/changelog.md`,
+then `{#vX-Y-Z}` for the release version, and finally a commit-subject summary for
+automated `main` desktop builds. For explicit manual preparation, `npm run desktop:prepare-build`
+increments `desktop/release.json` and reuses npm `latest` when the runtime package
+fingerprint matches `latest` (or bumps to the next unreleased base when bundling
+unreleased backend code). `--check-source` still rejects any build whose version is
+older than npm `latest`.
 
 The release pipeline uses four **native** targets:
 

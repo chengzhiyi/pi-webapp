@@ -1,3 +1,11 @@
+---
+id: initial-spec
+title: "pi-webapp Initial Specification"
+layer: architecture
+triggers: [spec, tui, bridge, overview]
+updated: "2026-12-26"
+status: active
+---
 # pi-webapp 初版规格
 
 > 这是初版范围记录。当前源码归属与插件管理见 [architecture.md](architecture.md)；下述 `extension/` 等路径为历史结构。
