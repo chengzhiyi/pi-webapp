@@ -4,6 +4,71 @@ import { resolve, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
+const PROTOCOL_PACKAGE = "@chengzhiyi/pi-web-protocol";
+const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+$/;
+
+export async function verifyInstalledProtocol(rootDir = root) {
+  const pkg = JSON.parse(await readFile(resolve(rootDir, "package.json"), "utf8"));
+  const specifier = pkg.devDependencies?.[PROTOCOL_PACKAGE] ?? pkg.dependencies?.[PROTOCOL_PACKAGE];
+  if (typeof specifier !== "string" || specifier.length === 0) {
+    throw new Error(`Missing ${PROTOCOL_PACKAGE} dependency in package.json`);
+  }
+
+  const lock = JSON.parse(await readFile(resolve(rootDir, "package-lock.json"), "utf8"));
+  const lockRootSpec =
+    lock.packages?.[""]?.devDependencies?.[PROTOCOL_PACKAGE] ??
+    lock.packages?.[""]?.dependencies?.[PROTOCOL_PACKAGE];
+  if (typeof lockRootSpec === "string" && lockRootSpec !== specifier) {
+    throw new Error(
+      `package-lock.json ${PROTOCOL_PACKAGE} (${lockRootSpec}) does not match package.json pin (${specifier}). Update package-lock.json and run "npm ci" before building.`,
+    );
+  }
+
+  const lockEntry = lock.packages?.[`node_modules/${PROTOCOL_PACKAGE}`];
+  const lockVersion =
+    lockEntry?.link === true && typeof lockEntry.resolved === "string"
+      ? lock.packages?.[lockEntry.resolved]?.version
+      : lockEntry?.version;
+
+  let expected;
+  if (EXACT_SEMVER_RE.test(specifier)) {
+    if (lockVersion !== specifier) {
+      throw new Error(
+        `package-lock.json ${PROTOCOL_PACKAGE} (${lockVersion ?? "missing"}) does not match package.json pin (${specifier}). Update package-lock.json and run "npm ci" before building.`,
+      );
+    }
+    expected = specifier;
+  } else if (typeof lockVersion === "string" && lockVersion.length > 0) {
+    expected = lockVersion;
+  } else {
+    throw new Error(
+      `package-lock.json is missing a resolved version for ${PROTOCOL_PACKAGE} (${specifier}). Update package-lock.json and run "npm ci" before building.`,
+    );
+  }
+
+  let installedPkg;
+  try {
+    installedPkg = JSON.parse(
+      await readFile(resolve(rootDir, `node_modules/${PROTOCOL_PACKAGE}/package.json`), "utf8"),
+    );
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      throw new Error(
+        `Installed ${PROTOCOL_PACKAGE} is missing (expected ${expected} from package.json/package-lock.json). Run "npm ci" before building.`,
+      );
+    }
+    throw error;
+  }
+
+  const installed = installedPkg.version;
+  if (installed !== expected) {
+    throw new Error(
+      `Installed ${PROTOCOL_PACKAGE}@${installed ?? "unknown"} does not match pinned ${expected} in package.json/package-lock.json. Run "npm ci" to synchronize node_modules before building.`,
+    );
+  }
+
+  return { specifier, expected, installed };
+}
 
 export function nodeSourceMapPlugin(output) {
   return {
