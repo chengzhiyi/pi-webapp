@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationActivity, conversationActivityDetail, conversationIsWorking } from "../../src/client/conversation/model/conversation-activity.ts";
+import {
+  conversationActivity,
+  conversationActivityDetail,
+  conversationIsWorking,
+  isOptimisticConfirmed,
+  type OptimisticPromptState,
+} from "../../src/client/conversation/model/conversation-activity.ts";
 import type { SessionView, ViewMessage } from "../../src/client/bridge/pi-bridge.ts";
 import { formatElapsedSeconds } from "../../src/client/conversation/message/format-elapsed.ts";
 
@@ -83,4 +89,53 @@ test("completion, pause, errors, disconnection, and human-input waits do not ani
   assert.equal(conversationActivity({ ...session, idle: false }, { ...stream([]), error: "Failed" }, "connected", false), null);
   const interaction: NonNullable<SessionView["interactions"]>[number] = { requestId: "request", sessionId: session.sessionId, pluginId: "example", kind: "confirm", data: {} };
   assert.equal(conversationActivity({ ...session, idle: false, interactions: [interaction] }, null, "connected", false), null);
+});
+
+test("confirms optimistic sends on exact match, resized image hints, and server-transformed prompts", () => {
+  const base: OptimisticPromptState = {
+    sessionId: session.sessionId,
+    text: "为什么变成了 灰色，解释一下",
+    selectionRefIds: [],
+    knownIds: new Set(["u0"]),
+    accepted: false,
+  };
+  const root = `/Users/example/.pi/agent/pi-web/attachments/${"e".repeat(64)}`;
+  const prior: ViewMessage = { id: "u0", role: "user", timestamp: "2026-01-01", blocks: [{ kind: "text", text: "之前的问题" }] };
+
+  // Still pending while only known messages exist
+  assert.equal(isOptimisticConfirmed(base, { ...session, messages: [prior] }, null), false);
+
+  // Confirmed immediately when resized-image hint + attachment path are stripped
+  const resizedUser: ViewMessage = {
+    id: "u1",
+    role: "user",
+    timestamp: "2026-01-01",
+    blocks: [
+      { kind: "text", text: `为什么变成了 灰色，解释一下\n\n附件 "image.png"：${root}/image.png\n\n[Image: original 2930x2234, displayed at 2000x1525. Multiply coordinates by 1.47 to map to original image.]` },
+      { kind: "image", text: "图片附件" },
+    ],
+  };
+  assert.equal(isOptimisticConfirmed(base, { ...session, idle: false, messages: [prior, resizedUser] }, null), true);
+
+  // If an extension/template transforms the persisted user text, confirmation still succeeds
+  // once the send request was accepted or subsequent turn output/streaming has started.
+  const transformedUser: ViewMessage = {
+    id: "u2",
+    role: "user",
+    timestamp: "2026-01-01",
+    blocks: [{ kind: "text", text: "Expanded prompt template content" }],
+  };
+  const assistantTool: ViewMessage = {
+    id: "a2",
+    role: "assistant",
+    timestamp: "2026-01-01",
+    blocks: [{ kind: "toolCall", toolName: "read", toolCallId: "c1", text: "{}" }],
+  };
+  assert.equal(isOptimisticConfirmed(base, { ...session, idle: false, messages: [prior, transformedUser] }, null), false);
+  assert.equal(isOptimisticConfirmed({ ...base, accepted: true }, { ...session, idle: false, messages: [prior, transformedUser] }, null), true);
+  assert.equal(isOptimisticConfirmed(base, { ...session, idle: false, messages: [prior, transformedUser, assistantTool] }, null), true);
+  assert.equal(isOptimisticConfirmed(base, { ...session, idle: false, messages: [prior, transformedUser] }, stream([{ kind: "thinking", text: "" }])), true);
+
+  // Never confirms against a different session
+  assert.equal(isOptimisticConfirmed({ ...base, accepted: true }, { ...session, sessionId: "other", messages: [transformedUser] }, null), false);
 });
