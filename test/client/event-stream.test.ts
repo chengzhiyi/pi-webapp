@@ -33,6 +33,7 @@ class FakeLifecycleTarget implements PageLifecycleTarget {
 interface ControlledStream {
   response: Response;
   enqueue(event: BridgeEvent): void;
+  enqueueRaw(chunk: string): void;
   fail(error: Error): void;
   close(): void;
   cancelled: () => boolean;
@@ -54,6 +55,9 @@ function createControlledStream(): ControlledStream {
     response: new Response(body, { headers: { "Content-Type": "application/x-ndjson" } }),
     enqueue(event: BridgeEvent) {
       streamController.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+    },
+    enqueueRaw(chunk: string) {
+      streamController.enqueue(encoder.encode(chunk));
     },
     fail(error: Error) {
       streamController.error(error);
@@ -412,6 +416,121 @@ test("planned restart grace window expires and resumes error reporting when rest
     assert.ok(connectCount >= 4);
     assert.ok(reported.length >= 1);
     assert.ok(errors.includes("Failed to fetch"));
+  } finally {
+    dispose();
+  }
+});
+
+test("unknown additive stream event types are ignored without disconnecting or reporting ndjson_parse errors", async () => {
+  const lifecycle = new FakeLifecycleTarget();
+  const streams: ControlledStream[] = [];
+  const received: BridgeEvent[] = [];
+  const reported: Array<{ cause: unknown; context: DiagnosticFields }> = [];
+  const errors: string[] = [];
+  const breadcrumbs: Array<{ category: string; data?: DiagnosticFields }> = [];
+  let disconnectedCount = 0;
+
+  const dispose = startBridgeEventStream({
+    lifecycleTarget: lifecycle,
+    reconnectDelayMs: 10,
+    connect: async () => {
+      const next = createControlledStream();
+      streams.push(next);
+      return {
+        response: next.response,
+        correlation: { requestId: `req-future-${streams.length}` },
+        route: "/api/events",
+      };
+    },
+    readErrorResponse: async () => undefined,
+    onConnected: () => {},
+    onEvent: (event) => { received.push(event); },
+    onConnectionChange: () => {},
+    onTelemetryState: () => {},
+    onBreadcrumb: (category, data) => { breadcrumbs.push({ category, data }); },
+    onReportError: (cause, context) => { reported.push({ cause, context }); },
+    onError: (message) => { if (message) errors.push(message); },
+    onDisconnected: () => { disconnectedCount += 1; },
+    onReload: () => {},
+    messages: defaultMessages,
+  });
+
+  try {
+    await flushMicrotasks();
+    assert.equal(streams.length, 1);
+
+    // Send two unknown additive event frames interleaved with valid known events
+    // (both in the same chunk and in a subsequent chunk).
+    streams[0]!.enqueueRaw(
+      `${JSON.stringify({ type: "future_additive_event", secret: "private-wire-payload" })}\n`
+      + `${JSON.stringify({ type: "hosted_plugins_changed" })}\n`,
+    );
+    streams[0]!.enqueueRaw(`${JSON.stringify({ type: "another_future_event", status: { stage: "idle" } })}\n`);
+    streams[0]!.enqueue({ type: "plugin_state", disabled: ["example-plugin"] });
+    await flushMicrotasks();
+
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0]!.cancelled(), false);
+    assert.equal(disconnectedCount, 0);
+    assert.deepEqual(reported, []);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(received, [
+      { type: "hosted_plugins_changed" },
+      { type: "plugin_state", disabled: ["example-plugin"] },
+    ]);
+
+    const ignoredBreadcrumbs = breadcrumbs.filter((entry) => entry.category === "stream_event_ignored");
+    assert.equal(ignoredBreadcrumbs.length, 1);
+    assert.deepEqual(ignoredBreadcrumbs[0]?.data, { requestId: "req-future-1" });
+    assert.ok(!JSON.stringify(breadcrumbs).includes("private-wire-payload"));
+    assert.ok(!JSON.stringify(breadcrumbs).includes("future_additive_event"));
+  } finally {
+    dispose();
+  }
+});
+
+test("malformed JSON and invalid known stream events still report ndjson_parse and disconnect", async () => {
+  const lifecycle = new FakeLifecycleTarget();
+  const streams: ControlledStream[] = [];
+  const reported: Array<{ cause: unknown; context: DiagnosticFields }> = [];
+  const errors: string[] = [];
+
+  const dispose = startBridgeEventStream({
+    lifecycleTarget: lifecycle,
+    reconnectDelayMs: 10,
+    connect: async () => {
+      const next = createControlledStream();
+      streams.push(next);
+      return {
+        response: next.response,
+        correlation: { requestId: `req-invalid-${streams.length}` },
+        route: "/api/events",
+      };
+    },
+    readErrorResponse: async () => undefined,
+    onConnected: () => {},
+    onEvent: () => {},
+    onConnectionChange: () => {},
+    onTelemetryState: () => {},
+    onBreadcrumb: () => {},
+    onReportError: (cause, context) => { reported.push({ cause, context }); },
+    onError: (message) => { if (message) errors.push(message); },
+    onDisconnected: () => {},
+    onReload: () => {},
+    messages: defaultMessages,
+  });
+
+  try {
+    await flushMicrotasks();
+    assert.equal(streams.length, 1);
+    streams[0]!.enqueueRaw(`${JSON.stringify({ type: "stream", message: { invalid: "secret" } })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    assert.ok(reported.some((entry) => entry.context.stage === "ndjson_parse"
+      && entry.cause instanceof Error
+      && entry.cause.message === "Invalid stream event"));
+    assert.equal(streams.length, 2);
+    assert.ok(errors.includes("Invalid stream event"));
   } finally {
     dispose();
   }
