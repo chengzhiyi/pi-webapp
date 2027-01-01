@@ -833,7 +833,7 @@ export function PiProviderSettings({
             <span className="pi-provider-dot" role="img" aria-label={t("已配置认证", "Authentication configured")} />
             <small>{t("已配置", "Configured")}</small>
           </span>
-          <button type="button" disabled={loginBusy} aria-label={`${t("编辑", "Edit")} ${provider.name}`} aria-expanded={editing === provider.id} onClick={() => { setAdding(null); setEditing(editing === provider.id ? null : provider.id); }}>{t("编辑", "Edit")}</button>
+          <button type="button" disabled={loginBusy} aria-label={`${t("编辑", "Edit")} ${provider.name}`} aria-expanded={editing === provider.id} onClick={() => { setAdding(null); setEditing(editing === provider.id ? null : provider.id); }}>{editing === provider.id ? t("收起", "Done") : t("编辑", "Edit")}</button>
         </div>
         {editing === provider.id && <div className="pi-provider-editor">
           {provider.methods.includes("api_key") && <ApiKeyForm key={provider.id} provider={provider} configured busy={Boolean(loginBusy)} getProviderModels={getProviderModels} updateProviderModel={updateProviderModel} onConnect={(key) => begin(provider.id, "api_key", key)} />}

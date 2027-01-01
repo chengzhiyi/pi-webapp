@@ -39,6 +39,17 @@ test("WorkspaceSessions remembers last selected model and thinking level across 
     const first = reasoningModels[0]!;
     const second = reasoningModels[1]!;
 
+    // Default models() returns providerName and filters by enabledModels when configured.
+    assert.ok(first.providerName && first.providerName.length > 0, "expected human-readable providerName");
+    const settingsBefore = SettingsManager.create(wsA, agentDir);
+    settingsBefore.setEnabledModels([`${first.provider}/${first.id}`]);
+    await settingsBefore.flush();
+    const filteredModels = await host.models();
+    assert.equal(filteredModels.length, 1);
+    assert.equal(`${filteredModels[0]!.provider}/${filteredModels[0]!.id}`, `${first.provider}/${first.id}`);
+    settingsBefore.setEnabledModels(undefined);
+    await settingsBefore.flush();
+
     // Create a retained blank session in wsA on the first model, then switch to wsB and select the second model + high effort.
     await host.setModel(first.provider, first.id);
     await host.setThinkingLevel("low");

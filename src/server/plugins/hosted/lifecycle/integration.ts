@@ -117,7 +117,12 @@ export class HostedPluginIntegration {
       canSwitch: () => this.coordinator(id).canSwitch(),
       validateCandidate: (descriptors: readonly HostedToolDescriptor[]) => {
         const policy = policyFor(this.trusted, id);
-        if (!policy.selfDescribedTools && descriptors.length !== Object.keys(policy.tools).length) throw new HostedPluginError("unreviewed_tool", "Official tool set changed; review required");
+        if (!policy.selfDescribedTools) {
+          const reviewedCount = Object.keys(policy.tools).length;
+          if (descriptors.length > reviewedCount || (reviewedCount > 0 && descriptors.length === 0)) {
+            throw new HostedPluginError("unreviewed_tool", "Official tool set changed; review required");
+          }
+        }
         this.verifyTools(id, descriptors);
         this.adapter.validateChange(id, descriptors);
       },
@@ -462,8 +467,10 @@ export class HostedPluginIntegration {
       }
       return;
     }
+    const seen = new Set<string>();
     for (const tool of descriptors) {
-      if (!Object.hasOwn(policy.tools, tool.name) || policy.tools[tool.name] !== tool.action || tool.readonly !== policy.readonlyActions.includes(tool.action)) throw new HostedPluginError("unreviewed_tool", "Official tool ownership/readonly policy changed; review required");
+      if (seen.has(tool.name) || !Object.hasOwn(policy.tools, tool.name) || policy.tools[tool.name] !== tool.action || tool.readonly !== policy.readonlyActions.includes(tool.action)) throw new HostedPluginError("unreviewed_tool", "Official tool ownership/readonly policy changed; review required");
+      seen.add(tool.name);
     }
   }
   private coordinator(id: string) {

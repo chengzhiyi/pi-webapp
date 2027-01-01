@@ -25,6 +25,7 @@ import type { BridgeEvent } from "../transport/bridge.ts";
 import { opaqueError, type DiagnosticFields, type ErrorCorrelation } from "#contracts/telemetry.ts";
 import { ToolDiagnostics } from "#platform/telemetry/tool-diagnostics.ts";
 import { assertModelAdmission, installModelTransport } from "../models/model-transport.ts";
+import { filterEnabledModels } from "../models/provider-model-config.ts";
 import type { ModelNetworkDiagnostic } from "#shared/network/model-network.mjs";
 
 import type { HostedAgentAdapter } from "../plugins/hosted/runtime/agent-adapter.ts";
@@ -204,6 +205,10 @@ export class WorkspaceSessions {
   async refreshModelRuntimes(options?: { providers?: string[]; allowNetwork?: boolean }): Promise<void> {
     const runtimes = await Promise.all([...this.modelRuntimes.values()].map((promise) => promise.catch(() => null)));
     await Promise.all(runtimes.map((runtime) => runtime?.refresh(options)));
+  }
+
+  async reloadSettings(): Promise<void> {
+    await Promise.all([...this.runtimes.values()].map((runtime) => runtime.session.settingsManager.reload().catch(() => {})));
   }
 
   /** Returns the active session's ModelRuntime (or creates the default agent-dir runtime lazily). */
@@ -1014,9 +1019,19 @@ export class WorkspaceSessions {
     });
   }
 
-  async models(): Promise<Array<{ provider: string; id: string; name: string }>> {
-    const available = await this.session?.modelRuntime.getAvailable() ?? [];
-    return available.map((model) => ({ provider: model.provider, id: model.id, name: model.name }));
+  async models(): Promise<Array<{ provider: string; providerName?: string; id: string; name: string }>> {
+    const runtime = this.active;
+    if (!runtime) return [];
+    const available = await runtime.session.modelRuntime.getAvailable();
+    const freshSettings = SettingsManager.create(runtime.cwd, getAgentDir(), { projectTrusted: this.isProjectTrusted(runtime.cwd) });
+    const enabledPatterns = freshSettings.getEnabledModels();
+    const filtered = filterEnabledModels(available, enabledPatterns);
+    return filtered.map((model) => ({
+      provider: model.provider,
+      providerName: runtime.session.modelRuntime.getProvider(model.provider)?.name ?? model.provider,
+      id: model.id,
+      name: model.name,
+    }));
   }
 
   async setModel(provider: string, id: string): Promise<void> {

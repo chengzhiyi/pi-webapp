@@ -147,7 +147,7 @@ export interface SessionTreeNavigateResult {
 export interface DirectoryEntry { name: string; path: string; hidden: boolean }
 export interface DirectoryListing { path: string; home: string; separator: "/" | "\\"; crumbs: DirectoryEntry[]; entries: DirectoryEntry[]; truncated: boolean }
 export type DirectoryPickerKind = "native" | "browse";
-export interface ModelOption { provider: string; id: string; name: string }
+export interface ModelOption { provider: string; providerName?: string; id: string; name: string }
 export interface CommandOption { name: string; description?: string }
 export interface AttachmentReceipt { id: string; name: string; bytes: number }
 
@@ -171,9 +171,15 @@ export interface UpdateStatus { current: string; latest: string | null; availabl
 export type LoginMethod = "api_key" | "oauth";
 export interface ProviderView { id: string; name: string; configured: boolean; storedCredential: boolean; methods: LoginMethod[] }
 export interface ProviderModelFields { id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: Array<"text" | "image"> }
-export interface ProviderModelRow extends ProviderModelFields { source: "builtin" | "custom"; overridden: boolean }
+export interface ProviderModelRow extends ProviderModelFields { source: "builtin" | "custom"; overridden: boolean; enabled?: boolean }
 export interface ProviderModelsView { providerId: string; baseUrl?: string; models: ProviderModelRow[] }
-export type ProviderModelChange = { action: "save"; originalId?: string; model: ProviderModelFields } | { action: "remove"; id: string } | { action: "base_url"; baseUrl: string | null };
+export type ProviderModelChange =
+  | { action: "save"; originalId?: string; model: ProviderModelFields }
+  | { action: "remove"; id: string }
+  | { action: "base_url"; baseUrl: string | null }
+  | { action: "set_enabled"; id: string; enabled: boolean }
+  | { action: "set_all_enabled"; enabled: boolean }
+  | { action: "reset"; scope: "visibility" | "all" };
 export type CustomProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages";
 export interface CustomProviderInput { id: string; name: string; baseUrl: string; api: CustomProviderApi; modelId: string }
 export type LoginPrompt =
@@ -215,6 +221,39 @@ export interface SideChatView {
   error?: string;
 }
 
+export interface SessionSnapshotPatch {
+  schemaVersion: typeof SESSION_SCHEMA_VERSION;
+  sessionId: string;
+  /** Expected length of the client's current messages array before appending. */
+  baseMessageCount: number;
+  /** ID of the last message currently held by the client (null when baseMessageCount === 0). */
+  baseLastMessageId: string | null;
+  cwd: string;
+  name: string;
+  model: string | null;
+  thinkingLevel: string | null;
+  thinkingLevels: string[];
+  idle: boolean;
+  /** Increments on every agent run, distinguishing restarts within one chat. */
+  activityId?: number;
+  paused?: boolean;
+  /** Native SDK queue; pending prompts are not yet transcript messages. */
+  promptQueue?: PromptQueue;
+  /** Host-owned pending submissions remain editable until handed to Pi. */
+  queuedPrompts?: QueuedPrompt[];
+  /** TUI contexts expose only whether a native queue is pending. */
+  hasPendingPrompts?: boolean;
+  contextUsage: { tokens: number | null; contextWindow: number; percent: number | null } | null;
+  appendMessages: ViewMessage[];
+  /** Expected length of the client's current pluginEntries array when patching incrementally. */
+  basePluginEntryCount?: number;
+  appendPluginEntries?: PluginEntry[];
+  /** Full replacement when pluginEntries shrank or changed in-place. */
+  pluginEntries?: PluginEntry[];
+  interactions?: WebInteraction[];
+  streaming?: ViewMessage | null;
+}
+
 /** Bridge reload protocolVersion and plugin apiVersion are separate from session schema. */
 export type BridgeEvent =
   | { type: "shutdown"; reconnect?: boolean }
@@ -223,6 +262,7 @@ export type BridgeEvent =
   | { type: "session_activity"; event: HostedSessionActivityEvent }
   | { type: "plugin_state"; disabled: string[] }
   | { type: "snapshot"; session: SessionView }
+  | { type: "snapshot_patch"; patch: SessionSnapshotPatch }
   | { type: "stream"; message: ViewMessage | null }
   | { type: "side_chat"; chat: SideChatView }
   | { type: "side_chat_stream"; sideChatId: string; parentSessionId: string; message: ViewMessage | null }

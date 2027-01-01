@@ -20,7 +20,7 @@ import { identifySubagentSessions, readSubagentMessages } from "../sessions/suba
 import { buildResourceInventory } from "../plugins/registry/config-inventory.ts";
 import { preferBrowserLogin, type LoginMethod } from "../models/provider-login.ts";
 import { addCustomProvider, type CustomProviderInput } from "../models/custom-provider.ts";
-import { getProviderModels, updateProviderModel, type ModelChange } from "../models/provider-model-config.ts";
+import { filterEnabledModels, getProviderModels, syncNewProviderEnabledModels, updateProviderModel, type ModelChange } from "../models/provider-model-config.ts";
 import { openWebPage } from "../updates/open-web-page.ts";
 import { SelfUpdater } from "../updates/self-update.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -1477,10 +1477,23 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (shared.selected === "sdk") return shared.workspaceSessions?.models() ?? [];
               const active = shared.current;
               if (!active) throw new Error("没有活动会话");
-              const scoped = active.scopedModels?.map((item) => `${item.model.provider}/${item.model.id}`) ?? [];
-              return active.modelRegistry.getAvailable()
-                .filter((model) => scoped.length === 0 || scoped.includes(`${model.provider}/${model.id}`))
-                .map((model) => ({ provider: model.provider, id: model.id, name: model.name }));
+              const available = active.modelRegistry.getAvailable();
+              const runtime = await currentProviderRuntime().catch(() => null);
+              const settings = SettingsManager.create(active.cwd, getAgentDir(), { projectTrusted: active.isProjectTrusted?.() ?? false });
+              const enabledPatterns = settings.getEnabledModels();
+              let filtered = available;
+              if (enabledPatterns?.length) {
+                filtered = filterEnabledModels(available, enabledPatterns);
+              } else {
+                const scoped = active.scopedModels?.map((item) => `${item.model.provider}/${item.model.id}`) ?? [];
+                if (scoped.length > 0) filtered = available.filter((model) => scoped.includes(`${model.provider}/${model.id}`));
+              }
+              return filtered.map((model) => ({
+                provider: model.provider,
+                providerName: runtime?.getProvider(model.provider)?.name ?? model.provider,
+                id: model.id,
+                name: model.name,
+              }));
             },
             async providers() {
               const runtime = await currentProviderRuntime();
@@ -1495,7 +1508,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             },
             async providerModels(providerId: string) {
               const runtime = await currentProviderRuntime();
-              return getProviderModels(join(getAgentDir(), "models.json"), providerId, runtime);
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              const extraAvailable = shared.current?.modelRegistry.getAvailable();
+              return getProviderModels(join(getAgentDir(), "models.json"), providerId, runtime, settings, extraAvailable);
             },
             async updateProviderModel(sessionId: string, providerId: string, change: ModelChange) {
               activeSession(sessionId);
@@ -1504,11 +1519,21 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (change.action === "remove" && selectedModel === `${providerId}/${change.id}`) throw new Error("请先切换当前使用的模型");
               if (change.action === "save" && change.originalId && change.originalId !== change.model.id && selectedModel === `${providerId}/${change.originalId}`) throw new Error("请先切换当前使用的模型");
               const runtime = await currentProviderRuntime();
-              await updateProviderModel(join(getAgentDir(), "models.json"), providerId, change, runtime);
-              await runtime.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
-              const affectedModelId = change.action === "save" ? change.model.id : change.action === "base_url" && selectedModel?.startsWith(`${providerId}/`) ? selectedModel.slice(providerId.length + 1) : null;
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              const extraAvailable = shared.current?.modelRegistry.getAvailable();
+              await updateProviderModel(join(getAgentDir(), "models.json"), providerId, change, runtime, settings, extraAvailable);
+              const needsRuntimeRefresh = change.action === "save" || change.action === "remove" || change.action === "base_url" || (change.action === "reset" && change.scope === "all");
+              if (needsRuntimeRefresh) {
+                await runtime.refresh({ providers: [providerId], allowNetwork: false });
+                await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
+                await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
+              }
+              await shared.workspaceSessions?.reloadSettings();
+              const affectedModelId = change.action === "save"
+                ? change.model.id
+                : (change.action === "base_url" || (change.action === "reset" && change.scope === "all")) && selectedModel?.startsWith(`${providerId}/`)
+                  ? selectedModel.slice(providerId.length + 1)
+                  : null;
               if (affectedModelId && selectedModel === `${providerId}/${affectedModelId}`) {
                 if (shared.selected === "sdk") {
                   try { await shared.workspaceSessions!.setModel(providerId, affectedModelId); }
@@ -1536,7 +1561,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await runtime.login(providerId, method, preferBrowserLogin(providerId, method, interaction));
               await runtime.refresh({ providers: [providerId], allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              await syncNewProviderEnabledModels(providerId, runtime, settings, shared.current?.modelRegistry.getAvailable());
               await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
+              await shared.workspaceSessions?.reloadSettings();
             },
             async addCustomProvider(sessionId: string, input: CustomProviderInput) {
               activeSession(sessionId);
@@ -1546,7 +1574,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await addCustomProvider(join(getAgentDir(), "models.json"), input);
               await runtime.refresh({ allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ allowNetwork: false });
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              await syncNewProviderEnabledModels(input.id, runtime, settings, shared.current?.modelRegistry.getAvailable());
               await shared.workspaceSessions?.refreshModelRuntimes({ allowNetwork: false });
+              await shared.workspaceSessions?.reloadSettings();
             },
             commands() {
               const workspace = shared.workspaceSessions?.session;

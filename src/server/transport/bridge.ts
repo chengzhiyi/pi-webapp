@@ -79,7 +79,7 @@ export interface BridgeHost {
   /** Canonical cwd paths of every retained running chat, including background chats. */
   busyGitWorkspaces?(): string[];
   image?(sessionId: string, messageId: string, index: number): { data: Buffer; mimeType: string } | null;
-  models(): Array<{ provider: string; id: string; name: string }> | Promise<Array<{ provider: string; id: string; name: string }>>;
+  models(): Array<{ provider: string; providerName?: string; id: string; name: string }> | Promise<Array<{ provider: string; providerName?: string; id: string; name: string }>>;
   providers?(): Promise<ProviderView[]>;
   providerModels?(providerId: string): Promise<ProviderModelsView>;
   updateProviderModel?(sessionId: string, providerId: string, change: ModelChange): Promise<void>;
@@ -1852,7 +1852,8 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         });
-        streams.add(res, { type: "snapshot", session: initial });
+        const supportsPatches = req.headers["x-pi-event-patches"] === "1";
+        streams.add(res, { type: "snapshot", session: initial }, { supportsPatches });
         return;
       }
       if (req.method === "POST" && [...pluginRegistry.routes, "/api/desktop/handoff", "/api/plugin-management", "/api/plugin-interaction", "/api/plugin-action", "/api/selection-ref/prepare", "/api/selection-ref/verify", "/api/update", "/api/update/channel", "/api/update/cancel", "/api/message", "/api/prompt-queue", "/api/attachment/remove", "/api/abort", "/api/resume", "/api/compact", "/api/new-session", "/api/model", "/api/thinking-level", "/api/config", "/api/provider/login", "/api/provider/login/respond", "/api/provider/login/cancel", "/api/provider/custom", "/api/provider/models", "/api/provider/logout", "/api/workspace/add", "/api/workspace/quick-chat", "/api/workspace/select", "/api/workspace/new-session", "/api/workspace/remove", "/api/session/select", "/api/session/rename", "/api/session/delete", "/api/session/tree/navigate", "/api/session/tree/abort-summary", "/api/session/tree/label", "/api/side-chat/open", "/api/side-chat/send", "/api/side-chat/abort", "/api/side-chat/reset", "/api/side-chat/config", "/api/side-chat/close", "/api/directory/list", "/api/directory/create", "/api/directory/pick"].includes(path)) {
