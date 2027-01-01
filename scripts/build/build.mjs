@@ -3,10 +3,11 @@ import { build as esbuild } from "esbuild";
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { root, buildInfo, prepareSourceMaps, nodeSourceMapPlugin } from "./build-config.mjs";
+import { root, buildInfo, prepareSourceMaps, nodeSourceMapPlugin, verifyInstalledProtocol } from "./build-config.mjs";
 
 const side = process.argv[2] ?? "all";
 if (!["all", "browser", "node", "desktop"].includes(side)) throw new Error("Unknown build target");
+if (side !== "desktop") await verifyInstalledProtocol(root);
 const info = await buildInfo();
 const archive = resolve(root, ".diagnostics-maps", info.buildId);
 
