@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatCapacity, parseCapacity } from "../../contracts/model-capacity.ts";
+import { Button } from "#ui/primitives/Button.tsx";
 import { IconChevronDownOutline14, IconChevronRightOutline14, IconRefreshOutline14, IconSearchOutline16 } from "#ui/primitives/icons/index.tsx";
 import { localize as t } from "#ui/locale/preference.ts";
 import type { ProviderModelChange, ProviderModelFields, ProviderModelRow, ProviderModelsView } from "../bridge/pi-bridge.ts";
@@ -8,6 +9,8 @@ interface Props {
   providerId: string;
   getModels: (providerId: string) => Promise<ProviderModelsView>;
   updateModel: (providerId: string, change: ProviderModelChange) => Promise<void>;
+  onSummaryChange?: (summary: { enabled: number; total: number } | null) => void;
+  onOpenConnection?: () => void;
 }
 
 type VisibilityFilter = "all" | "enabled" | "disabled";
@@ -133,17 +136,23 @@ function ModelEditorRow({ model, position, disabled: outerBusy, onSave, onRemove
         <label><input type="checkbox" checked={input.includes("image")} disabled={rowBusy || (input.length === 1 && input.includes("image"))} onChange={() => toggleInput("image")} />{t("图片", "Image")}</label>
       </fieldset>
       <div className="pi-model-actions">
-        <button type="button" disabled={rowBusy} onClick={() => { void save(); }}>{busy ? t("保存中…", "Saving…") : t("保存模型", "Save model")}</button>
-        {newModel && onCancel && <button type="button" disabled={rowBusy} onClick={onCancel}>{t("取消", "Cancel")}</button>}
-        {removable && <button type="button" className={model.source === "custom" ? "pi-model-danger-btn" : undefined} disabled={rowBusy} onClick={() => setConfirmRemove(!confirmRemove)}>{model.source === "custom" ? t("移除模型", "Remove model") : t("恢复默认", "Restore default")}</button>}
+        <Button variant="primary" size="sm" disabled={rowBusy} onClick={() => { void save(); }}>{busy ? t("保存中…", "Saving…") : t("保存模型", "Save model")}</Button>
+        {newModel && onCancel && <Button variant="ghost" size="sm" disabled={rowBusy} onClick={onCancel}>{t("取消", "Cancel")}</Button>}
+        {removable && <Button variant="outline" size="sm" className={model.source === "custom" ? "pi-btn-danger" : undefined} disabled={rowBusy} onClick={() => setConfirmRemove(!confirmRemove)}>{model.source === "custom" ? t("移除模型", "Remove model") : t("恢复默认", "Restore default")}</Button>}
       </div>
-      {confirmRemove && <div className="pi-model-confirm"><span>{model.source === "custom" ? t("从配置中移除这个模型？", "Remove this model from configuration?") : t("撤销这个模型的自定义参数？", "Discard this model’s custom settings?")}</span><button type="button" disabled={rowBusy} onClick={() => { void remove(); }}>{t("确认", "Confirm")}</button><button type="button" disabled={rowBusy} onClick={() => setConfirmRemove(false)}>{t("取消", "Cancel")}</button></div>}
+      {confirmRemove && <div className="pi-model-confirm">
+        <span>{model.source === "custom" ? t("从配置中移除这个模型？", "Remove this model from configuration?") : t("撤销这个模型的自定义参数？", "Discard this model’s custom settings?")}</span>
+        <div className="pi-model-confirm-actions">
+          <Button variant={model.source === "custom" ? "outline" : "primary"} size="sm" className={model.source === "custom" ? "pi-btn-danger" : undefined} disabled={rowBusy} onClick={() => { void remove(); }}>{t("确认", "Confirm")}</Button>
+          <Button variant="ghost" size="sm" disabled={rowBusy} onClick={() => setConfirmRemove(false)}>{t("取消", "Cancel")}</Button>
+        </div>
+      </div>}
       {error && <p className="pi-settings-error" role="alert">{error}</p>}
     </div>}
   </div>;
 }
 
-export function PiProviderModelsEditor({ providerId, getModels, updateModel }: Props) {
+export function PiProviderModelsEditor({ providerId, getModels, updateModel, onSummaryChange, onOpenConnection }: Props) {
   const [view, setView] = useState<ProviderModelsView | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -161,6 +170,9 @@ export function PiProviderModelsEditor({ providerId, getModels, updateModel }: P
     setQuery("");
     setFilter("all");
     setConfirmReset(false);
+    setAdding(false);
+    setView(null);
+    onSummaryChange?.(null);
     void reload().catch(() => {});
   }, [providerId]);
 
@@ -190,6 +202,10 @@ export function PiProviderModelsEditor({ providerId, getModels, updateModel }: P
   const overriddenCount = allModels.filter((model) => model.overridden).length;
 
   useEffect(() => {
+    if (view) onSummaryChange?.({ enabled: enabledCount, total: allModels.length });
+  }, [view, enabledCount, allModels.length, onSummaryChange]);
+
+  useEffect(() => {
     if (disabledCount === 0 && filter !== "all") setFilter("all");
   }, [disabledCount, filter]);
 
@@ -202,52 +218,70 @@ export function PiProviderModelsEditor({ providerId, getModels, updateModel }: P
   });
 
   return <section className="pi-provider-models" aria-label={t("模型目录", "Model catalog")}>
-    <div className="pi-provider-models-head">
-      <div className="pi-provider-models-title">
-        <strong>{t("模型目录", "Model catalog")}</strong>
-        <span>
-          {disabledCount > 0
-            ? t(`已启用 ${enabledCount} / ${allModels.length}`, `${enabledCount} / ${allModels.length} enabled`)
-            : t(`${allModels.length} 个模型`, `${allModels.length} models`)}
-        </span>
-      </div>
-      {view && (disabledCount > 0 || overriddenCount > 0) && <div className="pi-provider-models-tools">
-        {disabledCount > 0 && <button
-          type="button"
-          className="pi-provider-text-btn pi-model-reset-btn"
-          disabled={bulkBusy}
-          onClick={() => { void runBulk({ action: "reset", scope: "visibility" }); }}
-        ><IconRefreshOutline14 size={12} />{t("恢复全部启用", "Enable all")}</button>}
-        {overriddenCount > 0 && <button
-          type="button"
-          className="pi-provider-text-btn pi-model-reset-btn"
-          disabled={bulkBusy}
-          onClick={() => setConfirmReset(!confirmReset)}
-        >{t("重置默认", "Reset defaults")}</button>}
-      </div>}
-    </div>
-    {confirmReset && <div className="pi-model-confirm">
-      <span>{t("将重新启用此提供方的全部模型，并恢复已修改内置模型的默认参数？", "Re-enable all models for this provider and discard custom overrides on built-in models?")}</span>
-      <button type="button" disabled={bulkBusy} onClick={() => { void runBulk({ action: "reset", scope: "all" }); }}>{t("确认重置", "Reset")}</button>
-      <button type="button" disabled={bulkBusy} onClick={() => setConfirmReset(false)}>{t("取消", "Cancel")}</button>
+    {view?.baseUrl && <div className="pi-provider-models-endpoint-bar">
+      <p className="pi-provider-models-endpoint" title={view.baseUrl}>{t("API 地址", "API URL")}: <code>{view.baseUrl}</code></p>
+      {onOpenConnection && <Button variant="ghost" size="sm" onClick={onOpenConnection}>{t("修改", "Edit")}</Button>}
     </div>}
-    {view?.baseUrl && <p className="pi-provider-models-endpoint" title={view.baseUrl}>{t("API 地址", "API URL")}: {view.baseUrl}</p>}
-    {error && <p className="pi-settings-error" role="alert">{error} {view && <button type="button" onClick={() => { void reload().catch(() => {}); }}>{t("重试读取", "Retry")}</button>}</p>}
+
+    {error && <p className="pi-settings-error" role="alert">{error} {view && <Button variant="ghost" size="sm" onClick={() => { void reload().catch(() => {}); }}>{t("重试读取", "Retry")}</Button>}</p>}
+
     {!view ? error
-      ? <button type="button" className="pi-model-add" onClick={() => { void reload().catch(() => {}); }}>{t("重试读取", "Retry")}</button>
-      : <p role="status">{t("正在读取模型…", "Loading models…")}</p> : <>
-      {(allModels.length > 5 || disabledCount > 0) && <div className="pi-model-toolbar">
-        {allModels.length > 5 && <div className="pi-provider-search-wrap pi-model-search-wrap">
-          <IconSearchOutline16 size={13} className="pi-provider-search-icon" />
-          <input className="pi-provider-search pi-provider-search-padded pi-model-search" type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型", "Search models")} value={query} onChange={(event) => setQuery(event.target.value)} />
-          {query && <button type="button" className="pi-provider-search-clear" aria-label={t("清空搜索", "Clear search")} onClick={() => setQuery("")}>×</button>}
+      ? <Button variant="outline" size="sm" className="pi-model-add" onClick={() => { void reload().catch(() => {}); }}>{t("重试读取", "Retry")}</Button>
+      : <p className="pi-provider-loading" role="status">{t("正在读取模型…", "Loading models…")}</p> : <>
+      <div className="pi-model-toolbar">
+        <div className="pi-model-toolbar-row">
+          {allModels.length > 5 ? (
+            <div className="pi-provider-search-wrap pi-model-search-wrap">
+              <IconSearchOutline16 size={13} className="pi-provider-search-icon" />
+              <input className="pi-provider-search pi-provider-search-padded pi-model-search" type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型名称或 ID…", "Search model name or ID…")} value={query} onChange={(event) => setQuery(event.target.value)} />
+              {query && <button type="button" className="pi-provider-search-clear" aria-label={t("清空搜索", "Clear search")} onClick={() => setQuery("")}>×</button>}
+            </div>
+          ) : (
+            <span className="pi-model-count-summary">
+              {disabledCount > 0
+                ? t(`已启用 ${enabledCount} / ${allModels.length} 个模型`, `${enabledCount} / ${allModels.length} models enabled`)
+                : t(`共 ${allModels.length} 个模型`, `${allModels.length} models`)}
+            </span>
+          )}
+          {!adding && <Button variant="outline" size="md" className="pi-model-add-btn" onClick={() => setAdding(true)}>{t("＋ 添加模型", "＋ Add model")}</Button>}
+        </div>
+
+        {(disabledCount > 0 || overriddenCount > 0) && <div className="pi-model-filter-bar">
+          {disabledCount > 0 ? <div className="pi-provider-filter-row" role="group" aria-label={t("按启用状态筛选", "Filter by enabled state")}>
+            <button type="button" className="pi-provider-filter-pill" data-active={filter === "all" ? "" : undefined} onClick={() => setFilter("all")}>{t("全部", "All")}<span className="pi-provider-filter-count">{allModels.length}</span></button>
+            <button type="button" className="pi-provider-filter-pill" data-active={filter === "enabled" ? "" : undefined} onClick={() => setFilter("enabled")}>{t("已启用", "Enabled")}<span className="pi-provider-filter-count">{enabledCount}</span></button>
+            <button type="button" className="pi-provider-filter-pill" data-active={filter === "disabled" ? "" : undefined} onClick={() => setFilter("disabled")}>{t("已禁用", "Disabled")}<span className="pi-provider-filter-count">{disabledCount}</span></button>
+          </div> : <span />}
+          <div className="pi-provider-models-tools">
+            {disabledCount > 0 && <Button
+              variant="ghost"
+              size="sm"
+              className="pi-model-reset-btn"
+              disabled={bulkBusy}
+              icon={<IconRefreshOutline14 size={12} />}
+              onClick={() => { void runBulk({ action: "reset", scope: "visibility" }); }}
+            >{t("恢复全部启用", "Enable all")}</Button>}
+            {overriddenCount > 0 && <Button
+              variant="ghost"
+              size="sm"
+              className="pi-model-reset-btn"
+              disabled={bulkBusy}
+              onClick={() => setConfirmReset(!confirmReset)}
+            >{t("重置默认", "Reset defaults")}</Button>}
+          </div>
         </div>}
-        {disabledCount > 0 && <div className="pi-provider-filter-row" role="group" aria-label={t("按启用状态筛选", "Filter by enabled state")}>
-          <button type="button" className="pi-provider-filter-pill" data-active={filter === "all" ? "" : undefined} onClick={() => setFilter("all")}>{t("全部", "All")}<span className="pi-provider-filter-count">{allModels.length}</span></button>
-          <button type="button" className="pi-provider-filter-pill" data-active={filter === "enabled" ? "" : undefined} onClick={() => setFilter("enabled")}>{t("已启用", "Enabled")}<span className="pi-provider-filter-count">{enabledCount}</span></button>
-          <button type="button" className="pi-provider-filter-pill" data-active={filter === "disabled" ? "" : undefined} onClick={() => setFilter("disabled")}>{t("已禁用", "Disabled")}<span className="pi-provider-filter-count">{disabledCount}</span></button>
-        </div>}
+      </div>
+
+      {confirmReset && <div className="pi-model-confirm">
+        <span>{t("将重新启用此提供方的全部模型，并恢复已修改内置模型的默认参数？", "Re-enable all models for this provider and discard custom overrides on built-in models?")}</span>
+        <div className="pi-model-confirm-actions">
+          <Button variant="primary" size="sm" disabled={bulkBusy} onClick={() => { void runBulk({ action: "reset", scope: "all" }); }}>{t("确认重置", "Reset")}</Button>
+          <Button variant="ghost" size="sm" disabled={bulkBusy} onClick={() => setConfirmReset(false)}>{t("取消", "Cancel")}</Button>
+        </div>
       </div>}
+
+      {adding && <ModelEditorRow key="new" model={{ id: "", source: "custom", overridden: false, enabled: true }} position={allModels.length + 1} onSave={(fields) => change({ action: "save", model: fields })} onRemove={async () => setAdding(false)} onCancel={() => setAdding(false)} />}
+
       <div className="pi-model-list">{models.map((model, index) => <ModelEditorRow
         key={`${model.id}:${model.name}:${model.contextWindow}:${model.maxTokens}:${model.overridden}:${model.enabled !== false}`}
         model={model}
@@ -258,8 +292,6 @@ export function PiProviderModelsEditor({ providerId, getModels, updateModel }: P
         onToggleEnabled={(nextEnabled) => change({ action: "set_enabled", id: model.id, enabled: nextEnabled })}
       />)}</div>
       {models.length === 0 && !adding && <p className="pi-provider-models-empty">{t("没有匹配的模型", "No matching models")}</p>}
-      {adding && <ModelEditorRow key="new" model={{ id: "", source: "custom", overridden: false, enabled: true }} position={allModels.length + 1} onSave={(fields) => change({ action: "save", model: fields })} onRemove={async () => setAdding(false)} onCancel={() => setAdding(false)} />}
-      {!adding && <button type="button" className="pi-model-add" onClick={() => setAdding(true)}>{t("＋ 添加模型", "＋ Add model")}</button>}
     </>}
   </section>;
 }
