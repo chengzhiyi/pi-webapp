@@ -218,3 +218,103 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("resized image hints and prompt transforms confirm optimistic sends without duplicating bubbles or reverting to sending", async ({ page }) => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-activity-resized-image-"));
+  const root = `/Users/example/.pi/agent/pi-web/attachments/${"f".repeat(64)}`;
+  const dimHint = "[Image: original 2930x2234, displayed at 2000x1525. Multiply coordinates by 1.47 to map to original image.]";
+  let session: SessionView = {
+    schemaVersion: 1, sessionId: "img-hint", cwd, name: "New Session", model: "example/model",
+    thinkingLevel: "off", thinkingLevels: ["off"], idle: true, contextUsage: null, messages: [], pluginEntries: [], streaming: null,
+  };
+  let sendCount = 0;
+  const host: BridgeHost = {
+    snapshot: () => session, models: () => [{ provider: "example", id: "model", name: "Example" }], commands: () => [],
+    hosted: {
+      inventory: async () => ({ plugins: [] }),
+      manage: async () => { throw new Error("No hosted fixture management"); },
+      action: async () => { throw new Error("No hosted fixture actions"); },
+      views: async () => { throw new Error("No hosted fixture views"); },
+      asset: async () => null,
+    },
+    async send(_id, text) {
+      sendCount += 1;
+      const persistedText = sendCount === 1
+        ? `${text}\n\n附件 "image.png"：${root}/image.png\n\n${dimHint}`
+        : `[Transformed by extension] ${text}`;
+      session = {
+        ...session,
+        idle: false,
+        messages: [...session.messages, { id: `user-${sendCount}`, role: "user", timestamp: new Date().toISOString(), blocks: [{ kind: "text", text: persistedText }] }],
+      };
+      bridge.publish({ type: "snapshot", session });
+    },
+    abort() { session = { ...session, idle: true, streaming: null }; bridge.publish({ type: "snapshot", session }); },
+    async newSession() {}, async setModel() {}, async setThinkingLevel() {},
+    config: () => ({ projectTrusted: false, global: { packages: [], extensions: [], skills: [] }, project: { packages: [], extensions: [], skills: [] }, installed: { packages: [], extensions: [], skills: [] } }),
+    async updateConfig() { return this.config(); },
+    async workspaces() { return { items: [], activeId: null, sessions: [] }; },
+    async addWorkspace() {}, async selectWorkspace() {}, async newSessionInWorkspace() {}, async removeWorkspace() {}, async selectSession() {},
+  };
+  const bridge = await startBridge(host, fileURLToPath(new URL("../../web/dist/", import.meta.url)), new NodeTelemetry({ env: { PI_WEB_SENTRY_ENABLED: "false" }, monitor: false }));
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => { localStorage.setItem("pi-web-locale", "zh"); });
+  const activity = page.locator("[data-agent-activity]");
+  const editor = page.getByRole("textbox", { name: /给当前 Pi 会话发送消息|Send a message to the current Pi session/ });
+  try {
+    await page.goto(bridge.url);
+    await expect(editor).toBeEditable();
+
+    // Case 1: Backend appends attachment path + SDK image dimension note.
+    await editor.fill("为什么变成了 灰色，解释一下");
+    await editor.press("Enter");
+    await expect(page.locator('[data-message-role="user"]')).toHaveCount(1);
+    await expect(page.locator('[data-message-role="user"]').first()).toContainText("为什么变成了 灰色，解释一下");
+    await expect(page.locator('[data-message-role="user"]').first()).not.toContainText("附件");
+    await expect(page.locator('[data-message-role="user"]').first()).not.toContainText("Multiply coordinates");
+    await expect(activity).toHaveAttribute("data-agent-activity", "working");
+
+    // Simulate a tool call followed by the inter-step working gap (streaming becomes null).
+    session = {
+      ...session,
+      idle: false,
+      streaming: null,
+      messages: [
+        ...session.messages,
+        { id: "a1", role: "assistant", timestamp: new Date().toISOString(), blocks: [{ kind: "toolCall", toolName: "read", toolCallId: "c1", text: '{"path":"SKILL.md"}' }] },
+        { id: "t1", role: "tool", toolCallId: "c1", timestamp: new Date().toISOString(), blocks: [{ kind: "text", text: "ok" }] },
+      ],
+    };
+    bridge.publish({ type: "snapshot", session });
+    await expect(page.locator('[data-message-role="user"]')).toHaveCount(1);
+    await expect(activity).toHaveAttribute("data-agent-activity", "working");
+    await expect(activity.getByRole("status")).toHaveText("正在分析工具结果");
+
+    // Finish turn 1.
+    session = {
+      ...session,
+      idle: true,
+      messages: [...session.messages, { id: "a2", role: "assistant", timestamp: new Date().toISOString(), blocks: [{ kind: "text", text: "已解释原因" }] }],
+    };
+    bridge.publish({ type: "snapshot", session });
+    await expect(activity).toHaveCount(0);
+
+    // Case 2: Server/extension transforms the persisted user prompt text.
+    await editor.fill("原始提示词");
+    await editor.press("Enter");
+    await expect(page.locator('[data-message-role="user"]')).toHaveCount(2);
+    await expect(activity).toHaveAttribute("data-agent-activity", "working");
+    session = {
+      ...session,
+      idle: true,
+      messages: [...session.messages, { id: "a3", role: "assistant", timestamp: new Date().toISOString(), blocks: [{ kind: "text", text: "完成" }] }],
+    };
+    bridge.publish({ type: "snapshot", session });
+    await expect(activity).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await bridge.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

@@ -105,6 +105,29 @@ function expandedSkill(text: string): { token: string; args: string } | undefine
   if (match) return { token: `/skill:${match[1]}`, args: match[2]?.trim() ?? "" };
 }
 
+const IMAGE_DIMENSION_HINT = /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+(?:\.\d+)? to map to original image\.\]$/u;
+const IMAGE_CONVERTED_HINT = /^\[Image converted from [^\s\]]+ to [^\s\]]+\.\]$/u;
+const IMAGE_OMITTED_HINT = /^\[Image omitted: (?:could not be converted to a supported inline image format|could not be resized below the inline image size limit)\.\]$/u;
+
+function isImageProcessingHintLine(line: string): boolean {
+  return IMAGE_DIMENSION_HINT.test(line)
+    || IMAGE_CONVERTED_HINT.test(line)
+    || IMAGE_OMITTED_HINT.test(line);
+}
+
+/**
+ * Strip trailing image-normalization hints appended by pi-coding-agent's `_startRun`
+ * (`${prompt}\n\n${hints.join("\n")}`) so stored attachment paths, tab context, and
+ * selection references remain parseable and hidden from user-facing transcripts.
+ */
+function stripTrailingImageHints(text: string): string {
+  const separator = text.lastIndexOf("\n\n");
+  const tail = separator === -1 ? text : text.slice(separator + 2);
+  const lines = tail.split("\n");
+  if (lines.length === 0 || !lines.every(isImageProcessingHintLine)) return text;
+  return separator === -1 ? "" : text.slice(0, separator);
+}
+
 /** Separate agent-facing metadata from the user's message without changing the stored prompt. */
 export function displayUserMessage(text: string): {
   text: string;
@@ -114,7 +137,7 @@ export function displayUserMessage(text: string): {
   skill?: ReturnType<typeof expandedSkill>;
 } {
   const attachments: Array<{ name: string; image: boolean }> = [];
-  let visible = text;
+  let visible = stripTrailingImageHints(text);
   while (true) {
     const match = /(^|\n\n)附件 ("(?:\\.|[^"\\])*")：([^\n]+)$/u.exec(visible);
     if (!match || !/[\\/]pi-web[\\/]attachments[\\/][a-f0-9]{64}[\\/]/u.test(match[3]!)) break;

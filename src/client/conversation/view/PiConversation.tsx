@@ -14,7 +14,12 @@ import type { CommandOption, ModelOption } from "../../bridge/pi-bridge.ts";
 import { PiMarkdown } from "./PiMarkdown.tsx";
 import { ReasoningRow } from "#client/conversation/message/ReasoningRow.tsx";
 import { AgentActivity } from "#client/conversation/message/AgentActivity.tsx";
-import { conversationActivity, conversationActivityDetail, conversationIsWorking } from "../model/conversation-activity.ts";
+import {
+  conversationActivity,
+  conversationActivityDetail,
+  conversationIsWorking,
+  isOptimisticConfirmed,
+} from "../model/conversation-activity.ts";
 import { useActivityElapsed } from "../model/use-activity-elapsed.ts";
 import { StreamingSpeedRow, ToolRow, TurnActions, TurnProcess } from "#client/conversation/message/ProcessRow.tsx";
 import { useHostedTranscript } from "../../plugins/hosted/ui/transcript.ts";
@@ -1210,15 +1215,8 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
   const [externalDraft, setExternalDraft] = useState<{ id: number; sessionId: string; text: string } | null>(null);
   const externalDraftSeq = useRef(0);
   const treeAbort = useRef<AbortController | null>(null);
-  const [optimistic, setOptimistic] = useState<{ id: string; sessionId: string; text: string; wire: string; selectionRefIds: string[]; files: File[]; knownIds: Set<string>; timestamp: string } | null>(null);
-  const confirmed = optimistic && session?.sessionId === optimistic.sessionId && session.messages.some((message) => {
-    if (message.role !== "user" || optimistic.knownIds.has(message.id)) return false;
-    const parsed = displayUserMessage(message.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n"));
-    if (parsed.text !== optimistic.text) return false;
-    if (optimistic.selectionRefIds.length === 0) return true;
-    const refs = parsed.selectionRefs ?? [];
-    return refs.length === optimistic.selectionRefIds.length && refs.every((item, index) => item.id === optimistic.selectionRefIds[index]);
-  });
+  const [optimistic, setOptimistic] = useState<{ id: string; sessionId: string; text: string; wire: string; selectionRefIds: string[]; files: File[]; knownIds: Set<string>; accepted: boolean; timestamp: string } | null>(null);
+  const confirmed = isOptimisticConfirmed(optimistic, session, streaming);
   useEffect(() => {
     if (optimistic && (confirmed || (session && session.sessionId !== optimistic.sessionId))) setOptimistic(null);
   }, [optimistic, confirmed, session?.sessionId]);
@@ -1271,8 +1269,11 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     if (delivery) { await onSend(wireText, attachments, delivery, refs); return; }
     const id = `pending-${randomUUID()}`;
     const optimisticWire = refs ? withSelectionReferences(wireText, refs) : wireText;
-    setOptimistic({ id, sessionId: session.sessionId, text, wire: optimisticWire, selectionRefIds: refs ? refs.map(item => item.id) : [], files, knownIds: new Set(session.messages.map((message) => message.id)), timestamp: new Date().toISOString() });
-    try { await onSend(wireText, attachments, undefined, refs); }
+    setOptimistic({ id, sessionId: session.sessionId, text, wire: optimisticWire, selectionRefIds: refs ? refs.map(item => item.id) : [], files, knownIds: new Set(session.messages.map((message) => message.id)), accepted: false, timestamp: new Date().toISOString() });
+    try {
+      await onSend(wireText, attachments, undefined, refs);
+      setOptimistic((current) => current?.id === id ? { ...current, accepted: true } : current);
+    }
     catch (cause) { setOptimistic((current) => current?.id === id ? null : current); throw cause; }
   };
   const root = useRef<HTMLDivElement>(null);
