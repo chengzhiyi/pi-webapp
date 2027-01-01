@@ -91,8 +91,10 @@ const LONG_LIVED_ROUTES = new Set([
 
 /**
  * Routes whose latency is inherently governed by external network I/O
- * (npm registry, Pi Hub, remote peers, LLM providers), package-manager
- * subprocesses, large binary blob transfers, or blocking OS dialogs.
+ * (npm registry, Pi Hub, remote peers, LLM providers), agent prompt
+ * preflight (extension hooks, pre-run compaction, OAuth refresh, image
+ * worker resizing, Git worktree leases), package-manager subprocesses,
+ * large binary uploads/blob transfers, or blocking OS dialogs.
  * Their timing stays observable in /api/runtime/perf snapshots without
  * triggering local-API slow_route warnings.
  */
@@ -100,12 +102,21 @@ const EXTERNAL_LATENCY_ROUTES = new Set([
   "/api/update",
   "/api/update/cancel",
   "/api/directory/pick",
+  "/api/message",
+  "/api/side-chat/send",
+  "/api/resume",
+  "/api/prompt-queue",
+  "/api/attachment",
   "/api/compact",
   "/api/session/tree/navigate",
   "/api/hosted-plugins/discover",
   "/api/hosted-plugins/manage",
   "/api/hosted-plugins/action",
   "/api/plugin-action",
+]);
+
+const EXTERNAL_LATENCY_METHOD_ROUTES = new Set([
+  "POST /api/config",
 ]);
 
 const EXTERNAL_LATENCY_ROUTE_PREFIXES = [
@@ -115,9 +126,10 @@ const EXTERNAL_LATENCY_ROUTE_PREFIXES = [
   "/api/workspace-assets/blobs/",
 ] as const;
 
-function isExternalLatencyRoute(route: string): boolean {
+function isExternalLatencyRoute(method: string, route: string): boolean {
   const pathname = route.split("?", 1)[0] ?? route;
   return EXTERNAL_LATENCY_ROUTES.has(pathname)
+    || EXTERNAL_LATENCY_METHOD_ROUTES.has(`${method.toUpperCase()} ${pathname}`)
     || EXTERNAL_LATENCY_ROUTE_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
@@ -254,7 +266,7 @@ export class ServerPerfMonitor {
     bucket.recentMs.push(ms);
     if (bucket.recentMs.length > RECENT_SAMPLES_PER_ROUTE) bucket.recentMs.shift();
 
-    if (!isExternalLatencyRoute(route)) {
+    if (!isExternalLatencyRoute(method, route)) {
       if (ms >= this.slowRouteMs) {
         this.slowRequests++;
         bucket.slowCount++;
