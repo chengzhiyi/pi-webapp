@@ -1,6 +1,8 @@
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { root, verifyInstalledProtocol } from "./build-config.mjs";
 
+await verifyInstalledProtocol(root);
 const protocol = fileURLToPath(import.meta.resolve("@chengzhiyi/pi-web-protocol"));
 await build({
   entryPoints: ["src/adapters/pi/extension.ts"],

@@ -1,4 +1,4 @@
-import type { BridgeEvent, SessionView, SideChatView, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
+import type { BridgeEvent, SessionSnapshotPatch, SessionView, SideChatView, UpdateStatus, ViewMessage, WorkspaceListView } from "./bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
 import type { FleetSnapshotView } from "./fleet.ts";
 import type { HostedSessionActivityEvent } from "./voice-companion.ts";
@@ -54,6 +54,34 @@ function session(value: unknown): value is SessionView {
     && array(message)(value.messages)
     && array(entry => record(entry) && strings(entry, ["id", "pluginId", "kind", "timestamp"])
       && optional(entry, "afterMessageId", string))(value.pluginEntries)
+    && optional(value, "interactions", array(interaction => record(interaction)
+      && strings(interaction, ["requestId", "sessionId", "pluginId", "kind"])))
+    && optional(value, "streaming", nullable(message));
+}
+
+function sessionPatch(value: unknown): value is SessionSnapshotPatch {
+  return record(value) && value.schemaVersion === SESSION_SCHEMA_VERSION
+    && strings(value, ["sessionId", "cwd", "name"])
+    && number(value.baseMessageCount) && Number.isSafeInteger(value.baseMessageCount) && (value.baseMessageCount as number) >= 0
+    && nullable(string)(value.baseLastMessageId)
+    && nullable(string)(value.model) && nullable(string)(value.thinkingLevel)
+    && array(string)(value.thinkingLevels) && boolean(value.idle)
+    && optional(value, "activityId", number)
+    && optional(value, "paused", boolean)
+    && optional(value, "hasPendingPrompts", boolean)
+    && optional(value, "promptQueue", queue => record(queue) && array(string)(queue.steering) && array(string)(queue.followUp))
+    && optional(value, "queuedPrompts", array(item => record(item) && strings(item, ["id", "text"])
+      && Number.isSafeInteger(item.revision) && (item.revision as number) > 0
+      && ["queued", "sending"].includes(item.status as string) && optional(item, "error", string)
+      && array(file => record(file) && string(file.name) && boolean(file.image))(item.attachments)))
+    && nullable(usage => record(usage) && nullable(number)(usage.tokens)
+      && number(usage.contextWindow) && nullable(number)(usage.percent))(value.contextUsage)
+    && array(message)(value.appendMessages)
+    && optional(value, "basePluginEntryCount", count => number(count) && Number.isSafeInteger(count) && (count as number) >= 0)
+    && optional(value, "appendPluginEntries", array(entry => record(entry) && strings(entry, ["id", "pluginId", "kind", "timestamp"])
+      && optional(entry, "afterMessageId", string)))
+    && optional(value, "pluginEntries", array(entry => record(entry) && strings(entry, ["id", "pluginId", "kind", "timestamp"])
+      && optional(entry, "afterMessageId", string)))
     && optional(value, "interactions", array(interaction => record(interaction)
       && strings(interaction, ["requestId", "sessionId", "pluginId", "kind"])))
     && optional(value, "streaming", nullable(message));
@@ -146,6 +174,39 @@ function fleetSnapshot(value: unknown): value is FleetSnapshotView {
     && optional(value, "delegations", array(peerDelegation));
 }
 
+function updateStatus(value: unknown): value is UpdateStatus {
+  return record(value)
+    && string(value.current)
+    && nullable(string)(value.latest)
+    && boolean(value.available)
+    && boolean(value.canRestart)
+    && optional(value, "channel", channel => channel === "stable" || channel === "alpha")
+    && optional(value, "downgrade", boolean)
+    && optionalStrings(value, ["reason", "stagedVersion", "lastCheckedAt", "backgroundError", "skippedFailedVersion"])
+    && optional(value, "updatesPaused", boolean)
+    && optional(value, "requiresDesktopUpgrade", boolean)
+    && optional(value, "desktopShell", shell => record(shell) && strings(shell, ["version", "build"]))
+    && optional(value, "launcher", launcher => record(launcher)
+      && string(launcher.version)
+      && record(launcher.desktopShell)
+      && strings(launcher.desktopShell, ["version", "build"])
+      && boolean(launcher.packageUpdates)
+      && boolean(launcher.releaseChannels)
+      && number(launcher.handoffProtocol))
+    && optional(value, "launcherHandoff", handoff => record(handoff) && boolean(handoff.supported) && boolean(handoff.required))
+    && optional(value, "recovery", recovery => record(recovery) && strings(recovery, ["version", "phase"]) && boolean(recovery.canCancel))
+    && optional(value, "pluginWarnings", array(warning => record(warning) && strings(warning, ["pluginId", "message"])))
+    && optional(value, "lastFailure", failure => record(failure) && strings(failure, ["version", "message"]))
+    && optional(value, "stage", stage => string(stage) && ["idle", "checking", "staging", "ready", "scheduled", "restarting"].includes(stage as string))
+    && optional(value, "scheduled", scheduled => record(scheduled)
+      && string(scheduled.version)
+      && boolean(scheduled.canForce)
+      && array(blocker => record(blocker)
+        && string(blocker.kind)
+        && ["chat", "plugin_write", "login", "workflow_job", "terminal"].includes(blocker.kind as string)
+        && string(blocker.message))(scheduled.blockers));
+}
+
 /** Reject malformed events before they enter UI state; errors never echo wire content. */
 export function parseBridgeEvent(value: unknown): BridgeEvent {
   if (!record(value) || !string(value.type)) throw new Error("Invalid stream event");
@@ -154,6 +215,10 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       if (record(value.session) && value.session.schemaVersion !== SESSION_SCHEMA_VERSION) throw new Error("Unsupported session schema");
       if (session(value.session)) return { type: "snapshot", session: value.session };
       throw new Error("Invalid session snapshot");
+    case "snapshot_patch":
+      if (record(value.patch) && value.patch.schemaVersion !== SESSION_SCHEMA_VERSION) throw new Error("Unsupported session schema");
+      if (sessionPatch(value.patch)) return { type: "snapshot_patch", patch: value.patch };
+      throw new Error("Invalid session snapshot patch");
     case "stream":
       if (value.message === null || message(value.message)) return { type: "stream", message: value.message };
       break;
@@ -175,6 +240,9 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       break;
     case "fleet":
       if (fleetSnapshot(value.snapshot)) return { type: "fleet", snapshot: value.snapshot };
+      break;
+    case "update_state":
+      if (updateStatus(value.status)) return { type: "update_state", status: value.status };
       break;
     case "shutdown":
       if (optional(value, "reconnect", boolean)) return { type: "shutdown", ...(value.reconnect === undefined ? {} : { reconnect: value.reconnect as boolean }) };

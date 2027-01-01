@@ -20,7 +20,7 @@ import { identifySubagentSessions, readSubagentMessages } from "../sessions/suba
 import { buildResourceInventory } from "../plugins/registry/config-inventory.ts";
 import { preferBrowserLogin, type LoginMethod } from "../models/provider-login.ts";
 import { addCustomProvider, type CustomProviderInput } from "../models/custom-provider.ts";
-import { getProviderModels, updateProviderModel, type ModelChange } from "../models/provider-model-config.ts";
+import { filterEnabledModels, getProviderModels, syncNewProviderEnabledModels, updateProviderModel, type ModelChange } from "../models/provider-model-config.ts";
 import { openWebPage } from "../updates/open-web-page.ts";
 import { SelfUpdater } from "../updates/self-update.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -125,6 +125,7 @@ interface SharedState {
   peerTrust?: PeerTrustStore;
   workflowJobs?: WorkflowJobService;
   fleetCoordinator?: FleetCoordinator;
+  selfUpdater?: SelfUpdater;
   hostedMode?: boolean;
   releaseHostedTui?: () => void;
   offHostedThaw?: () => void;
@@ -1014,6 +1015,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (event.reason === "reload") return;
     // Keep retained scopes available until every frame and Agent batch has drained.
     shared.peerTrust?.clearAll();
+    shared.selfUpdater?.stopBackgroundStaging();
+    shared.selfUpdater = undefined;
     shared.fleetCoordinator?.close();
     shared.fleetCoordinator = undefined;
     await shared.hosted?.shutdown();
@@ -1086,6 +1089,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           const previous = shared.bridge;
           if (shared.workspaceSessions && (shared.workspaceSessions.telemetryVersion !== 2 || shared.workspaceSessions.runtimeVersion !== 4) && shared.workspaceSessions.session && !shared.workspaceSessions.session.isIdle) throw new Error("请等待当前回复结束再切换工作区");
           shared.bridge = null;
+          shared.selfUpdater?.stopBackgroundStaging();
+          shared.selfUpdater = undefined;
           shared.fleetCoordinator?.close();
           shared.fleetCoordinator = undefined;
           await previous.close();
@@ -1326,10 +1331,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               shared.fleetCoordinator?.markDelegationRead(peerId, sessionId);
             },
             onSubscriberCountChange: (count) => { shared.fleetCoordinator?.setActiveSubscribers(count); },
-            selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
-              pluginWarnings: version => shared.hosted!.manager.hostUpdateWarnings(version),
-              prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
-              beforeRestart: force => shared.hosted!.prepareRestart(force) })),
+            selfUpdate: (() => {
+              shared.selfUpdater?.stopBackgroundStaging();
+              const updater = scheduleReleasePrune(new SelfUpdater({
+                agentDir: getAgentDir(),
+                packageRoot: resolve(webRoot, "../.."),
+                launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
+                pluginWarnings: version => shared.hosted!.manager.hostUpdateWarnings(version),
+                prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
+                beforeRestart: (force, mode) => shared.hosted!.prepareRestart(force, mode),
+              }));
+              shared.selfUpdater = updater;
+              return updater;
+            })(),
             snapshot,
             sessionMeta,
             busyGitWorkspaces: () => {
@@ -1463,10 +1477,23 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (shared.selected === "sdk") return shared.workspaceSessions?.models() ?? [];
               const active = shared.current;
               if (!active) throw new Error("没有活动会话");
-              const scoped = active.scopedModels?.map((item) => `${item.model.provider}/${item.model.id}`) ?? [];
-              return active.modelRegistry.getAvailable()
-                .filter((model) => scoped.length === 0 || scoped.includes(`${model.provider}/${model.id}`))
-                .map((model) => ({ provider: model.provider, id: model.id, name: model.name }));
+              const available = active.modelRegistry.getAvailable();
+              const runtime = await currentProviderRuntime().catch(() => null);
+              const settings = SettingsManager.create(active.cwd, getAgentDir(), { projectTrusted: active.isProjectTrusted?.() ?? false });
+              const enabledPatterns = settings.getEnabledModels();
+              let filtered = available;
+              if (enabledPatterns?.length) {
+                filtered = filterEnabledModels(available, enabledPatterns);
+              } else {
+                const scoped = active.scopedModels?.map((item) => `${item.model.provider}/${item.model.id}`) ?? [];
+                if (scoped.length > 0) filtered = available.filter((model) => scoped.includes(`${model.provider}/${model.id}`));
+              }
+              return filtered.map((model) => ({
+                provider: model.provider,
+                providerName: runtime?.getProvider(model.provider)?.name ?? model.provider,
+                id: model.id,
+                name: model.name,
+              }));
             },
             async providers() {
               const runtime = await currentProviderRuntime();
@@ -1481,7 +1508,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             },
             async providerModels(providerId: string) {
               const runtime = await currentProviderRuntime();
-              return getProviderModels(join(getAgentDir(), "models.json"), providerId, runtime);
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              const extraAvailable = shared.current?.modelRegistry.getAvailable();
+              return getProviderModels(join(getAgentDir(), "models.json"), providerId, runtime, settings, extraAvailable);
             },
             async updateProviderModel(sessionId: string, providerId: string, change: ModelChange) {
               activeSession(sessionId);
@@ -1490,11 +1519,21 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               if (change.action === "remove" && selectedModel === `${providerId}/${change.id}`) throw new Error("请先切换当前使用的模型");
               if (change.action === "save" && change.originalId && change.originalId !== change.model.id && selectedModel === `${providerId}/${change.originalId}`) throw new Error("请先切换当前使用的模型");
               const runtime = await currentProviderRuntime();
-              await updateProviderModel(join(getAgentDir(), "models.json"), providerId, change, runtime);
-              await runtime.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
-              await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
-              const affectedModelId = change.action === "save" ? change.model.id : change.action === "base_url" && selectedModel?.startsWith(`${providerId}/`) ? selectedModel.slice(providerId.length + 1) : null;
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              const extraAvailable = shared.current?.modelRegistry.getAvailable();
+              await updateProviderModel(join(getAgentDir(), "models.json"), providerId, change, runtime, settings, extraAvailable);
+              const needsRuntimeRefresh = change.action === "save" || change.action === "remove" || change.action === "base_url" || (change.action === "reset" && change.scope === "all");
+              if (needsRuntimeRefresh) {
+                await runtime.refresh({ providers: [providerId], allowNetwork: false });
+                await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
+                await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
+              }
+              await shared.workspaceSessions?.reloadSettings();
+              const affectedModelId = change.action === "save"
+                ? change.model.id
+                : (change.action === "base_url" || (change.action === "reset" && change.scope === "all")) && selectedModel?.startsWith(`${providerId}/`)
+                  ? selectedModel.slice(providerId.length + 1)
+                  : null;
               if (affectedModelId && selectedModel === `${providerId}/${affectedModelId}`) {
                 if (shared.selected === "sdk") {
                   try { await shared.workspaceSessions!.setModel(providerId, affectedModelId); }
@@ -1522,7 +1561,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await runtime.login(providerId, method, preferBrowserLogin(providerId, method, interaction));
               await runtime.refresh({ providers: [providerId], allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ providers: [providerId], allowNetwork: false });
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              await syncNewProviderEnabledModels(providerId, runtime, settings, shared.current?.modelRegistry.getAvailable());
               await shared.workspaceSessions?.refreshModelRuntimes({ providers: [providerId], allowNetwork: false });
+              await shared.workspaceSessions?.reloadSettings();
             },
             async addCustomProvider(sessionId: string, input: CustomProviderInput) {
               activeSession(sessionId);
@@ -1532,7 +1574,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               await addCustomProvider(join(getAgentDir(), "models.json"), input);
               await runtime.refresh({ allowNetwork: false });
               await shared.current?.modelRegistry.refresh({ allowNetwork: false });
+              const settings = SettingsManager.create(snapshot().cwd, getAgentDir());
+              await syncNewProviderEnabledModels(input.id, runtime, settings, shared.current?.modelRegistry.getAvailable());
               await shared.workspaceSessions?.refreshModelRuntimes({ allowNetwork: false });
+              await shared.workspaceSessions?.reloadSettings();
             },
             commands() {
               const workspace = shared.workspaceSessions?.session;
@@ -1813,7 +1858,16 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             const platform = localFilePlatform();
             const key = platform && await localFileKey(getAgentDir(), true);
             shared.bridge = await startBridge(host, webRoot, shared.telemetry, { localFileGrant: platform && key ? { platform, key } : undefined });
+            if (process.env.PI_WEBAPP_DISABLE_AUTO_STAGE !== "1") {
+              shared.selfUpdater?.startBackgroundStaging({
+                onChange: (status) => {
+                  shared.bridge?.publish({ type: "update_state", status });
+                },
+              });
+            }
           } catch (cause) {
+            shared.selfUpdater?.stopBackgroundStaging();
+            shared.selfUpdater = undefined;
             shared.fleetCoordinator?.close();
             shared.fleetCoordinator = undefined;
             // Pi RPC can acknowledge the prompt even when the /web handler fails.

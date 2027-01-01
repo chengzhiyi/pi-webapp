@@ -177,16 +177,38 @@
   flex-direction: column;
 }
 
-/* Header (figma .Header 501:29981): h54, pad (10,20,14,8), close right. */
+/* Header (figma .Header 501:29981): sticky section title/back bar + actions + close. */
 .header {
   flex: none;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 54px;
-  padding: 20px 14px 8px 10px;
+  gap: 12px;
+  min-height: 56px;
+  padding: 14px 16px 10px 24px;
   box-sizing: border-box;
+  border-bottom: 1px solid transparent;
+  transition: border-color 140ms ease;
+}
+
+.header[data-scrolled] {
+  border-bottom-color: var(--dsw-alias-border-l2);
+}
+
+.headerStart {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.headerEnd {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .actions {
@@ -195,11 +217,11 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-left: auto;
 }
 
 /* Close button (figma .Icon_container 501:29982): 28x28, r28, 14px glyph. */
 .close {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -217,12 +239,15 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Options area (figma Options 501:29983): pad (24,0,24,24), scrolls. */
+/* Options area: reserve a stable scrollbar gutter so toggling disclosures or
+   switching tabs never shifts content width, and compensate right padding so
+   left/right visual gutters stay symmetric (24px). */
 .options {
   flex: 1;
   min-height: 0;
-  padding: 0 24px 24px;
+  padding: 4px calc(24px - var(--piw-scrollbar-width, 6px)) 24px 24px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* Visually-hidden text seat (close button accessible name from slot content). */
@@ -253,6 +278,6 @@
   .navTitle { padding: 0 4px; }
   .navList { flex-direction: row; overflow-x: auto; }
   .navCell { flex: none; height: 36px; padding: 7px 10px; }
-  .header { height: 42px; padding-top: 8px; }
-  .options { padding: 0 16px 20px; }
+  .header { min-height: 46px; padding: 10px 14px 8px 16px; }
+  .options { padding: 4px calc(16px - var(--piw-scrollbar-width, 6px)) 20px 16px; }
 }

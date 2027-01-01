@@ -105,3 +105,38 @@ test("round-trips structured selection references alongside legacy tab context, 
   assert.equal(inspectEmbeddedSelectionReferences(malformed).hasMarker, true);
   assert.equal(inspectEmbeddedSelectionReferences(malformed).refs, null);
 });
+
+test("strips trailing pi-coding-agent image normalization hints before parsing attachments and metadata", () => {
+  const root = `/Users/example/.pi/agent/pi-web/attachments/${"d".repeat(64)}`;
+  const dimHint = "[Image: original 2930x2234, displayed at 2000x1525. Multiply coordinates by 1.47 to map to original image.]";
+  const convHint = "[Image converted from image/heic to image/png.]";
+  const omitHint = "[Image omitted: could not be resized below the inline image size limit.]";
+  const context = { title: "Canvas", kind: "plugin", contentId: "canvas-1", plugin: "excalidraw" };
+
+  // Single resized image attachment (exact regression case)
+  const singleResized = `为什么变成了 灰色，解释一下\n\n附件 "image.png"：${root}/image.png\n\n${dimHint}`;
+  assert.deepEqual(displayUserMessage(singleResized), {
+    text: "为什么变成了 灰色，解释一下",
+    attachments: [{ name: "image.png", image: true }],
+  });
+
+  // Multiple stacked image hints + workspace context + multiple attachments
+  const multiResized = `${withWorkspaceContext("对比这两张图", context)}\n\n附件 "a.png"：${root}/a.png\n\n附件 "b.heic"：${root}/b.heic\n\n${dimHint}\n${convHint}\n${omitHint}`;
+  assert.deepEqual(displayUserMessage(multiResized), {
+    text: "对比这两张图",
+    attachments: [{ name: "a.png", image: true }, { name: "b.heic", image: false }],
+    context,
+  });
+
+  // Image-only message with no user text
+  assert.deepEqual(displayUserMessage(`附件 "image.png"：${root}/image.png\n\n${dimHint}`), {
+    text: "",
+    attachments: [{ name: "image.png", image: true }],
+  });
+
+  // Mid-text or non-hint trailing paragraphs remain ordinary user text
+  const quoted = `为什么会出现这个提示：\n\n${dimHint}\n请解释`;
+  assert.deepEqual(displayUserMessage(quoted), { text: quoted, attachments: [] });
+  const inline = `请解释 ${dimHint}`;
+  assert.deepEqual(displayUserMessage(inline), { text: inline, attachments: [] });
+});

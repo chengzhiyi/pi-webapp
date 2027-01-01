@@ -6,17 +6,19 @@
 // take no part. Every record here carries a schema version and fails open: unreadable, unknown or
 // expired state is moved aside (never deleted) and treated as absent.
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { desktopProtocolVersion, desktopUpdatePath, readDesktopRelease, validateDesktopRelease, writeDesktopRelease } from "./managed-release.mjs";
-import { parseVersion } from "./release-version.mjs";
+import { compareVersions, parseVersion } from "./release-version.mjs";
 
 export const upgradeSchema = 1;
 /** A candidate nobody restarted into within a day is stale: download it again. */
 export const candidateTtlMs = 24 * 60 * 60_000;
+const maxFailedVersions = 10;
 export const upgradeRoot = agentDir => join(agentDir, "pi-web", "upgrade");
 export const candidatePath = agentDir => join(upgradeRoot(agentDir), "candidate.json");
 export const upgradeTransactionPath = agentDir => join(upgradeRoot(agentDir), "transaction.json");
+export const failedVersionsPath = agentDir => join(upgradeRoot(agentDir), "failed-versions.json");
 const historyRoot = agentDir => join(upgradeRoot(agentDir), "history");
 const uuid = /^[a-f0-9-]{36}$/i;
 
@@ -124,4 +126,91 @@ export async function rollbackSelection(selection) {
   if (selection.before) await atomicBytes(selection.path, selection.before);
   else await unlink(selection.path).catch(error => { if (error?.code !== "ENOENT") throw error; });
   return true;
+}
+
+function validFailedVersionEntry(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  try { parseVersion(value.version); } catch { return false; }
+  return typeof value.reason === "string" && typeof value.failedAt === "string" && !Number.isNaN(Date.parse(value.failedAt));
+}
+
+export async function readFailedVersions(agentDir) {
+  const path = failedVersionsPath(agentDir);
+  let raw;
+  try { raw = await readFile(path, "utf8"); }
+  catch (error) {
+    if (error?.code === "ENOENT") return [];
+    await quarantine(path, "corrupt").catch(() => {});
+    return [];
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch {
+    await quarantine(path, "corrupt").catch(() => {});
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema !== upgradeSchema
+      || !Array.isArray(parsed.entries) || !parsed.entries.every(validFailedVersionEntry)) {
+    await quarantine(path, "corrupt").catch(() => {});
+    return [];
+  }
+  return parsed.entries.slice(0, maxFailedVersions);
+}
+
+export async function recordFailedVersion(agentDir, entry) {
+  const nextEntry = {
+    version: entry?.version,
+    failedAt: entry?.failedAt ?? new Date().toISOString(),
+    reason: typeof entry?.reason === "string" ? entry.reason : String(entry?.reason ?? ""),
+  };
+  if (!validFailedVersionEntry(nextEntry)) throw new Error("Invalid failed version entry");
+  const existing = await readFailedVersions(agentDir);
+  const entries = [nextEntry, ...existing.filter(item => item.version !== nextEntry.version)]
+    .sort((a, b) => Date.parse(b.failedAt) - Date.parse(a.failedAt))
+    .slice(0, maxFailedVersions);
+  await mkdir(upgradeRoot(agentDir), { recursive: true, mode: 0o700 });
+  await atomicJson(failedVersionsPath(agentDir), { schema: upgradeSchema, entries });
+  return entries;
+}
+
+export async function isFailedVersion(agentDir, version) {
+  const entries = await readFailedVersions(agentDir);
+  return entries.some(entry => entry.version === version);
+}
+
+export async function readUpdateChannel(agentDir) {
+  try {
+    const preference = JSON.parse(await readFile(join(agentDir, "pi-web", "update-preferences.json"), "utf8"));
+    if (!preference || typeof preference !== "object" || Array.isArray(preference)) return null;
+    if (preference.channel === undefined) return "stable";
+    return preference.channel === "stable" || preference.channel === "alpha" ? preference.channel : null;
+  } catch (error) {
+    if (error?.code === "ENOENT") return "stable";
+    return null;
+  }
+}
+
+export async function evaluateColdStartCandidate({ agentDir, currentVersion, channel, paused = false, validateDesktop }) {
+  if (paused === true) return { candidate: null, skipReason: "paused" };
+  const candidate = await readCandidate(agentDir);
+  if (!candidate) return { candidate: null, skipReason: "no-candidate" };
+  if (candidate.channel !== channel) return { candidate: null, skipReason: "channel-mismatch" };
+  if (candidate.downgrade) return { candidate: null, skipReason: "downgrade" };
+  let comparison;
+  try { comparison = compareVersions(candidate.version, currentVersion); }
+  catch { return { candidate: null, skipReason: "invalid-current-version" }; }
+  if (comparison <= 0) return { candidate: null, skipReason: "not-newer" };
+  if (await isFailedVersion(agentDir, candidate.version)) return { candidate: null, skipReason: "failed-version" };
+  const requiredFiles = [
+    candidate.launcher,
+    join(candidate.packageRoot, "dist", "extension.js"),
+    join(candidate.packageRoot, "web", "dist", "index.html"),
+  ];
+  try { await Promise.all(requiredFiles.map(file => access(file))); }
+  catch { return { candidate: null, skipReason: "missing-files" }; }
+  if (typeof validateDesktop === "function") {
+    try { await validateDesktop(candidate); }
+    catch (error) { return { candidate: null, skipReason: error instanceof Error ? error.message : String(error) }; }
+  }
+  return { candidate };
 }

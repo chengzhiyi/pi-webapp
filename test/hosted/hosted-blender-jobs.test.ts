@@ -49,6 +49,27 @@ if (mode === "export_blend") {
   console.log("ARGV_JSON " + JSON.stringify({ pre, post }));
   process.exit(0);
 }
+if (getArg("--spec")) {
+  const out = getArg("--output");
+  const groom = getArg("--groom-output") || out.replace(/\\.glb$/i, ".groom.json");
+  const preview = getArg("--preview-output");
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, Buffer.from("glTF-fake-rigged-character"));
+  fs.mkdirSync(path.dirname(groom), { recursive: true });
+  fs.writeFileSync(groom, JSON.stringify({ schema: "pi3d-character-groom/v1", glbPath: out }));
+  console.log("PI3D_PROGRESS character forge complete (100%)");
+  console.log("PI3D_OUTPUT_FILE " + out);
+  console.log("PI3D_OUTPUT_FILE " + groom);
+  if (preview) {
+    fs.mkdirSync(path.dirname(preview), { recursive: true });
+    fs.writeFileSync(preview, Buffer.from(${JSON.stringify(PNG.toString("base64"))}, "base64"));
+    console.log("PI3D_OUTPUT_IMAGE " + preview);
+    console.log("PI3D_OUTPUT_FILE " + preview);
+  }
+  console.log("SCRIPT_USED " + scriptPath);
+  console.log("ARGV_JSON " + JSON.stringify({ pre, post }));
+  process.exit(0);
+}
 if (mode === "frame") {
   const out = getArg("--output");
   fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -89,6 +110,9 @@ async function makeVerifiedPackage(root: string, scriptContent: string): Promise
   const scriptBytes = Buffer.from(scriptContent, "utf8");
   await writeFile(join(root, "dist", "blender-bridge.py"), scriptBytes);
   const hash = createHash("sha256").update(scriptBytes).digest("hex");
+  const forgeBytes = Buffer.from("# verified blender forge\n", "utf8");
+  await writeFile(join(root, "dist", "blender-forge.py"), forgeBytes);
+  const forgeHash = createHash("sha256").update(forgeBytes).digest("hex");
   return {
     id: PLUGIN,
     version: "0.1.14",
@@ -107,6 +131,7 @@ async function makeVerifiedPackage(root: string, scriptContent: string): Promise
     },
     resources: new Map([
       ["dist/blender-bridge.py", { path: "dist/blender-bridge.py", bytes: scriptBytes.length, sha256: hash, mime: "text/x-python" }],
+      ["dist/blender-forge.py", { path: "dist/blender-forge.py", bytes: forgeBytes.length, sha256: forgeHash, mime: "text/x-python" }],
     ]),
   };
 }
@@ -463,10 +488,146 @@ test("blender export_blend command, ephemeral job cleanup on done/cancel, and of
   }
   assert.equal(await pathExists(cancelPayload), false, "ephemeral payload JSON must be deleted even after job cancel");
 
-  // 4. Official catalog declares export_blend command, render_export_blend action, and .blend support
+  // 4. Official catalog declares export_blend & forge_character commands, new tools, and .blend/.glb support
   const entry = OFFICIAL_ENTRIES.find(e => e.id === PLUGIN);
   assert.ok(entry);
   assert.ok(entry.policy.jobs?.commands.includes("export_blend"));
+  assert.ok(entry.policy.jobs?.commands.includes("forge_character"));
+  assert.equal(entry.policy.jobs?.scripts?.forge, "dist/blender-forge.py");
+  assert.equal(entry.policy.tools?.scene3d_character_forge, "character_forge");
+  assert.equal(entry.policy.tools?.scene3d_material_pack, "material_pack");
   assert.ok(entry.policy.actions?.includes("render_export_blend"));
   assert.ok(entry.policy.downloads?.extensions.includes("blend"));
+});
+
+test("blender forge_character command validates paths, cleans up ephemeral specs, and never exposes forge .py", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-forge-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "forge_character"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py", forge: "dist/blender-forge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const pkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  // Hosted asset route must never expose dist/blender-forge.py to browser frames
+  assert.equal(await hostedAsset(pkg, "dist/blender-forge.py", pkg.digest), null);
+
+  const ephemeralSpec = join(workspace, "scenes", "_pi3d_forge_spec_test01.json");
+  await writeFile(ephemeralSpec, JSON.stringify({ archetype: "mpfb" }), "utf8");
+  const view = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "forge_character",
+      args: {
+        spec: "scenes/_pi3d_forge_spec_test01.json",
+        output: "assets/characters/hero.glb",
+        groomOutput: "assets/characters/hero.groom.json",
+        previewOutput: "assets/characters/hero.png",
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+
+  assert.equal(view.state, "done", view.output);
+  assert.deepEqual(view.files, [
+    "assets/characters/hero.glb",
+    "assets/characters/hero.groom.json",
+    "assets/characters/hero.png",
+  ]);
+  assert.equal(view.images?.length, 1);
+  assert.equal(view.images?.[0]?.path, "assets/characters/hero.png");
+  assert.equal(await pathExists(join(workspace, "assets", "characters", "hero.glb")), true);
+  assert.equal(await pathExists(join(workspace, "assets", "characters", "hero.groom.json")), true);
+  assert.equal(await pathExists(join(workspace, "assets", "characters", "hero.png")), true);
+  assert.equal(await pathExists(ephemeralSpec), false, "ephemeral forge spec JSON must be deleted after completion");
+  assert.match(view.output, /SCRIPT_USED .*dist\/blender-forge\.py/);
+
+  // Reject unsafe paths / bad extensions
+  for (const badArgs of [
+    { spec: "../escape.json", output: "assets/hero.glb" },
+    { spec: "scenes/spec.py", output: "assets/hero.glb" },
+    { spec: "scenes/spec.json", output: "../escape.glb" },
+    { spec: "scenes/spec.json", output: "assets/hero.py" },
+    { spec: "scenes/spec.json", output: "assets/hero.glb", groomOutput: "../bad.json" },
+    { spec: "scenes/spec.json", output: "assets/hero.glb", previewOutput: "../bad.png" },
+    { spec: "scenes/spec.json", output: "assets/hero.glb", previewOutput: "assets/bad.jpg" },
+  ]) {
+    await assert.rejects(
+      runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "forge_character", args: badArgs, waitMs: 5000 }, pkg),
+      (e: { code?: string }) => e.code === "invalid_input",
+      JSON.stringify(badArgs),
+    );
+  }
+});
+
+test("older verified package missing newly reviewed forge script still runs render_frame while rejecting forge_character", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-legacy-pkg-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_frame", "forge_character"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py", forge: "dist/blender-forge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const fullPkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const olderPkg: HostedPackage = {
+    ...fullPkg,
+    resources: new Map([["dist/blender-bridge.py", fullPkg.resources.get("dist/blender-bridge.py")!]]),
+  };
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  const frameView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_frame",
+      args: { scene: "scenes/demo.pi3d", output: "scenes/demo.png", engine: "cycles" },
+      waitMs: 10_000,
+    },
+    olderPkg,
+  )) as JobView;
+  assert.equal(frameView.state, "done", frameView.output);
+  assert.match(frameView.output, /SCRIPT_USED .*dist\/blender-bridge\.py/);
+
+  await assert.rejects(
+    runner.call(
+      PLUGIN,
+      scopeOf(workspace),
+      "jobs.start",
+      {
+        command: "forge_character",
+        args: { spec: "scenes/spec.json", output: "assets/hero.glb" },
+        waitMs: 5000,
+      },
+      olderPkg,
+    ),
+    (e: { code?: string }) => e.code === "capability_denied",
+  );
 });

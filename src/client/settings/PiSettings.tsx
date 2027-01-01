@@ -9,7 +9,7 @@ import { LanguageRow } from "#client/settings/LanguageRow.tsx";
 import { UpdateRow } from "#client/settings/UpdateRow.tsx";
 import { HelpRow } from "#client/settings/HelpRow.tsx";
 import type { AppUpdateActions } from "#client/settings/useAppUpdate.ts";
-import { SettingsPanel } from "#client/settings/SettingsPanel.tsx";
+import { SettingsHeader, SettingsPanel } from "#client/settings/SettingsPanel.tsx";
 import { resolveActiveSettingsSection } from "./settings-section.ts";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { isPackageSource } from "../../contracts/config-source.ts";
@@ -112,10 +112,10 @@ export function PiSettings(props: Props) {
   };
   const activePluginSection = pluginSections.find(({ section }) => section.id === effectiveActive);
   return <SettingsPanel title={t("Pi 设置", "Pi Settings")} sections={sections} activeId={effectiveActive} onSelect={(id) => { setActive(id); setError(""); }} onClose={onBack}>
-    {effectiveActive === "general" && <div className="pi-settings-content"><h2>{t("通用设置", "General")}</h2><p className="pi-settings-intro">{t("调整网页的显示方式。", "Choose how the web interface appears.")}</p><div className="pi-settings-general"><LanguageRow /><AppearanceRow /><UpdateRow getUpdate={props.getUpdate} getRunningVersion={props.getRunningVersion} setUpdateChannel={props.setUpdateChannel} cancelUpdate={props.cancelUpdate} update={props.update} /><HelpRow /></div></div>}
+    {effectiveActive === "general" && <div className="pi-settings-content"><SettingsHeader><h2 className="pi-settings-header-title">{t("通用设置", "General")}</h2></SettingsHeader><p className="pi-settings-intro">{t("调整网页的显示方式。", "Choose how the web interface appears.")}</p><div className="pi-settings-general"><LanguageRow /><AppearanceRow /><UpdateRow getUpdate={props.getUpdate} getRunningVersion={props.getRunningVersion} setUpdateChannel={props.setUpdateChannel} cancelUpdate={props.cancelUpdate} update={props.update} /><HelpRow /></div></div>}
     {effectiveActive === "models" && <PiProviderSettings setupMode={props.setupMode} currentModel={props.currentModel} onSetModel={props.onSetModel} onReturnToConversation={onBack} getProviders={props.getProviders} getProviderModels={props.getProviderModels} updateProviderModel={props.updateProviderModel} logoutProvider={props.logoutProvider} addCustomProvider={props.addCustomProvider} startLogin={props.startProviderLogin} getLogin={props.getProviderLogin} getActiveLogin={props.getActiveProviderLogin} respondLogin={props.respondProviderLogin} cancelLogin={props.cancelProviderLogin} refreshModels={props.refreshModels} />}
     {section && <div className="pi-settings-content" key={section.kind}>
-      <h2>{section.title}</h2><p className="pi-settings-intro">{section.hint} {t("添加或移除后会重新加载 Pi 资源。", "Pi resources reload after you add or remove one.")}</p>
+      <SettingsHeader><h2 className="pi-settings-header-title">{section.title}</h2></SettingsHeader><p className="pi-settings-intro">{section.hint} {t("添加或移除后会重新加载 Pi 资源。", "Pi resources reload after you add or remove one.")}</p>
       {error && <p className="pi-settings-error" role="alert">{error}</p>}
       {!config ? loading ? <p role="status">{t("正在读取设置…", "Loading settings…")}</p> : <button className="pi-settings-retry" type="button" onClick={() => { void retryConfig(); }}>{t("重试读取设置", "Retry loading settings")}</button> : <>
         <section className="pi-settings-section" aria-label={`${t("已发现", "Discovered ")}${section.title}`}>

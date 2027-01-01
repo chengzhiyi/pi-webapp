@@ -144,12 +144,19 @@ export class HostedRuntimeProcess {
       this.events.once("idle", idle);
     });
   }
-  async dispose(): Promise<void> {
+  async dispose(force = false): Promise<void> {
     if (this.stopped) return;
-    if (this.inFlight) throw new HostedPluginError("worker_busy", "Refusing to kill a plugin with in-flight operations");
+    if (!force && this.inFlight) throw new HostedPluginError("worker_busy", "Refusing to kill a plugin with in-flight operations");
     if (this.closing) return;
     this.closing = true;
-    try { await this.request("dispose", undefined, 2000); } catch { /* No user invocation remains; teardown may be forced. */ }
+    if (force && this.inFlight) {
+      const error = new HostedPluginError("worker_exited", "Plugin process terminated during forced restart drain");
+      for (const value of this.pending.values()) { clearTimeout(value.timer); value.reject(error); }
+      this.pending.clear();
+      this.events.emit("idle");
+    } else {
+      try { await this.request("dispose", undefined, 2000); } catch { /* No user invocation remains; teardown may be forced. */ }
+    }
     if (this.stopped) return;
     await new Promise<void>(resolve => {
       const finish = () => { clearTimeout(timer); resolve(); };

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
-  AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, LoginMethod,
+  AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, UpdateBlocker, LoginMethod,
   ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, PromptDelivery, QueuedPromptAction,
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
@@ -22,7 +22,7 @@ import type {
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
-  AttachmentReceipt, ConfigKind, ConfigScope, ResourceItem, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest,
+  AttachmentReceipt, ConfigKind, ConfigScope, ResourceItem, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, UpdateStage, UpdateBlocker, ScheduledUpdateView,
   LoginMethod, ProviderView, ProviderModelFields, ProviderModelRow, ProviderModelsView,
   ProviderModelChange, CustomProviderInput, LoginPrompt, LoginEvent, LoginView,
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
@@ -42,6 +42,7 @@ export type {
 import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { HttpError } from "./http-error.ts";
+import { applySessionSnapshotPatch } from "../../contracts/session-patch.ts";
 import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
 import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
@@ -237,15 +238,29 @@ export function usePiBridge() {
   const disabledPluginsRef = useRef<string[] | null>(null);
   const [pluginGeneration, setPluginGeneration] = useState(0);
   const [hostedPluginGeneration, setHostedPluginGeneration] = useState(0);
+  const [updateState, setUpdateState] = useState<UpdateStatus | null>(null);
 
   useEffect(() => {
     if (!token) {
       return;
     }
     let streamingActive = false;
-    return startBridgeEventStream({
+    let latestSession: SessionView | null = null;
+    let sessionEpoch = 0;
+    let resyncAbort: AbortController | null = null;
+    const cancelResync = () => {
+      resyncAbort?.abort();
+      resyncAbort = null;
+    };
+    const applySession = (next: SessionView) => {
+      latestSession = next;
+      setSession(next);
+      setTelemetryState({ sessionId: next.sessionId, idle: next.idle, model: next.model, thinkingLevel: next.thinkingLevel, messageCount: next.messages?.length ?? 0 });
+      if (next.idle || "streaming" in next) setStreaming(next.streaming ?? null);
+    };
+    const stopStream = startBridgeEventStream({
       connect: (signal) => bridgeFetch("/api/events", {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "X-Pi-Event-Patches": "1" },
         // Firefox serializes concurrent cacheable GETs for an identical URL
         // until the first response completes. This NDJSON stream never does.
         cache: "no-store",
@@ -267,9 +282,29 @@ export function usePiBridge() {
       },
       onEvent: (event) => {
         if (event.type === "snapshot") {
-          setSession(event.session);
-          setTelemetryState({ sessionId: event.session.sessionId, idle: event.session.idle, model: event.session.model, thinkingLevel: event.session.thinkingLevel, messageCount: event.session.messages?.length ?? 0 });
-          if (event.session.idle || "streaming" in event.session) setStreaming(event.session.streaming ?? null);
+          sessionEpoch += 1;
+          cancelResync();
+          applySession(event.session);
+        }
+        if (event.type === "snapshot_patch") {
+          const patched = applySessionSnapshotPatch(latestSession, event.patch);
+          if (patched) {
+            sessionEpoch += 1;
+            cancelResync();
+            applySession(patched);
+          } else {
+            cancelResync();
+            const controller = new AbortController();
+            resyncAbort = controller;
+            const expectedEpoch = sessionEpoch;
+            void get<WireSessionView>("/api/session", controller.signal).then((fresh) => {
+              if (!controller.signal.aborted && sessionEpoch === expectedEpoch) {
+                sessionEpoch += 1;
+                resyncAbort = null;
+                applySession(fresh);
+              }
+            }).catch(() => {});
+          }
         }
         if (event.type === "stream") {
           const active = event.message !== null;
@@ -311,6 +346,9 @@ export function usePiBridge() {
           fleetRef.current = event.snapshot;
           setFleet(event.snapshot);
         }
+        if (event.type === "update_state") {
+          setUpdateState(event.status);
+        }
         if (event.type === "error") {
           // A failed reply explains itself in the transcript; only other failures need a toast.
           if (!event.inTranscript) setError(event.message);
@@ -340,7 +378,7 @@ export function usePiBridge() {
         if (!isPageUnloading()) reportError(cause, context);
       },
       onError: setError,
-      onDisconnected: () => { disabledPluginsRef.current = null; setModelsStatus("loading"); },
+      onDisconnected: () => { sessionEpoch += 1; cancelResync(); disabledPluginsRef.current = null; setModelsStatus("loading"); },
       onReload: () => {
         markPageUnloading();
         window.location.reload();
@@ -352,6 +390,11 @@ export function usePiBridge() {
         connectionClosed: () => t("Pi 网页连接已关闭", "The Pi web connection has closed"),
       },
     });
+    return () => {
+      sessionEpoch += 1;
+      cancelResync();
+      stopStream();
+    };
   }, []);
 
   useEffect(() => {
@@ -378,7 +421,7 @@ export function usePiBridge() {
       if (!active) return;
       setModels(previous => previous.length === items.length && previous.every((model, index) => {
         const next = items[index]!;
-        return model.provider === next.provider && model.id === next.id && model.name === next.name;
+        return model.provider === next.provider && model.providerName === next.providerName && model.id === next.id && model.name === next.name;
       }) ? previous : items);
       setModelsStatus("ready");
     }).catch((cause) => {
@@ -630,7 +673,12 @@ export function usePiBridge() {
       catch (cause) { setError(cause instanceof Error ? cause.message : t("切换推理强度失败", "Could not change reasoning effort")); throw cause; }
     },
     async getConfig() { return get<ConfigView>("/api/config"); },
-    async getUpdate(signal?: AbortSignal) { return get<UpdateStatus>("/api/update", signal); },
+    updateState,
+    async getUpdate(signal?: AbortSignal, options?: { refresh?: boolean }) {
+      const status = await get<UpdateStatus>(options?.refresh ? "/api/update?refresh=1" : "/api/update", signal);
+      if (!signal?.aborted) setUpdateState(status);
+      return status;
+    },
     async getRunningVersion(signal?: AbortSignal) {
       // Restart polling expects the service to be briefly unavailable; HTTP/parse errors still report normally.
       return bridgeJson(await bridgeFetch("/api/update/version", { headers: { Authorization: `Bearer ${token}` }, signal }, { expectedNetworkFailure: true })) as Promise<{ current: string | null }>;
@@ -639,11 +687,11 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/update/channel", { sessionId: session.sessionId, channel });
     },
-    async cancelUpdate(): Promise<void> {
+    async cancelUpdate(scope?: "all" | "schedule"): Promise<void> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
-      await post("/api/update/cancel", { sessionId: session.sessionId });
+      await post("/api/update/cancel", { sessionId: session.sessionId, ...(scope ? { scope } : {}) });
     },
-    async update(request?: UpdateRequest): Promise<{ version: string }> {
+    async update(request?: UpdateRequest): Promise<{ accepted?: boolean; status?: "restarting" | "scheduled" | "staging"; version: string; blockers?: UpdateBlocker[]; canForce?: boolean }> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/update", { sessionId: session.sessionId, ...request });
     },

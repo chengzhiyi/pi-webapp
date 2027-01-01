@@ -10,7 +10,7 @@ for (const build of [12,14]) test.describe(`desktop build ${build}`,()=>{
       desktopShell:{version:handedOff?"0.1.39":"0.1.28",build:handedOff?"14":"10"},launcher:{version:"0.1.46",releaseChannels:handedOff,packageUpdates:true,handoffProtocol:supported?1:0},launcherHandoff:{supported,required:!handedOff},reason:handedOff?undefined:"The backend still uses the previous desktop launcher"});
     try {
       await page.addInitScript(()=>localStorage.setItem('pi-web-locale','en'));
-      await page.route('**/api/update',route=>route.fulfill({json:status()}));
+      await page.route(/\/api\/update(?:\?.*)?$/,route=>route.fulfill({json:status()}));
       await page.goto(bridge.url);await page.getByRole('button',{name:'Pi Settings',exact:true}).click();
       await expect(page.getByText('Backend launcher 0.1.46 · Preview persistence unsupported',{exact:true})).toBeVisible();
       await expect(page.getByText('Desktop shell at backend startup 0.1.28 · build 10',{exact:true})).toBeVisible();

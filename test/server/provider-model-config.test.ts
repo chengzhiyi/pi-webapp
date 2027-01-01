@@ -3,8 +3,8 @@ import test from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getProviderModels, updateProviderModel } from "../../src/server/models/provider-model-config.ts";
+import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { filterEnabledModels, getProviderModels, syncNewProviderEnabledModels, updateProviderModel, validModelChange } from "../../src/server/models/provider-model-config.ts";
 
 test("edits built-in models as overrides and preserves unrelated provider configuration", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-web-models-"));
@@ -82,4 +82,120 @@ test("provider API URL overrides requests and can be restored without losing mod
     assert.equal(JSON.parse(await readFile(path, "utf8")).providers.deepseek.modelOverrides["deepseek-flash"].name, "Custom flash");
     await assert.rejects(updateProviderModel(path, "deepseek", { action: "base_url", baseUrl: "file:///tmp/secret" }, runtime), /地址/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("enables, disables, filters, and resets provider models via Pi enabledModels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-models-vis-"));
+  const modelsPath = join(dir, "models.json");
+  const authPath = join(dir, "auth.json");
+  try {
+    await writeFile(authPath, JSON.stringify({
+      deepseek: { type: "api_key", key: "fixture-deepseek-key" },
+      openai: { type: "api_key", key: "fixture-openai-key" },
+    }));
+    const runtime = await ModelRuntime.create({ modelsPath, authPath, refreshOnCreate: false });
+    await runtime.refresh({ allowNetwork: false });
+    const settings = SettingsManager.create(dir, dir);
+
+    const deepseekModels = runtime.getModels("deepseek");
+    assert.ok(deepseekModels.length >= 2, "expected at least two deepseek models");
+    const first = deepseekModels[0]!;
+    const second = deepseekModels[1]!;
+
+    // Default state: all models enabled, enabledModels unset.
+    let view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.every((model) => model.enabled === true), true);
+    assert.equal(settings.getEnabledModels(), undefined);
+
+    // Disable one built-in model -> reflected in catalog & filtered list.
+    await updateProviderModel(modelsPath, "deepseek", { action: "set_enabled", id: first.id, enabled: false }, runtime, settings);
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.find((model) => model.id === first.id)?.enabled, false);
+    assert.equal(view.models.find((model) => model.id === second.id)?.enabled, true);
+
+    const available = runtime.getAvailableSnapshot();
+    const visible = filterEnabledModels(available, settings.getEnabledModels());
+    assert.equal(visible.some((model) => model.provider === "deepseek" && model.id === first.id), false);
+    assert.equal(visible.some((model) => model.provider === "deepseek" && model.id === second.id), true);
+
+    // Adding a custom model while enabledModels is active automatically enables it; renaming keeps it enabled.
+    await updateProviderModel(modelsPath, "deepseek", { action: "save", model: { id: "my-custom", name: "My Custom" } }, runtime, settings);
+    await runtime.refresh({ allowNetwork: false });
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.find((model) => model.id === "my-custom")?.enabled, true);
+
+    await updateProviderModel(modelsPath, "deepseek", { action: "save", originalId: "my-custom", model: { id: "my-custom-v2", name: "My Custom V2" } }, runtime, settings);
+    await runtime.refresh({ allowNetwork: false });
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.find((model) => model.id === "my-custom-v2")?.enabled, true);
+
+    // Override a built-in model, then reset visibility only -> override stays, visibility restored.
+    await updateProviderModel(modelsPath, "deepseek", { action: "save", originalId: second.id, model: { id: second.id, name: "Edited Name" } }, runtime, settings);
+    await runtime.refresh({ allowNetwork: false });
+    await updateProviderModel(modelsPath, "deepseek", { action: "reset", scope: "visibility" }, runtime, settings);
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.every((model) => model.enabled === true), true);
+    assert.equal(view.models.find((model) => model.id === second.id)?.overridden, true);
+    assert.equal(settings.getEnabledModels(), undefined);
+
+    // Disable all models of deepseek (allowed because openai still has enabled models), then reset scope=all.
+    await updateProviderModel(modelsPath, "deepseek", { action: "set_all_enabled", enabled: false }, runtime, settings);
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.every((model) => model.enabled === false), true);
+
+    // Disabling all models of the last remaining provider must fail.
+    await assert.rejects(
+      updateProviderModel(modelsPath, "openai", { action: "set_all_enabled", enabled: false }, runtime, settings),
+      /至少需要保留一个已启用的模型/,
+    );
+
+    // Reset scope=all restores visibility and clears built-in overrides while preserving custom models.
+    await updateProviderModel(modelsPath, "deepseek", { action: "reset", scope: "all" }, runtime, settings);
+    await runtime.refresh({ allowNetwork: false });
+    view = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(view.models.every((model) => model.enabled === true), true);
+    assert.equal(view.models.find((model) => model.id === second.id)?.overridden, false);
+    assert.equal(view.models.some((model) => model.id === "my-custom-v2"), true);
+    assert.equal(settings.getEnabledModels(), undefined);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("syncNewProviderEnabledModels enables models of a newly connected provider when a filter is active", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-models-sync-"));
+  const modelsPath = join(dir, "models.json");
+  const authPath = join(dir, "auth.json");
+  try {
+    await writeFile(authPath, JSON.stringify({
+      deepseek: { type: "api_key", key: "fixture-deepseek-key" },
+    }));
+    const runtime = await ModelRuntime.create({ modelsPath, authPath, refreshOnCreate: false });
+    await runtime.refresh({ allowNetwork: false });
+    const settings = SettingsManager.create(dir, dir);
+    const first = runtime.getModels("deepseek")[0]!;
+    await updateProviderModel(modelsPath, "deepseek", { action: "set_enabled", id: first.id, enabled: false }, runtime, settings);
+    assert.ok(settings.getEnabledModels()?.length);
+
+    // Simulate connecting openai later.
+    await writeFile(authPath, JSON.stringify({
+      deepseek: { type: "api_key", key: "fixture-deepseek-key" },
+      openai: { type: "api_key", key: "fixture-openai-key" },
+    }));
+    await runtime.refresh({ allowNetwork: false });
+    await syncNewProviderEnabledModels("openai", runtime, settings);
+    const openaiView = await getProviderModels(modelsPath, "openai", runtime, settings);
+    assert.equal(openaiView.models.every((model) => model.enabled === true), true);
+    const deepseekView = await getProviderModels(modelsPath, "deepseek", runtime, settings);
+    assert.equal(deepseekView.models.find((model) => model.id === first.id)?.enabled, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("validModelChange validates visibility and reset payloads", () => {
+  assert.equal(validModelChange({ action: "set_enabled", id: "gemini-2.5-flash", enabled: false }), true);
+  assert.equal(validModelChange({ action: "set_enabled", id: "", enabled: false }), false);
+  assert.equal(validModelChange({ action: "set_enabled", id: "gemini-2.5-flash", enabled: "no" }), false);
+  assert.equal(validModelChange({ action: "set_all_enabled", enabled: true }), true);
+  assert.equal(validModelChange({ action: "set_all_enabled", enabled: 1 }), false);
+  assert.equal(validModelChange({ action: "reset", scope: "visibility" }), true);
+  assert.equal(validModelChange({ action: "reset", scope: "all" }), true);
+  assert.equal(validModelChange({ action: "reset", scope: "invalid" }), false);
 });

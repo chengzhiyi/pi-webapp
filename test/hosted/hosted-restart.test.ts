@@ -94,17 +94,41 @@ for (const rejectFirst of [false, true]) test(`paired HTTP update reversibly dra
     const reject = rejectFirst && attempt === 0;
     assert.equal((await post("hosted-plugins/views", { ...view, operation: "ack", commandId: freeze.id, ok: !reject, ...(reject ? { error: "test flush refused" } : {}) })).status, 200);
     const result = await update;
-    assert.equal(result.status, reject ? 409 : 202);
+    assert.equal(result.status, 202);
+    const body = await result.json();
+    assert.equal(body.accepted, true);
     if (reject) {
-      // A refused flush is never a hard refusal: the user is asked to confirm, the retry reuses the download.
-      const body = await result.json();
-      assert.equal(body.reason, "update_confirm_required"); assert.match(body.error, /插件视图未确认保存/);
+      assert.equal(body.status, "staging");
+      // A refused flush is never a hard refusal: staging transitions to scheduled confirmation and retry reuses the download.
+      let status: { stage?: string; scheduled?: { canForce?: boolean; blockers?: Array<{ message: string }> } } | undefined;
+      for (let n = 0; n < 200; n++) {
+        const res = await fetch(url.origin + "/api/update", { headers });
+        assert.equal(res.status, 200);
+        status = await res.json();
+        if (status?.stage === "scheduled") break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(status?.stage, "scheduled");
+      assert.equal(status?.scheduled?.canForce, true);
+      assert.match(status?.scheduled?.blockers?.[0]?.message ?? "", /插件视图未确认保存/);
       await assert.rejects(readFile(marker), { code: "ENOENT" });
       assert.deepEqual(await readFile(lock), lockBefore);
       assert.equal(f.integration.adapter.isFrozen, false);
       assert.equal((await post("hosted-plugins/action", { ...action, action: "list" })).status, 200);
       assert.equal((await readCandidate(f.root))?.version, "0.1.33", "the validated candidate is kept for the retry");
       await assert.rejects(updater.prepare({ version: "0.1.34", channel: "stable" }), /目标或偏好已变化/);
+    } else {
+      assert.equal(body.status, attempt === 0 ? "staging" : "restarting");
+      // Wait for async staging + requestRestart() to finish writing the durable restart marker.
+      let written = false;
+      for (let n = 0; n < 200; n++) {
+        try { await readFile(marker); written = true; break; }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      assert.ok(written, "requestRestart must write launcher.restart after view drain completes");
     }
   }
   assert.equal(installs, 1, "retry must reuse the retained candidate, never download again");
@@ -193,4 +217,34 @@ test("a startup ownership error stays on the plugin card, never fences updates a
     await updater.requestRestart(await updater.prepare());
   } finally { await next.shutdown(); }
   assert.equal(createHash("sha256").update(await readFile(lock)).digest("hex"), createHash("sha256").update(bytes).digest("hex"));
+});
+
+test("integration prepareRestart(false, 'app_update') moves unacknowledged views to recovery with warning and restores on resume", async t => {
+  const f = await fixture(t);
+  const before = await f.broker.active();
+  const generation = before!.generation;
+  const identity = { pluginId: id, sessionId: "terminal-a", generation, mountId: "zombie-editor" };
+  const reg = await f.integration.handlers.views({ ...identity, operation: "register", kind: "editor" }) as { viewToken: string };
+  const view = { ...identity, viewToken: reg.viewToken };
+  await f.integration.handlers.views({ ...view, operation: "change", dirty: true, busy: false });
+
+  // Active long poll makes the view look connected, yet it never sends an ack for "freeze".
+  const poll = f.integration.handlers.views({ ...view, operation: "poll", after: 0 }) as Promise<{ commands: Array<{ id: number; type: string }> }>;
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); });
+
+  const start = Date.now();
+  const resume = await f.integration.prepareRestart(false, "app_update");
+  const elapsed = Date.now() - start;
+  const polled = await poll;
+  assert.ok(polled.commands.some(cmd => cmd.type === "freeze"), "live view must receive a freeze attempt first");
+  assert.ok(elapsed >= 2_500 && elapsed < 6_000, `app_update freeze must be bounded near 3_000ms, got ${elapsed}ms`);
+  assert.ok(warnings.some(msg => msg.includes("app_update") && msg.includes("zombie-editor")), "must log a non-blocking warning");
+  assert.equal(f.integration.manager.tools.length, 0, "worker stops cleanly despite unacknowledged view");
+  assert.equal((await f.integration.handlers.views({ ...view, operation: "status" }) as { recovery?: { state: string } }).recovery?.state, "retained");
+
+  await resume();
+  assert.equal(f.integration.adapter.isFrozen, false);
+  assert.equal(f.integration.manager.tools.length, 1, "resume restores worker even after app_update timeout");
+  assert.equal((await f.integration.handlers.views({ ...view, operation: "status" }) as { recovery?: { state: string } }).recovery?.state, "retained", "timed-out view stays in recovery after resume");
 });

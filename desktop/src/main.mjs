@@ -13,6 +13,7 @@ import { configureLocalExport, mountedLoopbackFrameOrigins } from "./app/downloa
 import { createLocalPermissionHandlers } from "./app/permissions.mjs";
 import { confirmDesktopQuit } from "./app/quit.mjs";
 import { showContextMenu } from "./app/context-menu.mjs";
+import { ExternalLinkPreferences } from "./app/external-links.mjs";
 import { docsUrl, isDocsAddress, issuesUrl } from "../../shared/browser/docs-links.mjs";
 import { localize as t, setDesktopLocale } from "./app/locale.mjs";
 import { installWebPreviewIpc, WebPreview } from "./preview/web-preview.mjs";
@@ -30,6 +31,7 @@ if (!app.commandLine.hasSwitch("user-data-dir")) {
   mkdirSync(profile, { recursive: true });
   app.setPath("userData", profile);
 }
+const linkPreferences = new ExternalLinkPreferences(join(app.getPath("userData"), "external-links.json"));
 app.setName(appName);
 // Allow desktop companion overlay (woken by global shortcut or tap debounce) to resume AudioContext without hanging.
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -128,13 +130,21 @@ async function openExternal(value) {
   const url = externalAddress(value);
   if (!url) return; // Never dispatch file:, javascript:, shell:, or custom OS protocols.
   if (backendUrl && new URL(url).origin === new URL(backendUrl).origin) return;
-  if (!isDocsAddress(url)) {
+  if (!isDocsAddress(url) && !linkPreferences.always) {
     const answer = await dialog.showMessageBox({ type: "question", title: t("在浏览器中打开链接？", "Open link in browser?"),
-      message: t("此链接将交给系统默认浏览器。", "This link will open in your default browser."), detail: url, buttons: [t("取消", "Cancel"), t("打开浏览器", "Open Browser")],
+      message: t("此链接将交给系统默认浏览器。", "This link will open in your default browser."), detail: url,
+      buttons: [t("取消", "Cancel"), t("打开浏览器", "Open Browser"), t("始终在浏览器中打开", "Always Open in Browser")],
       defaultId: 0, cancelId: 0, noLink: true });
-    if (answer.response !== 1) return;
+    if (answer.response === 2) await setAlwaysOpenExternal(true);
+    if (answer.response !== 1 && answer.response !== 2) return;
   }
   await openInBrowser(url);
+}
+
+async function setAlwaysOpenExternal(value) {
+  try { await linkPreferences.setAlways(value); }
+  catch (error) { dialog.showErrorBox(t("无法保存浏览器偏好", "Could not save browser preference"), error.message); }
+  finally { installMenu(); }
 }
 
 async function openInBrowser(url) {
@@ -280,6 +290,8 @@ function installMenu() {
           click: () => shell.showItemInFolder(projectUpdate.previous) }] : [])] : []),
       { label: t("清理升级状态并恢复内置版本…", "Reset Update State and Use Bundled Version…"), click: () => void requestUpgradeReset() },
       { label: t("取消桌面更新下载", "Cancel Desktop Update Download"), click: () => { updater?.cancelDownload(); projectUpdate?.cancelDownload(); } },
+      { label: t("打开外部链接前询问", "Ask Before Opening External Links"), type: "checkbox", checked: !linkPreferences.always,
+        click: item => { void setAlwaysOpenExternal(!item.checked); } },
       { type: "separator" }, { label: t("退出…", "Quit…"), accelerator: "CmdOrCtrl+Q", click: () => void requestQuit() },
     ] },
     { label: t("编辑", "Edit"), submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" },
@@ -332,6 +344,7 @@ else {
     statePath: join(app.getPath("userData"), "desktop-overlay-state.json"),
   });
   updatesPaused = readUpdatePause(app.getPath("userData"));
+  await linkPreferences.load();
   installDesktopOverlayIpc({
     ipcMain,
     getController: () => desktopOverlay,

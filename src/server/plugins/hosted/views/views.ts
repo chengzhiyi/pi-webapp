@@ -107,7 +107,15 @@ export class HostedViewCoordinator {
     return () => { view.activeActions!--; };
   }
   private enqueue(view: View, type: HostedViewCommand["type"], id = ++this.sequence) {
-    view.commands.push({ id, type, generation: this.generation }); view.waiter?.(); return id;
+    view.commands.push({ id, type, generation: this.generation });
+    if (view.waiter) { view.seenAt = Date.now(); view.waiter(); }
+    return id;
+  }
+  private retainForRecovery(view: View) {
+    view.waiter?.();
+    this.views.delete(view.token);
+    this.cancelledRegistrations.add(view.token);
+    this.recoveries.set(view.token, view);
   }
   private retire(view: View) {
     view.waiter?.(); this.views.delete(view.token); this.cancelledRegistrations.add(view.token);
@@ -168,7 +176,7 @@ export class HostedViewCoordinator {
       }
       if (input.operation === "recover") {
         if (input.confirmation !== "retain-unconfirmed-edits") throw fail("Explicit recovery confirmation required");
-        view.waiter?.(); this.views.delete(view.token); this.cancelledRegistrations.add(view.token); this.recoveries.set(view.token, view);
+        this.retainForRecovery(view);
         return { viewToken: view.token, commands: [], recovery: this.recovery(view, "retained") };
       }
       return { viewToken: view.token, commands: [], recovery: this.recovery(view, "unconfirmed") };
@@ -222,7 +230,7 @@ export class HostedViewCoordinator {
         if (view.waiter) throw fail("Only one poll per view is allowed");
         if (input.immediate !== undefined && typeof input.immediate !== "boolean") throw fail("Invalid poll mode");
         if (!input.immediate && !view.commands.some(command => command.id > input.after)) await new Promise<void>(resolve => {
-          const timer = setTimeout(done, Math.min(25_000, Math.max(50, this.pollMs)));
+          const timer = setTimeout(() => { view!.seenAt = Date.now(); done(); }, Math.min(25_000, Math.max(50, this.pollMs)));
           function done() { clearTimeout(timer); view!.waiter = undefined; resolve(); }
           view.waiter = done;
         });
@@ -256,6 +264,66 @@ export class HostedViewCoordinator {
       });
     } catch (error) { await this.resume(); throw error; }
   };
+  /** Scoped app-update drain: never blocks host updates on zombie or unacknowledged views.
+   * Does not mutate normal staleMs (120_000) or strict freeze() semantics. */
+  async freezeForAppUpdate(options?: {
+    staleGraceMs?: number;
+    freezeMs?: number;
+    now?: number;
+  }): Promise<{ prunedClean: number; recovered: string[]; timedOut: string[] }> {
+    if (this.switching) throw fail("A view barrier is already active");
+    const staleGraceMs = options?.staleGraceMs ?? 15_000;
+    const freezeMs = options?.freezeMs ?? 3_000;
+    const now = options?.now ?? Date.now();
+    const label = (view: View) => `${view.kind}:${view.identity.mountId}`;
+    let prunedClean = 0;
+    const recovered: string[] = [];
+    const remaining: View[] = [];
+    for (const view of this.authoringViews()) {
+      const stale = !view.waiter && now - view.seenAt > staleGraceMs;
+      if (!stale) {
+        remaining.push(view);
+        continue;
+      }
+      if (!view.dirty && !view.busy && !view.activeActions) {
+        this.retire(view);
+        prunedClean += 1;
+      } else {
+        this.retainForRecovery(view);
+        recovered.push(label(view));
+      }
+    }
+    this.switching = true;
+    const timedOut: string[] = [];
+    if (!remaining.length) return { prunedClean, recovered, timedOut };
+    const id = ++this.sequence;
+    await new Promise<void>(resolve => {
+      const finish = (evictPending: boolean) => {
+        if (this.barrier?.id !== id) return;
+        const pending = this.barrier.pending;
+        clearTimeout(this.barrier.timer);
+        this.barrier = null;
+        if (evictPending) {
+          for (const view of remaining) {
+            if ((pending.has(view.token) || !view.frozen) && this.views.get(view.token) === view) {
+              this.retainForRecovery(view);
+              timedOut.push(label(view));
+            }
+          }
+        }
+        resolve();
+      };
+      this.barrier = {
+        id,
+        pending: new Set(remaining.map(view => view.token)),
+        resolve: () => finish(false),
+        reject: () => finish(true),
+        timer: setTimeout(() => finish(true), freezeMs),
+      };
+      for (const view of remaining) this.enqueue(view, "freeze", id);
+    });
+    return { prunedClean, recovered, timedOut };
+  }
   committed = async (active: { generation: number }) => {
     if (!this.switching || this.barrier || this.authoringViews().some(view => !view.frozen)) throw fail("Cannot commit before all views freeze");
     this.generation = active.generation;

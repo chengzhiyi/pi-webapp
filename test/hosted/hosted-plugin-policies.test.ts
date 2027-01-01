@@ -17,11 +17,11 @@ const plugin: OfficialPlugin = { id: ID, name: "Tasks", description: { zh: "任�
 const policy: HostedPluginPolicy = { tools: { task_list: "list" }, readonlyActions: ["list"], actions: ["list", "sync"], checkpointActions: ["sync"],
   contribution: { entry: { label: "Tasks", description: { zh: "任务", en: "Task board" }, kind: "workspace" }, panels: ["workspace"], artifactTools: [], toolViews: [], panelAlias: { prefix: "task:", kind: "workspace", title: "Tasks" } } };
 
-function fixture(tool: { name: string; action: string; readonly: boolean }) {
+function fixture(tools: readonly { name: string; action: string; readonly: boolean }[]) {
   const manifest = { apiVersion: 2, hostRange: ">=0.1.0 <1.0.0", runtimeProtocol: 1, backend: { entry: "./dist/runtime.js" }, frontend: { document: "./dist/frame.html", controller: "./dist/frame.html" }, resourcesManifest: "./dist/resources.json", dataSchemaVersion: 1, supportedDataSchemas: [1], capabilities: ["state"] };
-  const descriptor = { ...tool, label: tool.name, description: "t", parameters: { type: "object", properties: {} } };
+  const descriptors = tools.map(tool => ({ ...tool, label: tool.name, description: "t", parameters: { type: "object", properties: {} } }));
   const files = [
-    { path: "dist/runtime.js", mime: "text/javascript", content: `export const createRuntime=()=>({describe:()=>({tools:[${JSON.stringify(descriptor)}]}),health:()=>({ok:true}),invoke:r=>r,dispose(){}})` },
+    { path: "dist/runtime.js", mime: "text/javascript", content: `export const createRuntime=()=>({describe:()=>({tools:${JSON.stringify(descriptors)}}),health:()=>({ok:true}),invoke:r=>r,dispose(){}})` },
     { path: "dist/frame.html", mime: "text/html", content: "<!doctype html><html></html>" },
   ];
   const entries = [
@@ -41,10 +41,15 @@ function fixture(tool: { name: string; action: string; readonly: boolean }) {
   const bytes = gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
   return { bytes, release: { name: ID, version: "0.1.0", piWebapp: manifest, dist: { tarball: "https://registry.npmjs.org/t.tgz", integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64") } } };
 }
-async function run(t: { after(fn: () => Promise<void>): void }, tool: { name: string; action: string; readonly: boolean }) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-policy-"))), workerEntry = join(root, "worker.mjs"), f = fixture(tool);
+async function run(
+  t: { after(fn: () => Promise<void>): void },
+  tools: { name: string; action: string; readonly: boolean } | readonly { name: string; action: string; readonly: boolean }[],
+  overridePolicy: HostedPluginPolicy = policy,
+) {
+  const list = Array.isArray(tools) ? tools : [tools];
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-policy-"))), workerEntry = join(root, "worker.mjs"), f = fixture(list);
   await build({ entryPoints: [new URL("../../src/server/plugins/hosted/runtime/worker-entry.ts", import.meta.url).pathname], outfile: workerEntry, bundle: true, platform: "node", format: "esm", logLevel: "silent" });
-  const integration = new HostedPluginIntegration({ root: join(root, "hosted"), hostVersion: "0.1.29", workerEntry, ownerId: "o", catalog: [plugin], policies: new Map([[ID, policy]]),
+  const integration = new HostedPluginIntegration({ root: join(root, "hosted"), hostVersion: "0.1.29", workerEntry, ownerId: "o", catalog: [plugin], policies: new Map([[ID, overridePolicy]]),
     resolveSession: () => null,
     fetch: (async (url: string | URL | Request) => String(url).endsWith(".tgz") ? new Response(new Uint8Array(f.bytes)) : new Response(JSON.stringify({ versions: { "0.1.0": f.release } }))) as typeof fetch });
   t.after(async () => { integration.adapter.thaw(); await integration.shutdown(); await rm(root, { recursive: true, force: true }); });
@@ -78,5 +83,59 @@ test("tools outside the reviewed policy are rejected at enable", async t => {
     const integration = await run(t, tool);
     await integration.handlers.manage({ pluginId: ID, operation: "install" } as never);
     await assert.rejects(integration.handlers.manage({ pluginId: ID, operation: "enable" } as never), { code: "unreviewed_tool" });
+  }
+});
+
+test("older official plugin releases exporting a reviewed subset of policy tools enable and disable cleanly", async t => {
+  const expandedPolicy: HostedPluginPolicy = {
+    ...policy,
+    tools: { task_list: "list", task_create: "create" },
+    readonlyActions: ["list"],
+  };
+
+  // Regression: when host policy pre-approves newly reviewed tools before an older plugin release adds them,
+  // exporting a valid non-empty subset of reviewed tools must succeed instead of failing with unreviewed_tool.
+  const subset = await run(t, [{ name: "task_list", action: "list", readonly: true }], expandedPolicy);
+  await subset.handlers.manage({ pluginId: ID, operation: "install" } as never);
+  const enabledCatalog = await subset.handlers.manage({ pluginId: ID, operation: "enable" } as never) as HostedPluginCatalog;
+  const enabledCard = enabledCatalog.plugins.find(p => p.pluginId === ID)!;
+  assert.equal(enabledCard.enabled, true);
+  assert.equal(enabledCard.runningVersion, "0.1.0");
+  assert.deepEqual(
+    subset.manager.tools.find(entry => entry.pluginId === ID)?.descriptors.map(d => d.name),
+    ["task_list"],
+  );
+  const disabledCatalog = await subset.handlers.manage({ pluginId: ID, operation: "disable" } as never) as HostedPluginCatalog;
+  assert.equal(disabledCatalog.plugins.find(p => p.pluginId === ID)?.enabled, false);
+
+  // Guardrails: duplicate descriptors, extra unreviewed tools, and empty tool lists must still be rejected.
+  const invalidCases: Array<{
+    tools: readonly { name: string; action: string; readonly: boolean }[];
+    expectedCode: string;
+  }> = [
+    { tools: [], expectedCode: "unreviewed_tool" },
+    {
+      tools: [
+        { name: "task_list", action: "list", readonly: true },
+        { name: "task_list", action: "list", readonly: true },
+      ],
+      expectedCode: "invalid_tools",
+    },
+    {
+      tools: [
+        { name: "task_list", action: "list", readonly: true },
+        { name: "task_create", action: "create", readonly: false },
+        { name: "task_unreviewed", action: "unreviewed", readonly: false },
+      ],
+      expectedCode: "unreviewed_tool",
+    },
+  ];
+  for (const { tools, expectedCode } of invalidCases) {
+    const invalid = await run(t, tools, expandedPolicy);
+    await invalid.handlers.manage({ pluginId: ID, operation: "install" } as never);
+    await assert.rejects(
+      invalid.handlers.manage({ pluginId: ID, operation: "enable" } as never),
+      { code: expectedCode },
+    );
   }
 });

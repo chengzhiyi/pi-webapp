@@ -1,5 +1,47 @@
 import type { ConnectionState, SessionView, ViewMessage } from "../../bridge/pi-bridge.ts";
+import { displayUserMessage } from "#contracts/user-message.ts";
 import { textFor } from "#ui/locale/preference.ts";
+
+export interface OptimisticPromptState {
+  sessionId: string;
+  text: string;
+  selectionRefIds: readonly string[];
+  knownIds: ReadonlySet<string>;
+  accepted: boolean;
+}
+
+/**
+ * Determine whether the server transcript has already acknowledged an optimistic user send.
+ * Matches exact parsed text/refs first, and falls back to confirming once a new user message
+ * arrives alongside either an accepted send response or subsequent assistant/tool progress
+ * so server or extension prompt transforms never strand the optimistic bubble or "Sending" state.
+ */
+export function isOptimisticConfirmed(
+  optimistic: OptimisticPromptState | null,
+  session: SessionView | null,
+  streaming: ViewMessage | null,
+): boolean {
+  if (!optimistic || !session || session.sessionId !== optimistic.sessionId) return false;
+  let newUserIndex = -1;
+  for (let i = 0; i < session.messages.length; i += 1) {
+    const message = session.messages[i]!;
+    if (message.role !== "user" || optimistic.knownIds.has(message.id)) continue;
+    if (newUserIndex === -1) newUserIndex = i;
+    const parsed = displayUserMessage(
+      message.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n"),
+    );
+    if (parsed.text !== optimistic.text) continue;
+    if (optimistic.selectionRefIds.length === 0) return true;
+    const refs = parsed.selectionRefs ?? [];
+    if (refs.length === optimistic.selectionRefIds.length
+      && refs.every((item, index) => item.id === optimistic.selectionRefIds[index])) {
+      return true;
+    }
+  }
+  if (newUserIndex === -1) return false;
+  if (optimistic.accepted || streaming !== null) return true;
+  return session.messages.slice(newUserIndex + 1).some((message) => !optimistic.knownIds.has(message.id));
+}
 
 /** Run lifetime is separate from placeholder visibility so elapsed time survives streaming. */
 export function conversationIsWorking(
