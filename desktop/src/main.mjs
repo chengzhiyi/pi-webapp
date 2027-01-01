@@ -142,8 +142,9 @@ async function openExternal(value) {
 }
 
 async function setAlwaysOpenExternal(value) {
-  try { await linkPreferences.setAlways(value); installMenu(); }
+  try { await linkPreferences.setAlways(value); }
   catch (error) { dialog.showErrorBox(t("无法保存浏览器偏好", "Could not save browser preference"), error.message); }
+  finally { installMenu(); }
 }
 
 async function openInBrowser(url) {
