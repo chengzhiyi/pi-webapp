@@ -362,7 +362,7 @@ test("planned restart grace window suppresses transient Failed to fetch errors u
     streams[1]!.fail(new TypeError("network error"));
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(reported.length, 1);
-    assert.deepEqual(errors, ["network error"]);
+    assert.deepEqual(errors, [defaultMessages.connectionClosed()]);
   } finally {
     dispose();
   }

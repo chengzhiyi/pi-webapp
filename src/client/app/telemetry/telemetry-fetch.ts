@@ -5,6 +5,12 @@ import { isContentOperation, opaqueError, type ErrorCorrelation } from "../../..
 
 export interface CorrelatedResponse { response: Response; correlation: ErrorCorrelation; route: string }
 
+// Keep provenance without wrapping the original exception or altering diagnostics.
+const transportFailures = new WeakSet<Error>();
+export function isBridgeTransportFailure(cause: unknown): boolean {
+  return cause instanceof Error && transportFailures.has(cause);
+}
+
 export async function bridgeFetch(path: string, options: RequestInit = {}, telemetry: { expectedNetworkFailure?: boolean } = {}): Promise<CorrelatedResponse> {
   const requestId = randomUUID();
   const route = path.split("?")[0]!;
@@ -22,6 +28,7 @@ export async function bridgeFetch(path: string, options: RequestInit = {}, telem
     breadcrumb("request_end", { ...correlation, route, status: response.status, durationMs: Math.round(performance.now() - started) });
     return { response, correlation, route };
   } catch (cause) {
+    if (cause instanceof Error && !options.signal?.aborted) transportFailures.add(cause);
     const context = { ...correlation, route, stage: "network", durationMs: Math.round(performance.now() - started) };
     breadcrumb("request_failed", context);
     if (isPageUnloading() || options.signal?.aborted) {
@@ -33,12 +40,14 @@ export async function bridgeFetch(path: string, options: RequestInit = {}, telem
   }
 }
 
-export async function bridgeJson(result: CorrelatedResponse): Promise<any> {
+export async function bridgeJson(result: CorrelatedResponse, signal?: AbortSignal): Promise<any> {
   const { response, correlation, route } = result;
   let body: any;
   try { body = await response.json(); }
   catch (cause) {
-    if (isPageUnloading()) {
+    // A body read can fail after fetch has already returned response headers.
+    if (cause instanceof TypeError && !signal?.aborted) transportFailures.add(cause);
+    if (isPageUnloading() || signal?.aborted) {
       if (typeof cause === "object" && cause !== null) ignoreError(cause);
     } else {
       reportError(cause, { ...correlation, route, status: response.status, stage: "response_parse" });
