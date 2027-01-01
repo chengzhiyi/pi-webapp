@@ -140,9 +140,25 @@ for (const width of [1440, 390]) test(`published npm ${upgradeFrom ? `upgrade fr
         await page.getByRole("button", { name: "Published npm test", exact: true }).click();
         const expandRight = page.getByRole("button", { name: "Expand right sidebar", exact: true });
         if (await expandRight.isVisible()) await expandRight.click();
-        await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
-        await page.locator(`[data-dockkit-tab-close="${tabId}"]`).click();
-        await expect(page.locator('iframe[title="Excalidraw editor"]')).toHaveCount(0);
+        // The host refuses to close a view with an action in flight ("View action still
+        // in flight"); returning to the session triggers an async visibility update in the
+        // editor, so retry closing once views settle, as a user would.
+        const editorFrame = page.locator('iframe[title="Excalidraw editor"]');
+        await expect.poll(async () => {
+          if (await editorFrame.count() === 0) return true;
+          const idle = [...(integration as any).views.values()].every((coordinator: any) => [...coordinator.views.values()].every((view: any) => !view.activeActions && !view.busy));
+          if (!idle) return false;
+          const toastDismiss = page.locator('[data-toast-viewport] [role="alert"]').getByRole("button", { name: "Dismiss", exact: true }).first();
+          if (await toastDismiss.isVisible()) await toastDismiss.click().catch(() => {});
+          const closeBtn = page.locator(`[data-dockkit-tab-close="${tabId}"]`);
+          if (await closeBtn.count()) {
+            await page.locator(`[data-dockkit-tab="${tabId}"]`).hover();
+            await closeBtn.click();
+            await editorFrame.waitFor({ state: "detached", timeout: 1_500 }).catch(() => {});
+          }
+          return await editorFrame.count() === 0;
+        }, { timeout: 10_000 }).toBe(true);
+        await expect(editorFrame).toHaveCount(0);
         await showManager();
         await manager.getByRole("button", { name: "Apply pending update", exact: true }).click();
       } else {

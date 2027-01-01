@@ -17,14 +17,23 @@ import { fakePi, stageRuntime } from "./fixtures/runtime.mjs";
 const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
 const launcher = fileURLToPath(new URL("../../bin/pi-webapp.mjs", import.meta.url));
 
-async function fixture(t) {
+async function fixture(t, { env, ...overrides } = {}) {
   const root = await mkdtemp(join(tmpdir(), "pi-package-update 中文 "));
   const piCli = join(root, "fake-pi.mjs");
   await writeFile(piCli, fakePi);
   const backend = new DesktopBackend({ agentDir: root, version: pkg.version, node: process.execPath, piCli,
     launcher, npmCli: "unused", cwd: root, isAlive: alive,
-    env: { ...process.env, PI_CODING_AGENT_DIR: root, PI_WEBAPP_RESTART_PORT: undefined, PI_WEBAPP_RESTART_TOKEN: undefined, PI_WEB_SENTRY_ENABLED: "false" }, timeoutMs: 10000 });
-  t.after(async () => { await backend.stop(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+    env: { ...process.env, PI_CODING_AGENT_DIR: root, PI_WEBAPP_RESTART_PORT: undefined, PI_WEBAPP_RESTART_TOKEN: undefined, PI_WEB_SENTRY_ENABLED: "false", ...env },
+    timeoutMs: 10000, ...overrides });
+  t.after(async () => {
+    await backend.stop();
+    if (backend.isAlive === alive) {
+      for (const pid of [backend.state?.pid, backend.state?.piPid]) {
+        if (pid) for (let attempt = 0; alive(pid) && attempt < 100; attempt++) await delay(20);
+      }
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   return backend;
 }
 
@@ -390,34 +399,37 @@ test("desktop cold launch rolls back a broken candidate to bundled package when 
 });
 
 test("desktop cold launch skips candidate promotion when packageUpdatesPaused is true", async t => {
-  const backend = await fixture(t);
-  const release = await stageRuntime(backend.agentDir, "9.0.0");
-  const candidate = await writeCandidate(backend.agentDir, {
-    id: randomUUID(),
-    version: release.version,
-    launcher: release.launcher,
-    packageRoot: dirname(dirname(release.launcher)),
-    channel: "stable",
-    downgrade: false,
-  });
-  const paused = new DesktopBackend({
-    agentDir: backend.agentDir,
-    version: backend.version,
-    node: backend.node,
-    launcher: backend.launcher,
-    piCli: backend.piCli,
-    npmCli: backend.npmCli,
-    cwd: backend.cwd,
-    isAlive: alive,
-    env: { ...backend.env, PI_WEBAPP_PAUSE_PACKAGE_UPDATES: "1" },
-    timeoutMs: 10000,
-  });
-  t.after(async () => { await paused.stop(); });
+  let started;
+  let root;
+  try {
+    await t.test("leaves staged candidate untouched and stops owned backend before temp dir teardown", async sub => {
+      const backend = await fixture(sub, { env: { PI_WEBAPP_PAUSE_PACKAGE_UPDATES: "1" } });
+      root = backend.agentDir;
+      const release = await stageRuntime(backend.agentDir, "9.0.0");
+      const candidate = await writeCandidate(backend.agentDir, {
+        id: randomUUID(),
+        version: release.version,
+        launcher: release.launcher,
+        packageRoot: dirname(dirname(release.launcher)),
+        channel: "stable",
+        downgrade: false,
+      });
 
-  const started = await paused.connect();
-  assert.equal(started.version, pkg.version);
-  assert.equal((await readCandidate(backend.agentDir))?.id, candidate.id, "paused desktop must leave candidate untouched");
-  assert.equal(await readDesktopRelease(backend.agentDir, pkg.version), null);
+      started = await backend.connect();
+      assert.equal(started.version, pkg.version);
+      assert.equal((await readCandidate(backend.agentDir))?.id, candidate.id, "paused desktop must leave candidate untouched");
+      assert.equal(await readDesktopRelease(backend.agentDir, pkg.version), null);
+    });
+    assert.ok(started?.pid, "paused launch must record supervisor pid");
+    assert.ok(started?.piPid, "paused launch must record child pid");
+    assert.equal(alive(started.pid), false, "paused desktop supervisor must be stopped before temp dir teardown");
+    assert.equal(alive(started.piPid), false, "paused desktop child must be stopped before temp dir teardown");
+    assert.equal(existsSync(root), false, "temp dir must be removed after stopping owned backend");
+  } finally {
+    for (const pid of [started?.piPid, started?.pid]) {
+      if (pid && alive(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+  }
 });
 
 function fakeChild(pid) {
