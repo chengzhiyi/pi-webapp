@@ -10,19 +10,28 @@ function makeModelCatalogHarness() {
       { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", contextWindow: 128000, maxTokens: 16384, input: ["text"], source: "builtin", overridden: false, enabled: true },
       { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", contextWindow: 128000, maxTokens: 16384, input: ["text"], source: "builtin", overridden: false, enabled: true },
     ],
+    google: [
+      { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
+    ],
     "google-vertex": [
       { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
       { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
       { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
       { id: "gemini-2.5-computer-use", name: "Gemini 2.5 Computer Use Preview", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
       { id: "gemini-3-flash-preview", name: "Gemini 3 Flash Preview", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
+      { id: "gemini-3-pro-preview", name: "Gemini 3 Pro Preview", contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
       { id: "deep-research-preview", name: "Deep Research Preview", contextWindow: 1048576, maxTokens: 65536, input: ["text"], source: "builtin", overridden: false, enabled: true },
       { id: "deep-research-max", name: "Deep Research Max Preview", contextWindow: 1048576, maxTokens: 65536, input: ["text"], source: "builtin", overridden: false, enabled: true },
+      { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", contextWindow: 1048576, maxTokens: 8192, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
+      { id: "gemini-2.0-flash-lite", name: "Gemini 2.0 Flash-Lite", contextWindow: 1048576, maxTokens: 8192, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
+      { id: "gemini-2.0-pro-exp", name: "Gemini 2.0 Pro Experimental", contextWindow: 2097152, maxTokens: 8192, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
+      { id: "gemini-1.5-pro", name: "Gemini 1.5 Pro", contextWindow: 2097152, maxTokens: 8192, input: ["text", "image"], source: "builtin", overridden: false, enabled: true },
     ],
   };
 
   const providers: ProviderView[] = [
     { id: "deepseek", name: "DeepSeek", configured: true, storedCredential: true, methods: ["api_key"] },
+    { id: "google", name: "Google", configured: true, storedCredential: true, methods: ["api_key"] },
     { id: "google-vertex", name: "Google Vertex AI", configured: true, storedCredential: true, methods: ["api_key"] },
   ];
 
@@ -132,11 +141,27 @@ function makeModelCatalogHarness() {
   return { host };
 }
 
-test("model picker avoids sticky group overlap, supports search/back, and syncs with settings disable/reset", async ({ page }) => {
+test("model picker avoids sticky group overlap, settings uses zero-jump scrolling, sticky header, and provider detail tabs", async ({ page }) => {
   const { host } = makeModelCatalogHarness();
   const webRoot = fileURLToPath(new URL("../../web/dist", import.meta.url));
   const bridge = await startBridge(host, webRoot);
   try {
+    await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+    await page.route("**/api/update", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          current: "0.1.78-alpha.1",
+          latest: "0.1.78-alpha.1",
+          available: false,
+          canRestart: false,
+          channel: "alpha",
+          launcher: { version: "0.1.78-alpha.1", desktopShell: { version: "0.1.74", build: "25" }, packageUpdates: true, releaseChannels: true, handoffProtocol: 1 },
+          desktopShell: { version: "0.1.74", build: "25" },
+        }),
+      });
+    });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(bridge.url, { waitUntil: "domcontentloaded" });
 
@@ -150,7 +175,6 @@ test("model picker avoids sticky group overlap, supports search/back, and syncs 
     await expect(menu.getByRole("group", { name: "DeepSeek" })).toBeVisible();
     await expect(menu.getByRole("group", { name: "Google Vertex AI" })).toBeVisible();
 
-    // Scroll the model list container and assert no group title overlaps any option button.
     const hasOverlap = await menu.evaluate((el) => {
       const scroller = el.querySelector('[role="group"]')?.parentElement;
       if (!scroller) return true;
@@ -167,9 +191,6 @@ test("model picker avoids sticky group overlap, supports search/back, and syncs 
       return false;
     });
     expect(hasOverlap).toBe(false);
-    if (process.env.CAPTURE_MODEL_UX_SHOTS) {
-      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/picker-scrolled.png` });
-    }
 
     // Search filters models and Back button returns to root pane.
     const pickerSearch = menu.getByRole("searchbox", { name: /搜索模型|Search models/ });
@@ -180,17 +201,38 @@ test("model picker avoids sticky group overlap, supports search/back, and syncs 
     await expect(menu.getByRole("menuitem", { name: /推理强度|Reasoning effort/ })).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // 2. Open Settings -> Models -> expand Google Vertex AI.
+    // 2. Open Settings -> General: verify zero width shift when expanding Version details.
     await page.getByRole("button", { name: /设置|Settings/ }).first().click();
-    await page.getByRole("tab", { name: /模型|Models/ }).or(page.getByRole("button", { name: /^模型$|^Models$/ })).first().click();
-    const editBtn = page.getByRole("button", { name: /编辑 Google Vertex AI|Edit Google Vertex AI/ });
-    await editBtn.click();
-    await expect(editBtn).toHaveAttribute("aria-expanded", "true");
-    await expect(editBtn).toHaveText(/收起|Done/);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: "通用设置" })).toBeVisible();
 
-    // Collapsed model rows must be compact summaries without always-open text inputs.
-    const catalog = page.locator(".pi-provider-models");
+    const widthBeforeExpand = await dialog.locator(".pi-settings-content").evaluate((el) => el.getBoundingClientRect().width);
+    await dialog.getByText("版本详情").click();
+    const widthAfterExpand = await dialog.locator(".pi-settings-content").evaluate((el) => el.getBoundingClientRect().width);
+    expect(Math.abs(widthAfterExpand - widthBeforeExpand)).toBeLessThanOrEqual(0.5);
+    if (process.env.CAPTURE_MODEL_UX_SHOTS) {
+      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/settings-general.png` });
+    }
+
+    // 3. Switch to Models -> verify width remains identical and sticky header holds "+ 添加提供方".
+    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    const widthOnModels = await dialog.locator(".pi-settings-content").evaluate((el) => el.getBoundingClientRect().width);
+    expect(Math.abs(widthOnModels - widthBeforeExpand)).toBeLessThanOrEqual(0.5);
+    if (process.env.CAPTURE_MODEL_UX_SHOTS) {
+      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/settings-models-overview.png` });
+    }
+
+    // 4. Open Google Vertex AI provider detail sub-view -> verify Model Catalog default tab, zero nested scroll, and sticky header.
+    await dialog.getByRole("button", { name: /编辑 Google Vertex AI|Edit Google Vertex AI/ }).click();
+    await expect(dialog.getByRole("heading", { name: "Google Vertex AI" })).toBeVisible();
+    await expect(dialog.getByRole("tab", { name: /模型目录|Model catalog/ })).toHaveAttribute("aria-selected", "true");
+
+    const catalog = dialog.locator(".pi-provider-models");
     await expect(catalog.locator(".pi-model-details")).toHaveCount(0);
+
+    // Model list must not create a nested scroll container.
+    const listOverflow = await catalog.locator(".pi-model-list").evaluate((el) => getComputedStyle(el).overflowY);
+    expect(listOverflow).toBe("visible");
 
     // Disable Gemini 2.5 Computer Use Preview via switch -> filter pills & reset button appear.
     const computerUseSwitch = catalog.getByRole("switch", { name: /Gemini 2\.5 Computer Use Preview/ });
@@ -200,21 +242,40 @@ test("model picker avoids sticky group overlap, supports search/back, and syncs 
     await expect(catalog.getByRole("button", { name: /恢复全部启用|Enable all/ })).toBeVisible();
     await expect(catalog.getByRole("button", { name: /已禁用|Disabled/ })).toBeVisible();
     if (process.env.CAPTURE_MODEL_UX_SHOTS) {
-      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/settings-catalog.png` });
+      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/settings-provider-models.png` });
     }
 
-    // Close settings and verify disabled model is hidden from the chat composer picker.
-    await page.getByRole("button", { name: /关闭|Close|返回|Back/ }).first().click();
+    // Switch to Connection & auth tab -> verify styled design-system Save button (not browser default).
+    await dialog.getByRole("tab", { name: /连接与认证|Connection & auth/ }).click();
+    await dialog.getByText("自定义设置").click();
+    const saveBtn = dialog.getByRole("button", { name: "保存", exact: true });
+    await expect(saveBtn).toBeVisible();
+    const saveStyles = await saveBtn.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { height: parseFloat(cs.height), radius: parseFloat(cs.borderRadius) };
+    });
+    expect(saveStyles.height).toBeGreaterThanOrEqual(32);
+    expect(saveStyles.radius).toBeGreaterThanOrEqual(8);
+    if (process.env.CAPTURE_MODEL_UX_SHOTS) {
+      await page.screenshot({ path: `${process.env.CAPTURE_MODEL_UX_SHOTS}/settings-provider-connection.png` });
+    }
+
+    // Back button returns to Models overview cleanly.
+    await dialog.getByRole("button", { name: /返回模型|Back to Models/ }).click();
+    await expect(dialog.getByRole("button", { name: /编辑 Google Vertex AI|Edit Google Vertex AI/ })).toBeVisible();
+
+    // 5. Close settings and verify disabled model is hidden from the chat composer picker.
+    await dialog.getByRole("button", { name: /关闭|Close/ }).click();
     await pickerTrigger.click();
     await page.getByRole("menuitem", { name: /模型|Model/ }).click();
     await expect(menu.getByRole("menuitemradio", { name: "Gemini 2.5 Computer Use Preview", exact: true })).toHaveCount(0);
-    await expect(menu.getByRole("menuitemradio", { name: "Gemini 2.5 Flash", exact: true })).toBeVisible();
+    await expect(menu.getByRole("group", { name: "Google Vertex AI" }).getByRole("menuitemradio", { name: "Gemini 2.5 Flash", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // Re-open settings -> click "恢复全部启用" -> verify restored.
+    // 6. Re-open settings -> click Google Vertex AI -> click "恢复全部启用" -> verify restored.
     await page.getByRole("button", { name: /设置|Settings/ }).first().click();
-    await page.getByRole("tab", { name: /模型|Models/ }).or(page.getByRole("button", { name: /^模型$|^Models$/ })).first().click();
-    await page.getByRole("button", { name: /编辑 Google Vertex AI|Edit Google Vertex AI/ }).click();
+    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    await dialog.getByRole("button", { name: /编辑 Google Vertex AI|Edit Google Vertex AI/ }).click();
     await catalog.getByRole("button", { name: /恢复全部启用|Enable all/ }).click();
     await expect(catalog.getByRole("switch", { name: /Gemini 2\.5 Computer Use Preview/ })).toHaveAttribute("aria-checked", "true");
     await expect(catalog.getByRole("button", { name: /恢复全部启用|Enable all/ })).toHaveCount(0);

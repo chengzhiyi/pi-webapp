@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { textFor, useLocale } from "#ui/locale/preference.ts";
+import { Button } from "#ui/primitives/Button.tsx";
+import { IconChevronRightOutline14 } from "#ui/primitives/icons/index.tsx";
 import { showToast } from "#ui/primitives/Toast.tsx";
 import type { CustomProviderInput, LoginMethod, LoginView, ModelOption, ProviderModelChange, ProviderModelsView, ProviderView } from "../bridge/pi-bridge.ts";
 import { PiProviderModelsEditor } from "./PiProviderModelsEditor.tsx";
 import { ProviderMark } from "./ProviderMark.tsx";
+import { SettingsHeader } from "./SettingsPanel.tsx";
 import {
   getProviderCategoryTabs,
   groupProvidersForSetup,
@@ -54,7 +57,7 @@ function reserveAuthWindow(locale: "zh" | "en"): Window | null {
   } catch { popup?.close(); return null; }
 }
 
-function ApiKeyForm({ provider, configured, busy, primary = false, getProviderModels, updateProviderModel, onConnect }: {
+function ApiKeyForm({ provider, configured, busy, getProviderModels, updateProviderModel, onConnect }: {
   provider: ProviderView; configured: boolean; busy: boolean; primary?: boolean;
   getProviderModels: Props["getProviderModels"]; updateProviderModel: Props["updateProviderModel"];
   onConnect: (key: string) => Promise<void>;
@@ -66,10 +69,12 @@ function ApiKeyForm({ provider, configured, busy, primary = false, getProviderMo
   const [savedBaseUrl, setSavedBaseUrl] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setSavedFeedback(false);
     void getProviderModels(provider.id).then((view) => {
       if (alive) { setBaseUrl(view.baseUrl ?? ""); setSavedBaseUrl(view.baseUrl ?? ""); setLoading(false); }
     }).catch((cause) => { if (alive) { setLoading(false); setError(cause instanceof Error ? cause.message : t("无法读取 API 地址", "Could not load API URL")); } });
@@ -80,20 +85,26 @@ function ApiKeyForm({ provider, configured, busy, primary = false, getProviderMo
     const endpoint = baseUrl.trim();
     if (!secret && !configured) return;
     if (endpoint && !safeUrl(endpoint)) { setError(t("请输入有效的 http 或 https 地址。", "Enter a valid HTTP or HTTPS URL.")); return; }
-    setSaving(true); setError("");
+    setSaving(true); setError(""); setSavedFeedback(false);
     try {
-      if (endpoint !== savedBaseUrl) {
+      const urlChanged = endpoint !== savedBaseUrl;
+      if (urlChanged) {
         await updateProviderModel(provider.id, { action: "base_url", baseUrl: endpoint || null });
         setSavedBaseUrl(endpoint);
       }
       if (secret) { setKey(""); await onConnect(secret); }
+      else if (urlChanged) { setSavedFeedback(true); }
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败", "Could not save")); }
     finally { setSaving(false); }
   };
+  const canSubmit = !busy && !saving && !loading && (Boolean(key.trim()) || (configured && baseUrl.trim() !== savedBaseUrl));
   return <form className="pi-provider-key-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-    <label>{t("API Key", "API key")}<input type="password" autoComplete="off" maxLength={16384} value={key} onChange={(event) => setKey(event.target.value)} placeholder={configured ? t("已配置，输入新值可替换", "Configured; enter a new key to replace") : t("粘贴 API Key", "Paste API key")} /></label>
-    <details className="pi-provider-advanced"><summary>{t("自定义设置", "Custom settings")}</summary><label>{t("API 地址（可选）", "API URL (optional)")}<input type="url" maxLength={2048} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={t("使用提供方默认地址", "Use provider default URL")} /></label></details>
-    <button type="submit" className={primary ? "pi-provider-primary-btn" : undefined} disabled={busy || saving || loading || (!key.trim() && (baseUrl.trim() === savedBaseUrl || !configured))}>{saving ? t("保存中…", "Saving…") : configured ? t("保存", "Save") : t("连接", "Connect")}</button>
+    <label>{t("API Key", "API key")}<input type="password" autoComplete="off" maxLength={16384} value={key} onChange={(event) => { setKey(event.target.value); setSavedFeedback(false); }} placeholder={configured ? t("已配置，输入新值可替换", "Configured; enter a new key to replace") : t("粘贴 API Key", "Paste API key")} /></label>
+    <details className="pi-provider-advanced"><summary><IconChevronRightOutline14 size={13} className="pi-disclosure-chevron" aria-hidden="true" /><span>{t("自定义设置", "Custom settings")}</span></summary><label>{t("API 地址（可选）", "API URL (optional)")}<input type="url" maxLength={2048} value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); setSavedFeedback(false); }} placeholder={t("使用提供方默认地址", "Use provider default URL")} /></label></details>
+    <div className="pi-provider-form-footer">
+      <Button type="submit" variant="primary" size="md" disabled={!canSubmit}>{saving ? t("保存中…", "Saving…") : configured ? t("保存", "Save") : t("连接", "Connect")}</Button>
+      {savedFeedback && <span className="pi-provider-saved-note" role="status">{t("已保存", "Saved")}</span>}
+    </div>
     {error && <p className="pi-settings-error" role="alert">{error}</p>}
   </form>;
 }
@@ -127,6 +138,8 @@ export function PiProviderSettings({
   const [activeCategory, setActiveCategory] = useState<ProviderCategoryId>("all");
   const [providerQuery, setProviderQuery] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<"models" | "connection">("models");
+  const [detailSummary, setDetailSummary] = useState<{ enabled: number; total: number } | null>(null);
   const [logoutTarget, setLogoutTarget] = useState<string | null>(null);
   const [custom, setCustom] = useState<CustomProviderInput>(emptyCustom);
   const [flow, setFlow] = useState<LoginView | null>(null);
@@ -438,23 +451,23 @@ export function PiProviderSettings({
 
       {!connectUsingKey ? (
         <div className="pi-provider-connect-actions">
-          <button
-            type="button"
-            className="pi-provider-primary-btn"
+          <Button
+            variant="primary"
+            size="md"
             disabled={Boolean(loginBusy)}
             onClick={() => { void begin(selectedProvider.id, "oauth"); }}
           >
             {t("网页登录", "Browser sign-in")}
-          </button>
+          </Button>
           {selectedProvider.methods.includes("api_key") && (
-            <button
-              type="button"
-              className="pi-provider-text-btn"
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={Boolean(loginBusy)}
               onClick={() => setPreferKeyInput(true)}
             >
               {t("改用 API Key", "Use API key instead")}
-            </button>
+            </Button>
           )}
         </div>
       ) : (
@@ -463,21 +476,21 @@ export function PiProviderSettings({
             key={selectedProvider.id}
             provider={selectedProvider}
             configured={false}
-            primary
             busy={Boolean(loginBusy)}
             getProviderModels={getProviderModels}
             updateProviderModel={updateProviderModel}
             onConnect={(key) => begin(selectedProvider.id, "api_key", key)}
           />
           {selectedProvider.methods.includes("oauth") && (
-            <button
-              type="button"
-              className="pi-provider-text-btn pi-provider-switch-method"
+            <Button
+              variant="ghost"
+              size="sm"
+              className="pi-provider-switch-method"
               disabled={Boolean(loginBusy)}
               onClick={() => setPreferKeyInput(false)}
             >
               {t("改为网页登录", "Use browser sign-in instead")}
-            </button>
+            </Button>
           )}
         </>
       )}
@@ -537,40 +550,62 @@ export function PiProviderSettings({
     </ul>
   );
 
+  const openProviderDetail = (providerId: string) => {
+    setAdding(null);
+    setSelected("");
+    setProviderQuery("");
+    setDetailTab("models");
+    setDetailSummary(null);
+    setLogoutTarget(null);
+    setError("");
+    setEditing(providerId);
+  };
+
+  const editingProvider = useMemo(
+    () => (editing ? configured.find((provider) => provider.id === editing) ?? null : null),
+    [configured, editing],
+  );
+
   // --- Dedicated sub-view for Settings (!setupMode) when adding builtin or custom provider ---
   if (!setupMode && adding === "builtin") {
     return <div className="pi-settings-content" key={selectedProvider ? "models-connect" : "models-catalog"}>
-      <div className="pi-provider-subview-bar">
-        {selectedProvider ? (
-          <button
-            type="button"
-            className="pi-provider-back-btn"
-            onClick={() => { setSelected(""); setPreferKeyInput(false); setError(""); }}
-          >
-            <span aria-hidden="true">←</span>
-            <span>{t("返回提供方列表", "Back to providers")}</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="pi-provider-back-btn"
-            onClick={() => { setAdding(null); setSelected(""); setProviderQuery(""); setActiveCategory("all"); setError(""); }}
-          >
-            <span aria-hidden="true">←</span>
-            <span>{t("返回模型", "Back to Models")}</span>
-          </button>
-        )}
-        {!selectedProvider && (
-          <button
-            type="button"
-            className="pi-provider-more-toggle pi-provider-more-toggle-compact"
+      <SettingsHeader
+        resetKey={selectedProvider ? `models-connect-${selectedProvider.id}` : "models-catalog"}
+        actions={!selectedProvider ? (
+          <Button
+            variant="outline"
+            size="sm"
             disabled={loginBusy}
             onClick={() => openCustomForm("builtin")}
           >
-            {t("＋ 自定义提供方（Ollama / 中转）", "＋ Custom provider (Ollama / relay)")}
-          </button>
-        )}
-      </div>
+            {t("＋ 自定义提供方", "＋ Custom provider")}
+          </Button>
+        ) : undefined}
+      >
+        <div className="pi-settings-header-crumb">
+          {selectedProvider ? (
+            <button
+              type="button"
+              className="pi-provider-back-btn"
+              aria-label={t("返回提供方列表", "Back to providers")}
+              onClick={() => { setSelected(""); setPreferKeyInput(false); setError(""); }}
+            >
+              <span aria-hidden="true">←</span>
+              <span>{t("返回提供方列表", "Back to providers")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="pi-provider-back-btn"
+              aria-label={t("返回模型", "Back to Models")}
+              onClick={() => { setAdding(null); setSelected(""); setProviderQuery(""); setActiveCategory("all"); setError(""); }}
+            >
+              <span aria-hidden="true">←</span>
+              <span>{t("返回模型", "Back to Models")}</span>
+            </button>
+          )}
+        </div>
+      </SettingsHeader>
 
       {!selectedProvider ? (
         <div className="pi-provider-subview-head">
@@ -658,12 +693,7 @@ export function PiProviderSettings({
                           <button
                             type="button"
                             className="pi-provider-catalog-card pi-provider-catalog-card-configured"
-                            onClick={() => {
-                              setAdding(null);
-                              setSelected("");
-                              setProviderQuery("");
-                              setEditing(provider.id);
-                            }}
+                            onClick={() => openProviderDetail(provider.id)}
                           >
                             <ProviderMark providerId={provider.id} name={provider.name} size="sm" />
                             <span className="pi-provider-catalog-info">
@@ -767,16 +797,18 @@ export function PiProviderSettings({
 
   if (!setupMode && adding === "custom") {
     return <div className="pi-settings-content" key="models-custom">
-      <div className="pi-provider-subview-bar">
-        <button
-          type="button"
-          className="pi-provider-back-btn"
-          onClick={() => { setAdding(customReturnView); setError(""); }}
-        >
-          <span aria-hidden="true">←</span>
-          <span>{customReturnView === "builtin" ? t("返回添加提供方", "Back to Add provider") : t("返回模型", "Back to Models")}</span>
-        </button>
-      </div>
+      <SettingsHeader resetKey="models-custom">
+        <div className="pi-settings-header-crumb">
+          <button
+            type="button"
+            className="pi-provider-back-btn"
+            onClick={() => { setAdding(customReturnView); setError(""); }}
+          >
+            <span aria-hidden="true">←</span>
+            <span>{customReturnView === "builtin" ? t("返回添加提供方", "Back to Add provider") : t("返回模型", "Back to Models")}</span>
+          </button>
+        </div>
+      </SettingsHeader>
       <div className="pi-provider-subview-head">
         <h2>{t("添加自定义提供方", "Add custom provider")}</h2>
       </div>
@@ -789,9 +821,128 @@ export function PiProviderSettings({
           <label>{t("接口地址", "API URL")}<input required type="url" maxLength={2048} value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} placeholder="http://127.0.0.1:11434/v1" /></label>
           <label>{t("接口协议", "API protocol")}<select value={custom.api} onChange={(event) => setCustom({ ...custom, api: event.target.value as CustomProviderInput["api"] })}><option value="openai-completions">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic-messages">Anthropic Messages</option></select></label>
           <label>{t("模型 ID", "Model ID")}<input required maxLength={200} value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} placeholder="qwen3:14b" /></label>
-          <button type="submit" className="pi-provider-primary-btn" disabled={busy}>{t("保存并继续", "Save and continue")}</button>
+          <Button type="submit" variant="primary" size="md" disabled={busy}>{t("保存并继续", "Save and continue")}</Button>
         </form>
       </section>
+    </div>;
+  }
+
+  // --- Dedicated Provider Detail sub-view (!setupMode && editingProvider) ---
+  if (!setupMode && !adding && editingProvider) {
+    const modelCountText = detailSummary
+      ? detailSummary.enabled < detailSummary.total
+        ? `${detailSummary.enabled} / ${detailSummary.total}`
+        : String(detailSummary.total)
+      : null;
+
+    return <div className="pi-settings-content pi-provider-detail-view" key={`provider-detail-${editingProvider.id}`}>
+      <SettingsHeader resetKey={`provider-detail-${editingProvider.id}`}>
+        <div className="pi-settings-header-crumb">
+          <button
+            type="button"
+            className="pi-provider-back-btn"
+            aria-label={t("返回模型", "Back to Models")}
+            onClick={() => { setEditing(null); setLogoutTarget(null); setError(""); }}
+          >
+            <span aria-hidden="true">←</span>
+            <span>{t("模型", "Models")}</span>
+          </button>
+          <span className="pi-settings-header-sep" aria-hidden="true">/</span>
+          <ProviderMark providerId={editingProvider.id} name={editingProvider.name} size="sm" />
+          <h2 className="pi-settings-header-title">{editingProvider.name}</h2>
+          <span className="pi-provider-status-pill">
+            <span className="pi-provider-dot" role="img" aria-label={t("已配置认证", "Authentication configured")} />
+            <span>{t("已配置", "Configured")}</span>
+          </span>
+        </div>
+      </SettingsHeader>
+
+      {error && <p className="pi-settings-error" role="alert">{error}</p>}
+      {flowSection}
+
+      <div className="pi-provider-segmented" role="tablist" aria-label={t("提供方管理分区", "Provider management sections")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={detailTab === "models"}
+          className="pi-provider-segment"
+          data-active={detailTab === "models" ? "" : undefined}
+          onClick={() => setDetailTab("models")}
+        >
+          <span>{t("模型目录", "Model catalog")}</span>
+          {modelCountText && <span className="pi-provider-segment-count">{modelCountText}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={detailTab === "connection"}
+          className="pi-provider-segment"
+          data-active={detailTab === "connection" ? "" : undefined}
+          onClick={() => setDetailTab("connection")}
+        >
+          <span>{t("连接与认证", "Connection & auth")}</span>
+        </button>
+      </div>
+
+      {detailTab === "models" ? (
+        <PiProviderModelsEditor
+          providerId={editingProvider.id}
+          getModels={getProviderModels}
+          updateModel={updateProviderModel}
+          onSummaryChange={setDetailSummary}
+          onOpenConnection={() => setDetailTab("connection")}
+        />
+      ) : (
+        <div className="pi-provider-connection-pane">
+          <section className="pi-provider-detail-card" aria-label={t("认证与接口设置", "Authentication and API settings")}>
+            {editingProvider.methods.includes("api_key") && (
+              <ApiKeyForm
+                key={editingProvider.id}
+                provider={editingProvider}
+                configured
+                busy={Boolean(loginBusy)}
+                getProviderModels={getProviderModels}
+                updateProviderModel={updateProviderModel}
+                onConnect={(key) => begin(editingProvider.id, "api_key", key)}
+              />
+            )}
+            {editingProvider.methods.includes("oauth") && (
+              <div className="pi-provider-methods">
+                <Button variant="outline" size="md" disabled={Boolean(loginBusy)} onClick={() => { void begin(editingProvider.id, "oauth"); }}>
+                  {t("重新进行网页登录", "Sign in with browser")}
+                </Button>
+              </div>
+            )}
+          </section>
+
+          <section className="pi-provider-danger-card" aria-label={t("移除认证", "Remove credentials")}>
+            {editingProvider.storedCredential ? (
+              <>
+                <div className="pi-provider-danger-row">
+                  <div className="pi-provider-danger-copy">
+                    <strong>{t("移除本机认证", "Remove stored credentials")}</strong>
+                    <p>{t("移除后将无法在会话中调用此提供方的模型，可随时重新连接。", "Models from this provider will no longer be available until you reconnect.")}</p>
+                  </div>
+                  <Button variant="outline" size="sm" className="pi-btn-danger" disabled={loginBusy} onClick={() => setLogoutTarget(editingProvider.id)}>
+                    {t("移除认证", "Remove credentials")}
+                  </Button>
+                </div>
+                {logoutTarget === editingProvider.id && (
+                  <div className="pi-model-confirm" role="group" aria-label={t("确认移除认证", "Confirm credential removal")}>
+                    <span>{t("移除本机保存的认证后，该模型可能无法继续使用。", "Removing stored credentials may make this provider unavailable.")}</span>
+                    <div className="pi-model-confirm-actions">
+                      <Button variant="outline" size="sm" className="pi-btn-danger" disabled={busy} onClick={() => { void removeCredential(editingProvider.id); }}>{t("确认移除", "Remove")}</Button>
+                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setLogoutTarget(null)}>{t("取消", "Cancel")}</Button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="pi-provider-auth-source">{t("当前认证来自环境变量、模型配置或其他运行时来源，请在对应位置移除。", "Authentication comes from an environment variable, model configuration, or another runtime source. Remove it at its source.")}</p>
+            )}
+          </section>
+        </div>
+      )}
     </div>;
   }
 
@@ -800,64 +951,94 @@ export function PiProviderSettings({
   const allListOpen = showAllProviders || grouped.primary.length === 0;
 
   return <div className="pi-settings-content" key="models-main">
-    <div className="pi-provider-page-head">
-      <div>
-        <h2>{setupMode ? t("先连接一个模型", "Connect a model to begin") : t("模型", "Models")}</h2>
-        <p className="pi-settings-intro">
-          {setupMode
-            ? t("选一个常用服务完成认证，连接后会自动选好默认模型进入对话。", "Choose a provider to connect. A default model is selected automatically once signed in.")
-            : t("已接入的提供方显示在这里。添加新的提供方后，即可在会话中选择其模型。", "Connected providers appear here. Add a provider to use its models in a conversation.")}
-        </p>
-      </div>
-      {!setupMode && (
-        <button
-          type="button"
-          className="pi-provider-primary-btn pi-provider-header-add"
+    <SettingsHeader
+      resetKey="models-main"
+      actions={!setupMode ? (
+        <Button
+          variant="primary"
+          size="sm"
           disabled={!loaded || addable.length === 0 || loginBusy}
           onClick={openBuiltinCatalog}
         >
           {t("＋ 添加提供方", "＋ Add provider")}
-        </button>
-      )}
-    </div>
+        </Button>
+      ) : undefined}
+    >
+      <h2 className="pi-settings-header-title">{setupMode ? t("先连接一个模型", "Connect a model to begin") : t("模型", "Models")}</h2>
+    </SettingsHeader>
+
+    <p className="pi-settings-intro">
+      {setupMode
+        ? t("选一个常用服务完成认证，连接后会自动选好默认模型进入对话。", "Choose a provider to connect. A default model is selected automatically once signed in.")
+        : t("已接入的提供方显示在这里。点击任意提供方管理其模型开关与连接设置。", "Connected providers appear here. Select a provider to manage its models and connection settings.")}
+    </p>
 
     {error && <p className="pi-settings-error" role="alert">{error}</p>}
     {flowSection}
 
     {showConnectedSection && <section className="pi-provider-list" aria-label={t("已接入的模型提供方", "Connected model providers")}>
-      {configured.map((provider) => <div className="pi-provider-card" key={provider.id}>
-        <div className="pi-provider-card-head">
-          <span className="pi-provider-name">
-            <ProviderMark providerId={provider.id} name={provider.name} size="sm" />
-            <span>{provider.name}</span>
-            <span className="pi-provider-dot" role="img" aria-label={t("已配置认证", "Authentication configured")} />
-            <small>{t("已配置", "Configured")}</small>
-          </span>
-          <button type="button" disabled={loginBusy} aria-label={`${t("编辑", "Edit")} ${provider.name}`} aria-expanded={editing === provider.id} onClick={() => { setAdding(null); setEditing(editing === provider.id ? null : provider.id); }}>{editing === provider.id ? t("收起", "Done") : t("编辑", "Edit")}</button>
+      {configured.map((provider) => (
+        <div
+          className={`pi-provider-card${!setupMode ? " pi-provider-card-clickable" : ""}`}
+          key={provider.id}
+          onClick={!setupMode && !loginBusy ? () => openProviderDetail(provider.id) : undefined}
+        >
+          <div className="pi-provider-card-head">
+            <span className="pi-provider-name">
+              <ProviderMark providerId={provider.id} name={provider.name} size="sm" />
+              <span>{provider.name}</span>
+              <span className="pi-provider-dot" role="img" aria-label={t("已配置认证", "Authentication configured")} />
+              <small>{t("已配置", "Configured")}</small>
+            </span>
+            {setupMode ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loginBusy}
+                aria-label={`${t("编辑", "Edit")} ${provider.name}`}
+                aria-expanded={editing === provider.id}
+                onClick={() => { setAdding(null); setEditing(editing === provider.id ? null : provider.id); }}
+              >
+                {editing === provider.id ? t("收起", "Done") : t("编辑", "Edit")}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="pi-provider-manage-btn"
+                disabled={loginBusy}
+                aria-label={`${t("编辑", "Edit")} ${provider.name}`}
+                onClick={(event) => { event.stopPropagation(); openProviderDetail(provider.id); }}
+              >
+                <span>{t("管理", "Manage")}</span>
+                <IconChevronRightOutline14 size={13} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          {setupMode && editing === provider.id && <div className="pi-provider-editor">
+            {provider.methods.includes("api_key") && <ApiKeyForm key={provider.id} provider={provider} configured busy={Boolean(loginBusy)} getProviderModels={getProviderModels} updateProviderModel={updateProviderModel} onConnect={(key) => begin(provider.id, "api_key", key)} />}
+            {provider.methods.includes("oauth") && <div className="pi-provider-methods"><Button variant="outline" size="sm" disabled={Boolean(loginBusy)} onClick={() => { void begin(provider.id, "oauth"); }}>{t("网页登录", "Browser sign-in")}</Button></div>}
+            <PiProviderModelsEditor providerId={provider.id} getModels={getProviderModels} updateModel={updateProviderModel} />
+            {provider.storedCredential && <div className="pi-provider-credential-action"><Button variant="outline" size="sm" className="pi-btn-danger" disabled={loginBusy} onClick={() => setLogoutTarget(provider.id)}>{t("移除认证", "Remove credentials")}</Button></div>}
+            {!provider.storedCredential && <p className="pi-provider-auth-source">{t("当前认证来自环境变量、模型配置或其他运行时来源，请在对应位置移除。", "Authentication comes from an environment variable, model configuration, or another runtime source. Remove it at its source.")}</p>}
+            {logoutTarget === provider.id && <div className="pi-model-confirm" role="group" aria-label={t("确认移除认证", "Confirm credential removal")}><span>{t("移除本机保存的认证后，该模型可能无法继续使用。", "Removing stored credentials may make this provider unavailable.")}</span><div className="pi-model-confirm-actions"><Button variant="outline" size="sm" className="pi-btn-danger" disabled={busy} onClick={() => { void removeCredential(provider.id); }}>{t("确认移除", "Remove")}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setLogoutTarget(null)}>{t("取消", "Cancel")}</Button></div></div>}
+          </div>}
         </div>
-        {editing === provider.id && <div className="pi-provider-editor">
-          {provider.methods.includes("api_key") && <ApiKeyForm key={provider.id} provider={provider} configured busy={Boolean(loginBusy)} getProviderModels={getProviderModels} updateProviderModel={updateProviderModel} onConnect={(key) => begin(provider.id, "api_key", key)} />}
-          {provider.methods.includes("oauth") && <div className="pi-provider-methods"><button type="button" disabled={Boolean(loginBusy)} onClick={() => { void begin(provider.id, "oauth"); }}>{t("网页登录", "Browser sign-in")}</button></div>}
-          <PiProviderModelsEditor providerId={provider.id} getModels={getProviderModels} updateModel={updateProviderModel} />
-          {provider.storedCredential && <div className="pi-provider-credential-action"><button type="button" disabled={loginBusy} onClick={() => setLogoutTarget(provider.id)}>{t("移除认证", "Remove credentials")}</button></div>}
-          {!provider.storedCredential && <p className="pi-provider-auth-source">{t("当前认证来自环境变量、模型配置或其他运行时来源，请在对应位置移除。", "Authentication comes from an environment variable, model configuration, or another runtime source. Remove it at its source.")}</p>}
-          {logoutTarget === provider.id && <div className="pi-model-confirm" role="group" aria-label={t("确认移除认证", "Confirm credential removal")}><span>{t("移除本机保存的认证后，该模型可能无法继续使用。", "Removing stored credentials may make this provider unavailable.")}</span><button type="button" disabled={busy} onClick={() => { void removeCredential(provider.id); }}>{t("确认移除", "Remove")}</button><button type="button" disabled={busy} onClick={() => setLogoutTarget(null)}>{t("取消", "Cancel")}</button></div>}
-        </div>}
-      </div>)}
+      ))}
       {loaded && configured.length === 0 && !setupMode && <p className="pi-provider-empty">{t("尚未接入提供方", "No providers connected yet")}</p>}
       {!loaded && <p role="status">{t("正在读取模型提供方…", "Loading model providers…")}</p>}
     </section>}
 
     {!setupMode && (
       <div className="pi-provider-footer-actions">
-        <button
-          type="button"
-          className="pi-provider-more-toggle"
+        <Button
+          variant="outline"
+          size="sm"
           disabled={loginBusy}
           onClick={() => openCustomForm(null)}
         >
           {t("＋ 添加自定义提供方", "＋ Add custom provider")}
-        </button>
+        </Button>
       </div>
     )}
 
@@ -986,7 +1167,7 @@ export function PiProviderSettings({
         <label>{t("接口地址", "API URL")}<input required type="url" maxLength={2048} value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} placeholder="http://127.0.0.1:11434/v1" /></label>
         <label>{t("接口协议", "API protocol")}<select value={custom.api} onChange={(event) => setCustom({ ...custom, api: event.target.value as CustomProviderInput["api"] })}><option value="openai-completions">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic-messages">Anthropic Messages</option></select></label>
         <label>{t("模型 ID", "Model ID")}<input required maxLength={200} value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} placeholder="qwen3:14b" /></label>
-        <button type="submit" className="pi-provider-primary-btn" disabled={busy}>{t("保存并继续", "Save and continue")}</button>
+        <Button type="submit" variant="primary" size="md" disabled={busy}>{t("保存并继续", "Save and continue")}</Button>
       </form>
     </section>}
   </div>;

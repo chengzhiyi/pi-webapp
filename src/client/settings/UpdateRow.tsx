@@ -2,6 +2,7 @@ import { useAppUpdate, type AppUpdateActions } from "./useAppUpdate.ts";
 import { useAppUpdateContext, type AppUpdateController } from "./AppUpdateProvider.tsx";
 import { useLocale, textFor } from "#ui/locale/preference.ts";
 import { Button } from "#ui/primitives/Button.tsx";
+import { IconChevronRightOutline14 } from "#ui/primitives/icons/index.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
 import { desktopClient } from "#ui/layout/desktop-client.ts";
 import { localizeUpdateBlocker } from "./update-error.ts";
@@ -102,11 +103,13 @@ function UpdateRowContent(props: AppUpdateActions & { controller: AppUpdateContr
     {error && <p className={css.error} role="alert">{error}</p>}
     {error?.includes("Missing view flush acknowledgement") && <p className={css.note}>{t("插件视图尚未确认保存。请保存并关闭绘图或编辑器；若视图已失联，请先在插件恢复记录中处理未确认的编辑，再重试升级。", "A plugin view has not confirmed its save. Save and close drawings or editors; if a view disconnected, review its unconfirmed edits in plugin recovery before retrying.")}</p>}
     {hasDiagnostics && <details className={css.diagnostics} open={needsAttention}>
-      <summary>{t("版本详情", "Version details")}</summary>
-      {client && <p className={css.summary}>{t("当前桌面窗口", "Current desktop window")} {client.version} · build {client.build}</p>}
-      {status?.launcher && <p className={css.summary}>{t("后台启动器", "Backend launcher")} {status.launcher.version} · {t("体验版持久化", "Preview persistence")} {status.launcher.releaseChannels ? t("支持", "supported") : t("不支持", "unsupported")}</p>}
-      {status?.desktopShell && <p className={css.summary}>{t("后台启动时的桌面外壳", "Desktop shell at backend startup")} {status.desktopShell.version} · build {status.desktopShell.build}</p>}
-      {status?.desktopShell && <p className={css.note}>{t("共享后台可能由旧版桌面启动。当前窗口的桌面版本请查看菜单「pi → 关于 pi」。业务包升级不会替换桌面应用。", "A shared backend may have been started by an older desktop. For this window’s desktop version, see pi → About pi. Updating the business package does not replace the desktop app.")}</p>}
+      <summary><IconChevronRightOutline14 size={13} className={css.chevron} aria-hidden="true" /><span>{t("版本详情", "Version details")}</span></summary>
+      <div className={css.diagnosticsBody}>
+        {client && <p className={css.summary}>{t("当前桌面窗口", "Current desktop window")} {client.version} · build {client.build}</p>}
+        {status?.launcher && <p className={css.summary}>{t("后台启动器", "Backend launcher")} {status.launcher.version} · {t("体验版持久化", "Preview persistence")} {status.launcher.releaseChannels ? t("支持", "supported") : t("不支持", "unsupported")}</p>}
+        {status?.desktopShell && <p className={css.summary}>{t("后台启动时的桌面外壳", "Desktop shell at backend startup")} {status.desktopShell.version} · build {status.desktopShell.build}</p>}
+        {status?.desktopShell && <p className={css.note}>{t("共享后台可能由旧版桌面启动。当前窗口的桌面版本请查看菜单「pi → 关于 pi」。业务包升级不会替换桌面应用。", "A shared backend may have been started by an older desktop. For this window’s desktop version, see pi → About pi. Updating the business package does not replace the desktop app.")}</p>}
+      </div>
     </details>}
   </section>;
 }
