@@ -218,6 +218,35 @@ test("validates stream, workspace, error and shutdown payloads", () => {
   for (const event of invalid) assert.throws(() => parseBridgeEvent(event), /Invalid stream event/);
 });
 
+test("validates update_state payloads and rejects malformed entries", () => {
+  const valid = {
+    type: "update_state",
+    status: {
+      current: "0.1.0",
+      latest: "0.2.0",
+      available: true,
+      canRestart: true,
+      channel: "stable",
+      stage: "scheduled",
+      stagedVersion: "0.2.0",
+      scheduled: { version: "0.2.0", blockers: [{ kind: "chat", message: "Chat running" }], canForce: false },
+      lastCheckedAt: "2026-12-31T00:00:00.000Z",
+      skippedFailedVersion: "0.1.9",
+    },
+  };
+  assert.deepEqual(parseBridgeEvent(valid), valid);
+
+  const invalid = [
+    { type: "update_state" },
+    { type: "update_state", status: { current: "0.1.0" } },
+    { type: "update_state", status: { current: "0.1.0", latest: 123, available: false, canRestart: true } },
+    { type: "update_state", status: { current: "0.1.0", latest: null, available: false, canRestart: true, stage: "bogus" } },
+    { type: "update_state", status: { current: "0.1.0", latest: null, available: false, canRestart: true, channel: "nightly" } },
+    { type: "update_state", status: { current: "0.1.0", latest: null, available: false, canRestart: true, scheduled: { version: "0.2.0", blockers: [{ kind: "unknown", message: "x" }], canForce: false } } },
+  ];
+  for (const event of invalid) assert.throws(() => parseBridgeEvent(event), /Invalid stream event/);
+});
+
 test("validation errors do not include wire content", () => {
   const secret = "private conversation and credential fragment";
   for (const value of [

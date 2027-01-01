@@ -9,7 +9,8 @@ import { HostedPluginError, failure } from "../runtime/errors.ts";
 import { HostedPluginInstaller, type InstalledHostedVersion } from "./installer.ts";
 import { officialPlugin, type OfficialPlugin, type RegistryRelease, type UpdatePolicy } from "../catalog/official-catalog.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
-import { HostedPluginSupervisor, type HostedSwitchHooks } from "../runtime/supervisor.ts";
+import { HostedPluginSupervisor, type HostedSwitchHooks, type RestartDrainMode } from "../runtime/supervisor.ts";
+export type { RestartDrainMode };
 import { hostedAsset, type HostedPackage } from "../state/resources.ts";
 import { atomicJson, boundedRead, readJson, withStorageLock } from "../state/storage.ts";
 import { compareVersions } from "../catalog/versions.ts";
@@ -125,6 +126,7 @@ export class HostedPluginManager {
       validateCandidate: tools => hooks.validateCandidate?.(tools),
       canSwitch: () => hooks.canSwitch(),
       freeze: () => hooks.freeze(),
+      ...(hooks.freezeForAppUpdate ? { freezeForAppUpdate: () => hooks.freezeForAppUpdate!() } : {}),
       resume: () => hooks.resume(),
       onWorkerCrash: error => {
         const detail = failure(error);
@@ -786,7 +788,12 @@ export class HostedPluginManager {
   /** A restart lease owns only live workers, never active pointers or asset identities.
    * Partial failure unwinds already suspended plugins so base hosting remains usable.
    */
-  async suspendForRestart(force = false): Promise<() => Promise<void>> {
+  async suspendForRestart(
+    force = false,
+    options?: { mode?: RestartDrainMode; workerDrainMs?: number },
+  ): Promise<() => Promise<void>> {
+    const mode: RestartDrainMode = options?.mode ?? "strict";
+    const workerDrainMs = options?.workerDrainMs ?? (mode === "app_update" ? 5_000 : 30_000);
     this.closing = true;
     await Promise.allSettled(this.operations.values());
     await this.drainReads();
@@ -798,7 +805,9 @@ export class HostedPluginManager {
       if (failed?.status === "rejected") throw failed.reason;
     };
     try {
-      for (const supervisor of this.supervisors.values()) resumes.push(await supervisor.suspendForRestart(undefined, force));
+      for (const supervisor of this.supervisors.values()) {
+        resumes.push(await supervisor.suspendForRestart(workerDrainMs, force, { mode }));
+      }
       return resume;
     } catch (error) { await resume(); throw error; }
   }

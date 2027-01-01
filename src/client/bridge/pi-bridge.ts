@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ViewMessage as WireViewMessage, SessionView as WireSessionView, WebPluginCatalogView,
   WorkspaceListView, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
-  AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, LoginMethod,
+  AttachmentReceipt, ConfigKind, ConfigScope, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, UpdateBlocker, LoginMethod,
   ProviderView, ProviderModelsView, ProviderModelChange, CustomProviderInput, LoginView, PromptDelivery, QueuedPromptAction,
   SessionTreeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
   SideChatMode, SideChatView,
@@ -22,7 +22,7 @@ import type {
 export type {
   ViewBlock, ViewUsage, WorkspaceView, WorkspaceSessionView, WorkspaceListView,
   DirectoryEntry, DirectoryListing, DirectoryPickerKind, ModelOption, CommandOption,
-  AttachmentReceipt, ConfigKind, ConfigScope, ResourceItem, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest,
+  AttachmentReceipt, ConfigKind, ConfigScope, ResourceItem, ConfigView, UpdateStatus, UpdateChannel, UpdateRequest, UpdateStage, UpdateBlocker, ScheduledUpdateView,
   LoginMethod, ProviderView, ProviderModelFields, ProviderModelRow, ProviderModelsView,
   ProviderModelChange, CustomProviderInput, LoginPrompt, LoginEvent, LoginView,
   SessionTreeView, SessionTreeNodeView, SessionTreeNavigateRequest, SessionTreeNavigateResult,
@@ -238,6 +238,7 @@ export function usePiBridge() {
   const disabledPluginsRef = useRef<string[] | null>(null);
   const [pluginGeneration, setPluginGeneration] = useState(0);
   const [hostedPluginGeneration, setHostedPluginGeneration] = useState(0);
+  const [updateState, setUpdateState] = useState<UpdateStatus | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -344,6 +345,9 @@ export function usePiBridge() {
           fleetOrderingRef.current!.recordEvent();
           fleetRef.current = event.snapshot;
           setFleet(event.snapshot);
+        }
+        if (event.type === "update_state") {
+          setUpdateState(event.status);
         }
         if (event.type === "error") {
           // A failed reply explains itself in the transcript; only other failures need a toast.
@@ -669,7 +673,12 @@ export function usePiBridge() {
       catch (cause) { setError(cause instanceof Error ? cause.message : t("切换推理强度失败", "Could not change reasoning effort")); throw cause; }
     },
     async getConfig() { return get<ConfigView>("/api/config"); },
-    async getUpdate(signal?: AbortSignal) { return get<UpdateStatus>("/api/update", signal); },
+    updateState,
+    async getUpdate(signal?: AbortSignal, options?: { refresh?: boolean }) {
+      const status = await get<UpdateStatus>(options?.refresh ? "/api/update?refresh=1" : "/api/update", signal);
+      if (!signal?.aborted) setUpdateState(status);
+      return status;
+    },
     async getRunningVersion(signal?: AbortSignal) {
       // Restart polling expects the service to be briefly unavailable; HTTP/parse errors still report normally.
       return bridgeJson(await bridgeFetch("/api/update/version", { headers: { Authorization: `Bearer ${token}` }, signal }, { expectedNetworkFailure: true })) as Promise<{ current: string | null }>;
@@ -678,11 +687,11 @@ export function usePiBridge() {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/update/channel", { sessionId: session.sessionId, channel });
     },
-    async cancelUpdate(): Promise<void> {
+    async cancelUpdate(scope?: "all" | "schedule"): Promise<void> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
-      await post("/api/update/cancel", { sessionId: session.sessionId });
+      await post("/api/update/cancel", { sessionId: session.sessionId, ...(scope ? { scope } : {}) });
     },
-    async update(request?: UpdateRequest): Promise<{ version: string }> {
+    async update(request?: UpdateRequest): Promise<{ accepted?: boolean; status?: "restarting" | "scheduled" | "staging"; version: string; blockers?: UpdateBlocker[]; canForce?: boolean }> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       return post("/api/update", { sessionId: session.sessionId, ...request });
     },

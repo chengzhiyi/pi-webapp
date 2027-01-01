@@ -125,6 +125,7 @@ interface SharedState {
   peerTrust?: PeerTrustStore;
   workflowJobs?: WorkflowJobService;
   fleetCoordinator?: FleetCoordinator;
+  selfUpdater?: SelfUpdater;
   hostedMode?: boolean;
   releaseHostedTui?: () => void;
   offHostedThaw?: () => void;
@@ -1014,6 +1015,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (event.reason === "reload") return;
     // Keep retained scopes available until every frame and Agent batch has drained.
     shared.peerTrust?.clearAll();
+    shared.selfUpdater?.stopBackgroundStaging();
+    shared.selfUpdater = undefined;
     shared.fleetCoordinator?.close();
     shared.fleetCoordinator = undefined;
     await shared.hosted?.shutdown();
@@ -1086,6 +1089,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
           const previous = shared.bridge;
           if (shared.workspaceSessions && (shared.workspaceSessions.telemetryVersion !== 2 || shared.workspaceSessions.runtimeVersion !== 4) && shared.workspaceSessions.session && !shared.workspaceSessions.session.isIdle) throw new Error("请等待当前回复结束再切换工作区");
           shared.bridge = null;
+          shared.selfUpdater?.stopBackgroundStaging();
+          shared.selfUpdater = undefined;
           shared.fleetCoordinator?.close();
           shared.fleetCoordinator = undefined;
           await previous.close();
@@ -1326,10 +1331,19 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               shared.fleetCoordinator?.markDelegationRead(peerId, sessionId);
             },
             onSubscriberCountChange: (count) => { shared.fleetCoordinator?.setActiveSubscribers(count); },
-            selfUpdate: scheduleReleasePrune(new SelfUpdater({ agentDir: getAgentDir(), packageRoot: resolve(webRoot, "../.."), launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
-              pluginWarnings: version => shared.hosted!.manager.hostUpdateWarnings(version),
-              prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
-              beforeRestart: force => shared.hosted!.prepareRestart(force) })),
+            selfUpdate: (() => {
+              shared.selfUpdater?.stopBackgroundStaging();
+              const updater = scheduleReleasePrune(new SelfUpdater({
+                agentDir: getAgentDir(),
+                packageRoot: resolve(webRoot, "../.."),
+                launcherNonce: process.env.PI_WEBAPP_FOREGROUND === "1" ? undefined : process.env.PI_WEBAPP_LAUNCHER_NONCE,
+                pluginWarnings: version => shared.hosted!.manager.hostUpdateWarnings(version),
+                prefetchPlugins: (version, signal) => shared.hosted!.manager.prefetchForHost(version, signal),
+                beforeRestart: (force, mode) => shared.hosted!.prepareRestart(force, mode),
+              }));
+              shared.selfUpdater = updater;
+              return updater;
+            })(),
             snapshot,
             sessionMeta,
             busyGitWorkspaces: () => {
@@ -1844,7 +1858,16 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             const platform = localFilePlatform();
             const key = platform && await localFileKey(getAgentDir(), true);
             shared.bridge = await startBridge(host, webRoot, shared.telemetry, { localFileGrant: platform && key ? { platform, key } : undefined });
+            if (process.env.PI_WEBAPP_DISABLE_AUTO_STAGE !== "1") {
+              shared.selfUpdater?.startBackgroundStaging({
+                onChange: (status) => {
+                  shared.bridge?.publish({ type: "update_state", status });
+                },
+              });
+            }
           } catch (cause) {
+            shared.selfUpdater?.stopBackgroundStaging();
+            shared.selfUpdater = undefined;
             shared.fleetCoordinator?.close();
             shared.fleetCoordinator = undefined;
             // Pi RPC can acknowledge the prompt even when the /web handler fails.

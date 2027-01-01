@@ -378,12 +378,11 @@ test("update endpoints require authorization and restart only after a validated 
     assert.equal((await fetch(`${url.origin}/api/update`)).status, 401);
     assert.equal((await fetch(`${url.origin}/api/update`, { headers })).status, 200);
     assert.deepEqual(await (await fetch(`${url.origin}/api/update/version`, { headers })).json(), { current: "0.1.0", desktopProtocolVersion: 1 });
-    const stale = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "other" }) });
-    assert.equal(stale.status, 409);
-    assert.equal(restarts, 0);
     idle = false;
-    const busy = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
-    assert.equal(busy.status, 409);
+    const busy = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "other" }) });
+    assert.equal(busy.status, 202);
+    assert.equal((await busy.json()).status, "scheduled");
+    assert.equal(restarts, 0);
     idle = true;
     const accepted = await fetch(`${url.origin}/api/update`, { method: "POST", headers, body: JSON.stringify({ sessionId: "session-a" }) });
     assert.equal(accepted.status, 202);

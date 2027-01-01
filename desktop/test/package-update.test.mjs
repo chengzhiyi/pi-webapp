@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { DesktopBackend, alive } from "../src/app/backend.mjs";
+import { writeHandoffIntent } from "../../shared/release/launcher-handoff.mjs";
 import { desktopUpdatePath, readDesktopRelease, rollbackDesktopRelease, writeDesktopRelease } from "../../shared/release/managed-release.mjs";
+import { readCandidate, readFailedVersions, readUpgradeTransaction, writeCandidate } from "../../shared/release/upgrade-transaction.mjs";
 import { fakePi, stageRuntime } from "./fixtures/runtime.mjs";
 
 const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
@@ -314,4 +319,226 @@ test("launcher watchdog defers self-heal when io_stalled backend is busy (idle: 
   const events = (await readFile(backend.logPath, "utf8")).split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
   assert.ok(events.some(e => e.event === "launcher_watchdog_deferred"));
   assert.ok(!events.some(e => e.event === "launcher_watchdog_restarting"));
+});
+
+test("desktop cold launch promotes a valid staged candidate, commits desktop-update.json, and retires candidate.json", async t => {
+  const backend = await fixture(t);
+  const release = await stageRuntime(backend.agentDir, "9.0.0");
+  const candidate = await writeCandidate(backend.agentDir, {
+    id: randomUUID(),
+    version: release.version,
+    launcher: release.launcher,
+    packageRoot: dirname(dirname(release.launcher)),
+    channel: "stable",
+    downgrade: false,
+  });
+
+  const started = await backend.connect();
+  assert.equal(started.version, "9.0.0");
+  assert.equal(backend.owned, true);
+  assert.equal(backend.piCli, await realpath(release.piCli));
+  assert.equal((await readDesktopRelease(backend.agentDir, pkg.version))?.launcher, release.launcher);
+  assert.equal(await readCandidate(backend.agentDir), null, "promoted candidate must be retired");
+  assert.equal((await readUpgradeTransaction(backend.agentDir))?.phase, "committed");
+  assert.ok(existsSync(join(backend.agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-committed.json`)));
+});
+
+test("desktop cold launch rolls back a broken candidate, records failed-versions.json, and boots previous healthy package", async t => {
+  const backend = await fixture(t);
+  const previous = await stageRuntime(backend.agentDir, "9.0.0");
+  await writeDesktopRelease(backend.agentDir, previous);
+  const previousBytes = await readFile(desktopUpdatePath(backend.agentDir), "utf8");
+  const broken = await stageRuntime(backend.agentDir, "9.1.0", { broken: true });
+  const candidate = await writeCandidate(backend.agentDir, {
+    id: randomUUID(),
+    version: broken.version,
+    launcher: broken.launcher,
+    packageRoot: dirname(dirname(broken.launcher)),
+    channel: "stable",
+    downgrade: false,
+  });
+
+  const started = await backend.connect();
+  assert.equal(started.version, "9.0.0");
+  assert.equal(backend.owned, true);
+  assert.equal(await readFile(desktopUpdatePath(backend.agentDir), "utf8"), previousBytes);
+  assert.equal(await readCandidate(backend.agentDir), null, "rolled-back candidate must be retired");
+  assert.equal((await readUpgradeTransaction(backend.agentDir))?.phase, "rolled-back");
+  assert.ok(existsSync(join(backend.agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-rolled-back.json`)));
+  const failed = await readFailedVersions(backend.agentDir);
+  assert.ok(failed.some(entry => entry.version === "9.1.0"));
+});
+
+test("desktop cold launch rolls back a broken candidate to bundled package when no previous selection exists", async t => {
+  const backend = await fixture(t);
+  const broken = await stageRuntime(backend.agentDir, "9.0.0", { broken: true });
+  await writeCandidate(backend.agentDir, {
+    id: randomUUID(),
+    version: broken.version,
+    launcher: broken.launcher,
+    packageRoot: dirname(dirname(broken.launcher)),
+    channel: "stable",
+    downgrade: false,
+  });
+
+  const started = await backend.connect();
+  assert.equal(started.version, pkg.version);
+  assert.equal(backend.owned, true);
+  assert.equal(await readDesktopRelease(backend.agentDir, pkg.version), null);
+  assert.equal(await readCandidate(backend.agentDir), null);
+  assert.ok((await readFailedVersions(backend.agentDir)).some(entry => entry.version === "9.0.0"));
+});
+
+test("desktop cold launch skips candidate promotion when packageUpdatesPaused is true", async t => {
+  const backend = await fixture(t);
+  const release = await stageRuntime(backend.agentDir, "9.0.0");
+  const candidate = await writeCandidate(backend.agentDir, {
+    id: randomUUID(),
+    version: release.version,
+    launcher: release.launcher,
+    packageRoot: dirname(dirname(release.launcher)),
+    channel: "stable",
+    downgrade: false,
+  });
+  const paused = new DesktopBackend({
+    agentDir: backend.agentDir,
+    version: backend.version,
+    node: backend.node,
+    launcher: backend.launcher,
+    piCli: backend.piCli,
+    npmCli: backend.npmCli,
+    cwd: backend.cwd,
+    isAlive: alive,
+    env: { ...backend.env, PI_WEBAPP_PAUSE_PACKAGE_UPDATES: "1" },
+    timeoutMs: 10000,
+  });
+  t.after(async () => { await paused.stop(); });
+
+  const started = await paused.connect();
+  assert.equal(started.version, pkg.version);
+  assert.equal((await readCandidate(backend.agentDir))?.id, candidate.id, "paused desktop must leave candidate untouched");
+  assert.equal(await readDesktopRelease(backend.agentDir, pkg.version), null);
+});
+
+function fakeChild(pid) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.connected = false;
+  child.disconnect = () => {};
+  child.unref = () => {};
+  child.kill = () => {};
+  return child;
+}
+
+test("desktop cold launch preserves healthy previous selected pointer when candidate cleanup fails", async t => {
+  const backend = await fixture(t);
+  const previous = await stageRuntime(backend.agentDir, "9.0.0");
+  await writeDesktopRelease(backend.agentDir, previous);
+  const previousBytes = await readFile(desktopUpdatePath(backend.agentDir), "utf8");
+  const candidateRuntime = await stageRuntime(backend.agentDir, "9.1.0");
+  const candidate = await writeCandidate(backend.agentDir, {
+    id: randomUUID(),
+    version: candidateRuntime.version,
+    launcher: candidateRuntime.launcher,
+    packageRoot: dirname(dirname(candidateRuntime.launcher)),
+    channel: "stable",
+    downgrade: false,
+  });
+  const wedgedPid = 987654;
+  let spawnCount = 0;
+  backend.isAlive = pid => pid === wedgedPid;
+  backend.spawnProcess = () => {
+    spawnCount++;
+    const child = fakeChild(wedgedPid);
+    const stuckState = {
+      pid: wedgedPid,
+      nonce: "wedged-candidate-nonce",
+      version: "9.1.0",
+      bridgeVersion: 1,
+      desktopProtocolVersion: 1,
+      url: `http://127.0.0.1:43210/#${"c".repeat(32)}`,
+    };
+    writeFileSync(backend.statePath, JSON.stringify(stuckState), { mode: 0o600 });
+    queueMicrotask(() => child.emit("message", { type: "error", message: "candidate boot failed" }));
+    return child;
+  };
+  backend.stop = async () => { throw new Error("wedged candidate refused stop"); };
+
+  await assert.rejects(backend.connect(), /清理未完成|cleanup did not complete/);
+  assert.equal(spawnCount, 1, "must not launch base while wedged candidate still holds launcher.json");
+  assert.equal(await readFile(desktopUpdatePath(backend.agentDir), "utf8"), previousBytes, "healthy previous selected pointer must remain intact");
+  assert.equal(await readCandidate(backend.agentDir), null, "failed candidate must be retired");
+  assert.equal((await readUpgradeTransaction(backend.agentDir))?.phase, "rolled-back");
+  assert.ok(existsSync(join(backend.agentDir, "pi-web", "upgrade", "history", `${candidate.id}-candidate-rolled-back.json`)));
+  assert.ok((await readFailedVersions(backend.agentDir)).some(entry => entry.version === "9.1.0"));
+  assert.equal(backend.owned, true);
+  backend.stop = async () => {};
+});
+
+test("desktop cold launch with settled preferredUrl retries candidate only on bind failure, not on crash", async t => {
+  for (const mode of ["crash", "bind-failure"]) await t.test(mode, async sub => {
+    const backend = await fixture(sub);
+    const previous = await stageRuntime(backend.agentDir, "9.0.0");
+    await writeDesktopRelease(backend.agentDir, previous);
+    const previousBytes = await readFile(desktopUpdatePath(backend.agentDir), "utf8");
+    const candidateRuntime = await stageRuntime(backend.agentDir, "9.1.0");
+    await writeCandidate(backend.agentDir, {
+      id: randomUUID(),
+      version: candidateRuntime.version,
+      launcher: candidateRuntime.launcher,
+      packageRoot: dirname(dirname(candidateRuntime.launcher)),
+      channel: "stable",
+      downgrade: false,
+    });
+    const preferredPort = "43211";
+    const token = "b".repeat(32);
+    await writeHandoffIntent(backend.agentDir, {
+      protocol: 1,
+      nonce: "old-nonce",
+      requestId: randomUUID(),
+      pid: 4242,
+      version: previous.version,
+      url: `http://127.0.0.1:${preferredPort}/#${token}`,
+      phase: "requested",
+      completed: true,
+    });
+    const launches = [];
+    let nextPid = 50000;
+    backend.isAlive = pid => pid >= 50000 && pid < nextPid;
+    backend.fetchRequest = async () => ({ ok: true, json: async () => ({ current: launches.at(-1).version, desktopProtocolVersion: 1 }) });
+    backend.stop = async () => {};
+    backend.spawnProcess = (_node, args, options) => {
+      const targetLauncher = args[0];
+      const version = targetLauncher === candidateRuntime.launcher ? "9.1.0" : "9.0.0";
+      const restartPort = options.env.PI_WEBAPP_RESTART_PORT;
+      const pid = nextPid++;
+      launches.push({ version, restartPort, pid });
+      const child = fakeChild(pid);
+      if (version === "9.1.0" && restartPort === preferredPort) {
+        const message = mode === "bind-failure" ? `端口 ${preferredPort} 已被占用（EADDRINUSE）` : "candidate crashed during startup";
+        queueMicrotask(() => { child.emit("message", { type: "error", message }); child.emit("exit", 1); });
+      } else {
+        const url = `http://127.0.0.1:${restartPort ?? "43299"}/#${token}`;
+        const state = { pid, nonce: `nonce-${pid}`, version, bridgeVersion: 1, desktopProtocolVersion: 1, url };
+        writeFileSync(backend.statePath, JSON.stringify(state), { mode: 0o600 });
+        queueMicrotask(() => child.emit("message", { type: "ready", pid, url }));
+      }
+      return child;
+    };
+
+    const started = await backend.connect();
+    const candidateLaunches = launches.filter(entry => entry.version === "9.1.0");
+    if (mode === "crash") {
+      assert.equal(candidateLaunches.length, 1, "broken candidate must not be launched a second time without preferredUrl");
+      assert.equal(started.version, "9.0.0");
+      assert.equal(await readFile(desktopUpdatePath(backend.agentDir), "utf8"), previousBytes);
+      assert.ok((await readFailedVersions(backend.agentDir)).some(entry => entry.version === "9.1.0"));
+    } else {
+      assert.equal(candidateLaunches.length, 2, "bind failure must retry candidate once on a fresh port");
+      assert.equal(candidateLaunches[0].restartPort, preferredPort);
+      assert.equal(candidateLaunches[1].restartPort, undefined);
+      assert.equal(started.version, "9.1.0");
+      assert.equal((await readUpgradeTransaction(backend.agentDir))?.phase, "committed");
+    }
+  });
 });

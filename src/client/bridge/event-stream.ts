@@ -32,6 +32,7 @@ export interface BridgeEventStreamOptions {
   };
   lifecycleTarget?: PageLifecycleTarget | null;
   reconnectDelayMs?: number;
+  plannedRestartGraceMs?: number;
 }
 
 interface StreamRun {
@@ -53,6 +54,7 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         : null
       : options.lifecycleTarget;
   const reconnectDelayMs = options.reconnectDelayMs ?? 1500;
+  const plannedRestartGraceMs = options.plannedRestartGraceMs ?? 60_000;
   let mounted = true;
   let pausedByPageHide = false;
   let current: StreamRun | null = null;
@@ -72,6 +74,7 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
   };
 
   const follow = async (run: StreamRun) => {
+    let plannedRestartUntil: number | null = null;
     while (run.alive) {
       // Bootstrap belongs to this stream attempt, not the rendered connection state.
       // Once the stream supplies a list, it is authoritative for this attempt.
@@ -88,6 +91,7 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         if (!response.body) {
           throw new Error(response.status === 401 ? options.messages.invalidToken() : options.messages.connectFailed());
         }
+        plannedRestartUntil = null;
         options.onConnectionChange("connected");
         options.onTelemetryState({ connection: "connected" });
         options.onBreadcrumb("stream_connected", { ...correlation });
@@ -97,7 +101,8 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         options.onConnected(run.controller.signal, () => run.alive && acceptsWorkspaceBootstrap);
         const decoder = new TextDecoder();
         let pending = "";
-        while (run.alive) {
+        let plannedRestart = false;
+        while (run.alive && !plannedRestart) {
           stage = "stream_read";
           const { done, value } = await reader.read();
           if (!run.alive) return;
@@ -121,7 +126,15 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
               if (event.type === "shutdown") {
                 run.reader = undefined;
                 void reader.cancel().catch(() => {});
-                if (event.reconnect === true) throw new DOMException("Pi web service is restarting", "AbortError");
+                if (event.reconnect === true) {
+                  plannedRestart = true;
+                  plannedRestartUntil = Date.now() + plannedRestartGraceMs;
+                  options.onTelemetryState({ connection: "disconnected" });
+                  options.onBreadcrumb("bridge_restarting", { ...correlation, route: "/api/events" });
+                  options.onConnectionChange("disconnected");
+                  options.onDisconnected();
+                  break;
+                }
                 stopRun(run);
                 options.onConnectionChange("disconnected");
                 options.onTelemetryState({ connection: "disconnected" });
@@ -142,20 +155,24 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
             end = pending.indexOf("\n");
           }
         }
-        stage = "stream_end";
-        throw new Error(options.messages.connectionClosed());
+        if (!plannedRestart) {
+          stage = "stream_end";
+          throw new Error(options.messages.connectionClosed());
+        }
       } catch (cause) {
         const reader = run.reader;
         run.reader = undefined;
         if (reader) void reader.cancel().catch(() => {});
         if (!run.alive) return;
+        const inPlannedRestartGrace = plannedRestartUntil !== null && Date.now() < plannedRestartUntil;
+        if (plannedRestartUntil !== null && !inPlannedRestartGrace) plannedRestartUntil = null;
         options.onTelemetryState({ connection: "disconnected" });
         const context = { ...correlation, route: "/api/events", stage, connection: "disconnected" };
-        options.onReportError(cause, context);
-        options.onBreadcrumb("stream_disconnected", context);
+        if (!inPlannedRestartGrace) options.onReportError(cause, context);
+        options.onBreadcrumb(inPlannedRestartGrace ? "bridge_restarting" : "stream_disconnected", context);
         options.onConnectionChange("disconnected");
         options.onDisconnected();
-        options.onError(cause instanceof Error ? cause.message : options.messages.connectFailed());
+        if (!inPlannedRestartGrace) options.onError(cause instanceof Error ? cause.message : options.messages.connectFailed());
       } finally {
         acceptsWorkspaceBootstrap = false;
       }

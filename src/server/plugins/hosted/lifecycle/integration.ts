@@ -6,7 +6,8 @@ import type { ExternalPluginInspection, HostedActionInput, HostedManageInput, Ho
 import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
 import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
-import { HostedPluginManager, type HostedManagerOptions } from "./manager.ts";
+import { HostedPluginManager, type HostedManagerOptions, type RestartDrainMode } from "./manager.ts";
+export type { RestartDrainMode };
 import { HostedViewCoordinator, type AuthenticatedViewScope } from "../views/views.ts";
 import type { HostedBridgeHandlers } from "../views/routes.ts";
 import { HostedStateBroker } from "../state/state-broker.ts";
@@ -128,6 +129,15 @@ export class HostedPluginIntegration {
       freeze: async () => {
         if (!this.adapter.isFrozen) throw new Error("Missing outer Agent settlement barrier");
         await this.coordinator(id).freeze();
+      },
+      freezeForAppUpdate: async () => {
+        if (!this.adapter.isFrozen) throw new Error("Missing outer Agent settlement barrier");
+        const summary = await this.coordinator(id).freezeForAppUpdate();
+        if (summary.timedOut.length > 0 || summary.recovered.length > 0) {
+          console.warn(
+            `[hosted] app_update drain moved unconfirmed views for ${id} to recovery (prunedClean=${summary.prunedClean}, recovered=${summary.recovered.join(",") || "none"}, timedOut=${summary.timedOut.join(",") || "none"})`,
+          );
+        }
       },
       committed: async active => {
         try {
@@ -800,14 +810,17 @@ export class HostedPluginIntegration {
   /** Keep the view identities and data generation alive until the launcher commits.
    * The returned undo lease is idempotent and recreates only verified old workers.
    */
-  prepareRestart(force = false): Promise<() => Promise<void>> {
+  prepareRestart(force = false, mode: RestartDrainMode = "strict"): Promise<() => Promise<void>> {
     if (this.restartPreparation) return this.restartPreparation;
     this.restartPreparation = this.enqueue(async () => {
       this.closing = true; this.devWatcher?.stop();
       try {
         await this.adapter.freeze();
         for (const view of this.views.values()) view.allowImmediateReopen(true);
-        const restore = await this.manager.suspendForRestart(force);
+        const restore = await this.manager.suspendForRestart(force, {
+          mode,
+          workerDrainMs: mode === "app_update" ? 5_000 : 30_000,
+        });
         let restored = false;
         const resume = async () => {
           if (restored) return;
