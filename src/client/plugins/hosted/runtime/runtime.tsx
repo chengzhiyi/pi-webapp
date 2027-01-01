@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { LoadedPlugin } from "../../plugin-manager.ts";
 import type {
   AttachSelectionRefOptions,
@@ -32,6 +32,18 @@ import { FileTypeIcon } from "#ui/primitives/FileTypeIcon.tsx";
 import { dismissToast, showToast } from "#ui/primitives/Toast.tsx";
 import { reportError } from "#client/app/telemetry/telemetry.ts";
 import { createHostedViewFailureTracker } from "./view-failures.ts";
+import {
+  WEB_OVERLAY_MAX_DIM,
+  WEB_OVERLAY_MIN_DIM,
+  WEB_OVERLAY_RESTORE_SIZE,
+  clampWebOverlayPos,
+  readWebOverlayMinimized,
+  readWebOverlayPos,
+  readWebOverlayRestorePos,
+  writeWebOverlayMinimized,
+  writeWebOverlayPos,
+  writeWebOverlayRestorePos,
+} from "./web-overlay-layout.ts";
 
 interface DesktopOverlayBridge {
   status?: () => Promise<{ supported: boolean; visible: boolean; initialized?: boolean }>;
@@ -47,55 +59,6 @@ interface DesktopOverlayBridge {
 }
 const desktopOverlayBridge = (): DesktopOverlayBridge | undefined =>
   typeof window !== "undefined" ? (window as unknown as { piDesktopOverlay?: DesktopOverlayBridge }).piDesktopOverlay : undefined;
-
-const WEB_OVERLAY_MARGIN = 8;
-const WEB_OVERLAY_MAX_DIM = 360;
-const WEB_OVERLAY_MIN_DIM = 120;
-
-function clampWebOverlayPos(x: number, y: number, width: number, height: number): { x: number; y: number } {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const maxX = Math.max(WEB_OVERLAY_MARGIN, vw - width - WEB_OVERLAY_MARGIN);
-  const maxY = Math.max(WEB_OVERLAY_MARGIN, vh - height - WEB_OVERLAY_MARGIN);
-  return {
-    x: Math.round(Math.min(maxX, Math.max(WEB_OVERLAY_MARGIN, x))),
-    y: Math.round(Math.min(maxY, Math.max(WEB_OVERLAY_MARGIN, y))),
-  };
-}
-
-function defaultWebOverlayPos(width: number, height: number): { x: number; y: number } {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  return clampWebOverlayPos(vw - width - 20, vh - height - 84, width, height);
-}
-
-function readWebOverlayPos(pluginId: string, width: number, height: number): { x: number; y: number } {
-  try {
-    const raw = window.localStorage.getItem(`pi:overlay-pos:${pluginId}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
-      if (typeof parsed?.x === "number" && Number.isFinite(parsed.x) && typeof parsed?.y === "number" && Number.isFinite(parsed.y)) {
-        return clampWebOverlayPos(parsed.x, parsed.y, width, height);
-      }
-    }
-  } catch {}
-  return defaultWebOverlayPos(width, height);
-}
-
-function writeWebOverlayPos(pluginId: string, pos: { x: number; y: number }): void {
-  try { window.localStorage.setItem(`pi:overlay-pos:${pluginId}`, JSON.stringify(pos)); } catch {}
-}
-
-function readWebOverlayMinimized(pluginId: string): boolean {
-  try { return window.localStorage.getItem(`pi:overlay-minimized:${pluginId}`) === "1"; } catch { return false; }
-}
-
-function writeWebOverlayMinimized(pluginId: string, minimized: boolean): void {
-  try {
-    if (minimized) window.localStorage.setItem(`pi:overlay-minimized:${pluginId}`, "1");
-    else window.localStorage.removeItem(`pi:overlay-minimized:${pluginId}`);
-  } catch {}
-}
 
 const viewFailures = createHostedViewFailureTracker({ show: showToast, dismiss: dismissToast });
 const viewFailed = viewFailures.failed;
@@ -138,6 +101,11 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   const overlayPosRef = useRef(overlayPos); overlayPosRef.current = overlayPos;
   const [overlayMinimized, setOverlayMinimized] = useState<boolean>(() => isWebOverlay && readWebOverlayMinimized(card.pluginId));
   const overlayMinimizedRef = useRef(overlayMinimized); overlayMinimizedRef.current = overlayMinimized;
+  const [restorePos, setRestorePos] = useState<{ x: number; y: number }>(() => readWebOverlayRestorePos(card.pluginId));
+  const restorePosRef = useRef(restorePos); restorePosRef.current = restorePos;
+  const [restoreDragging, setRestoreDragging] = useState(false);
+  const restoreGesture = useRef<{ pointerId: number; pointerType: string; startClientX: number; startClientY: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const suppressRestoreClick = useRef(false);
   const [currentTheme, setTheme] = useState(theme);
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
   const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
@@ -351,12 +319,16 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         if (bridge?.moveBy) {
           bridge.moveBy(dx, dy);
         } else if (isWebOverlay) {
-          setOverlayPos(prev => {
-            const size = overlaySizeRef.current;
-            const next = clampWebOverlayPos(prev.x + dx, prev.y + dy, size.width, size.height);
-            writeWebOverlayPos(identity.pluginId, next);
-            return next;
-          });
+          const size = overlaySizeRef.current;
+          const prev = overlayPosRef.current;
+          const next = clampWebOverlayPos(prev.x + dx, prev.y + dy, size.width, size.height);
+          overlayPosRef.current = next;
+          if (container.current) {
+            container.current.style.left = `${next.x}px`;
+            container.current.style.top = `${next.y}px`;
+          }
+          writeWebOverlayPos(identity.pluginId, next);
+          setOverlayPos(next);
         }
         return null;
       }
@@ -485,6 +457,7 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         const size = overlaySizeRef.current;
         return clampWebOverlayPos(prev.x, prev.y, size.width, size.height);
       });
+      setRestorePos(prev => clampWebOverlayPos(prev.x, prev.y, WEB_OVERLAY_RESTORE_SIZE, WEB_OVERLAY_RESTORE_SIZE));
     };
     const onRestore = (event: Event) => {
       const detail = (event as CustomEvent<{ pluginId?: string }> | undefined)?.detail;
@@ -505,11 +478,14 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       const dy = Math.round(ev.clientY - (pos.y + size.height * 0.5));
       void ready.current.then(() => adapter.current?.call("desktopOverlayCursor", { dx, dy })).catch(() => {});
     };
+    const visualViewport = window.visualViewport;
     window.addEventListener("resize", onResize);
+    visualViewport?.addEventListener("resize", onResize);
     window.addEventListener("pi:hosted-overlay-restore", onRestore);
     window.addEventListener("mousemove", onMouseMove, { passive: true });
     return () => {
       window.removeEventListener("resize", onResize);
+      visualViewport?.removeEventListener("resize", onResize);
       window.removeEventListener("pi:hosted-overlay-restore", onRestore);
       window.removeEventListener("mousemove", onMouseMove);
     };
@@ -523,6 +499,51 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   // the generation barrier with visible editors.
   if (mount.kind === "overlay") {
     const restoreLabel = mount.locale === "zh" ? `显示 ${card.name}` : `Show ${card.name}`;
+    const restoreTitle = mount.locale === "zh" ? `显示 ${card.name}（可拖动）` : `Show ${card.name} (draggable)`;
+    const onRestorePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) || restoreGesture.current) return;
+      suppressRestoreClick.current = false;
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+      restoreGesture.current = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startX: restorePosRef.current.x,
+        startY: restorePosRef.current.y,
+        moved: false,
+      };
+    };
+    const onRestorePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+      const gesture = restoreGesture.current;
+      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      const dx = event.clientX - gesture.startClientX;
+      const dy = event.clientY - gesture.startClientY;
+      const threshold = gesture.pointerType === "touch" ? 6 : 4;
+      if (!gesture.moved && Math.hypot(dx, dy) < threshold) return;
+      if (!gesture.moved) {
+        gesture.moved = true;
+        setRestoreDragging(true);
+      }
+      const next = clampWebOverlayPos(gesture.startX + dx, gesture.startY + dy, WEB_OVERLAY_RESTORE_SIZE, WEB_OVERLAY_RESTORE_SIZE);
+      restorePosRef.current = next;
+      setRestorePos(next);
+    };
+    const finishRestoreDrag = (event: ReactPointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+      const gesture = restoreGesture.current;
+      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      restoreGesture.current = null;
+      try {
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      } catch {}
+      setRestoreDragging(false);
+      if (gesture.moved) {
+        if (!cancelled) writeWebOverlayRestorePos(card.pluginId, restorePosRef.current);
+        suppressRestoreClick.current = true;
+      }
+    };
     return (
       <>
         <div
@@ -557,18 +578,30 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
           <button
             type="button"
             data-hosted-overlay-restore={card.pluginId}
-            title={restoreLabel}
+            data-dragging={restoreDragging ? "" : undefined}
+            title={restoreTitle}
             aria-label={restoreLabel}
+            onPointerDown={onRestorePointerDown}
+            onPointerMove={onRestorePointerMove}
+            onPointerUp={event => finishRestoreDrag(event, false)}
+            onPointerCancel={event => finishRestoreDrag(event, true)}
+            onLostPointerCapture={event => {
+              if (restoreGesture.current?.pointerId === event.pointerId) finishRestoreDrag(event, true);
+            }}
             onClick={() => {
+              if (suppressRestoreClick.current) {
+                suppressRestoreClick.current = false;
+                return;
+              }
               writeWebOverlayMinimized(card.pluginId, false);
               setOverlayMinimized(false);
             }}
             style={{
               position: "fixed",
-              right: 18,
-              bottom: 20,
-              width: 36,
-              height: 36,
+              left: restorePos.x,
+              top: restorePos.y,
+              width: WEB_OVERLAY_RESTORE_SIZE,
+              height: WEB_OVERLAY_RESTORE_SIZE,
               borderRadius: 999,
               border: "1px solid rgba(148, 163, 184, 0.35)",
               background: currentTheme === "dark" ? "rgba(15, 23, 42, 0.78)" : "rgba(255, 255, 255, 0.86)",
@@ -579,7 +612,11 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: "pointer",
+              cursor: restoreDragging ? "grabbing" : "grab",
+              touchAction: "none",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              WebkitTapHighlightColor: "transparent",
               zIndex: 55,
               padding: 0,
             }}
