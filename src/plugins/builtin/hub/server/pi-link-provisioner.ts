@@ -15,6 +15,8 @@ const MAX_MIRROR_URLS = 5;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_STALL_TIMEOUT_MS = 45_000;
 const DEFAULT_MAX_DOWNLOAD_MS = 10 * 60_000;
+const DEFAULT_SLOW_FALLBACK_WINDOW_MS = 8_000;
+const DEFAULT_MIN_FALLBACK_BYTES_PER_SEC = 32 * 1024;
 const VERSION_CHECK_TIMEOUT_MS = 3_000;
 const MANIFEST_CHECK_TIMEOUT_MS = 5_000;
 const PI_LINK_VERSION_RE = /^(?:pi-link\s+)?v?(\d+\.\d+\.\d+)$/i;
@@ -65,6 +67,8 @@ export interface PiLinkProvisionerOptions {
   requestTimeoutMs?: number;
   stallTimeoutMs?: number;
   maxDownloadMs?: number;
+  slowFallbackWindowMs?: number;
+  minFallbackBytesPerSec?: number;
 }
 
 export function platformKey(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
@@ -180,6 +184,8 @@ export class PiLinkProvisioner {
   private readonly requestTimeoutMs: number;
   private readonly stallTimeoutMs: number;
   private readonly maxDownloadMs: number;
+  private readonly slowFallbackWindowMs: number;
+  private readonly minFallbackBytesPerSec: number;
   private inFlight: Promise<BinaryResolution> | null = null;
 
   constructor(options: PiLinkProvisionerOptions = {}) {
@@ -194,6 +200,8 @@ export class PiLinkProvisioner {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.stallTimeoutMs = options.stallTimeoutMs ?? Math.min(this.requestTimeoutMs, DEFAULT_STALL_TIMEOUT_MS);
     this.maxDownloadMs = options.maxDownloadMs ?? Math.max(this.requestTimeoutMs, DEFAULT_MAX_DOWNLOAD_MS);
+    this.slowFallbackWindowMs = options.slowFallbackWindowMs ?? DEFAULT_SLOW_FALLBACK_WINDOW_MS;
+    this.minFallbackBytesPerSec = options.minFallbackBytesPerSec ?? DEFAULT_MIN_FALLBACK_BYTES_PER_SEC;
   }
 
   async resolveExistingBinary(): Promise<BinaryResolution | null> {
@@ -252,6 +260,7 @@ export class PiLinkProvisioner {
     manifest: PiLinkManifest,
     entry: PiLinkManifestPlatformEntry,
     archiveTmpPath: string,
+    hasFallback: boolean,
     onProgress?: (update: HubProvisionStatus) => void,
   ): Promise<void> {
     const controller = new AbortController();
@@ -268,6 +277,7 @@ export class PiLinkProvisioner {
       triggerAbort(new Error(`pi-link archive download exceeded maximum duration (${this.maxDownloadMs}ms)`));
     }, this.maxDownloadMs);
     let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let slowFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     const resetStallTimer = () => {
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
@@ -297,7 +307,21 @@ export class PiLinkProvisioner {
       const fileHandle = await open(archiveTmpPath, "w", 0o600);
       let bytesWritten = 0;
       let lastPercent = 0;
+      const streamStartMs = Date.now();
       const reader = downloadRes.body.getReader();
+      if (hasFallback && this.slowFallbackWindowMs > 0 && this.minFallbackBytesPerSec > 0) {
+        slowFallbackTimer = setTimeout(() => {
+          const elapsedSecs = Math.max(0.001, (Date.now() - streamStartMs) / 1000);
+          const avgBytesPerSec = bytesWritten / elapsedSecs;
+          if (bytesWritten * 2 < entry.size && avgBytesPerSec < this.minFallbackBytesPerSec) {
+            triggerAbort(
+              new Error(
+                `pi-link archive download too slow (${Math.round(avgBytesPerSec)} B/s < ${this.minFallbackBytesPerSec} B/s); trying mirror`,
+              ),
+            );
+          }
+        }, this.slowFallbackWindowMs);
+      }
       try {
         resetStallTimer();
         while (true) {
@@ -344,6 +368,7 @@ export class PiLinkProvisioner {
       clearTimeout(connectTimer);
       clearTimeout(maxTimer);
       if (stallTimer) clearTimeout(stallTimer);
+      if (slowFallbackTimer) clearTimeout(slowFallbackTimer);
     }
   }
 
@@ -363,9 +388,11 @@ export class PiLinkProvisioner {
       const candidates = [entry.url, ...(entry.mirrors ?? [])];
       let lastError: unknown = null;
       let downloaded = false;
-      for (const candidateUrl of candidates) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidateUrl = candidates[i];
+        const hasFallback = i + 1 < candidates.length;
         try {
-          await this.downloadArchiveFromUrl(candidateUrl, manifest, entry, archiveTmpPath, onProgress);
+          await this.downloadArchiveFromUrl(candidateUrl, manifest, entry, archiveTmpPath, hasFallback, onProgress);
           downloaded = true;
           break;
         } catch (error) {
