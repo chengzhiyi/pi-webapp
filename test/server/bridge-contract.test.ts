@@ -3,7 +3,7 @@ import test from "node:test";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import type { BridgeEvent, SessionView, ViewMessage, LoginEvent, LoginPrompt } from "../../src/contracts/bridge-contract.ts";
 import { SESSION_SCHEMA_VERSION } from "../../src/contracts/bridge-contract.ts";
-import { parseBridgeEvent } from "../../src/contracts/bridge-events.ts";
+import { parseBridgeEvent, UnsupportedStreamEventError } from "../../src/contracts/bridge-events.ts";
 import { applySessionSnapshotPatch, createSessionSnapshotPatch, snapshotBase } from "../../src/contracts/session-patch.ts";
 
 const message: ViewMessage = {
@@ -147,7 +147,10 @@ test("optional fields and opaque plugin payloads survive without changing the wi
 
 test("rejects missing, unknown and incompatible event envelopes", () => {
   for (const value of [null, [], true, "snapshot", {}, { type: 1 }]) assert.throws(() => parseBridgeEvent(value), /Invalid stream event/);
-  assert.throws(() => parseBridgeEvent({ type: "future-event" }), /Unsupported stream event/);
+  assert.throws(
+    () => parseBridgeEvent({ type: "future-event" }),
+    (error) => error instanceof UnsupportedStreamEventError && /Unsupported stream event/.test(error.message),
+  );
   for (const schemaVersion of [undefined, 0, 2, "1"]) {
     assert.throws(() => parseBridgeEvent({ type: "snapshot", session: { ...session, schemaVersion } }), /Unsupported session schema/);
   }

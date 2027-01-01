@@ -1,5 +1,5 @@
 import type { BridgeEvent } from "../../contracts/bridge-contract.ts";
-import { parseBridgeEvent } from "../../contracts/bridge-events.ts";
+import { parseBridgeEvent, UnsupportedStreamEventError } from "../../contracts/bridge-events.ts";
 import type { DiagnosticFields, ErrorCorrelation } from "../../contracts/telemetry.ts";
 import type { CorrelatedResponse } from "../app/telemetry/telemetry-fetch.ts";
 
@@ -102,6 +102,7 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         const decoder = new TextDecoder();
         let pending = "";
         let plannedRestart = false;
+        let notedIgnoredEvent = false;
         while (run.alive && !plannedRestart) {
           stage = "stream_read";
           const { done, value } = await reader.read();
@@ -118,6 +119,16 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
               try {
                 event = parseBridgeEvent(JSON.parse(line));
               } catch (cause) {
+                if (cause instanceof UnsupportedStreamEventError) {
+                  // Forward-compatibility: ignore unknown additive event types from a newer backend
+                  // instead of disconnecting the live stream or reporting an ndjson_parse failure.
+                  if (!notedIgnoredEvent) {
+                    notedIgnoredEvent = true;
+                    options.onBreadcrumb("stream_event_ignored", { ...correlation });
+                  }
+                  end = pending.indexOf("\n");
+                  continue;
+                }
                 // JSON SyntaxError messages may contain conversation or credential fragments.
                 const diagnostic = cause instanceof SyntaxError ? new Error("Invalid event JSON") : cause;
                 options.onReportError(diagnostic, { ...correlation, stage: "ndjson_parse" });
