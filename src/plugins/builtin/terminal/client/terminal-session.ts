@@ -6,6 +6,7 @@ import { HttpError } from "#client/bridge/http-error.ts";
 import type { TerminalFrame, TerminalInputDecision } from "../contract/terminal.ts";
 import { metadata } from "../contract/manifest.ts";
 import { writeClipboard } from "#ui/shared/primitives/clipboard.ts";
+import { TerminalCommandQueue } from "./terminal-command-queue.ts";
 
 export interface TerminalState { phase: "starting" | "connected" | "disconnected" | "failed" | "exited"; exitCode?: number; reason?: string }
 
@@ -39,10 +40,9 @@ export class TerminalSession {
   private opened = false;
   private created = false;
   private disposed = false;
-  private commands = Promise.resolve();
-  private queued = 0;
   private active = true;
   private creation: Promise<unknown> | undefined;
+  private readonly commandQueue: TerminalCommandQueue;
   private offline = () => {
     if (this.state.phase === "exited" || this.state.phase === "failed") return;
     this.lifetime?.abort();
@@ -53,6 +53,17 @@ export class TerminalSession {
   readonly sessionId: string;
   constructor(id: string, sessionId: string) {
     this.id = id; this.sessionId = sessionId;
+    this.commandQueue = new TerminalCommandQueue({
+      isAllowed: lifetime => !this.disposed && this.active && this.state.phase === "connected" && lifetime === this.lifetime && !lifetime.signal.aborted,
+      send: async (action, value, signal) => {
+        await bridgeJson(await this.request(action, value, signal));
+      },
+      onFatalError: (lifetime, error) => {
+        // A session switch can reject a request already in flight; keep its output follower alive.
+        if (!(error instanceof HttpError && error.status === 409)) lifetime.abort();
+      },
+      onOverflow: lifetime => { lifetime.abort(); },
+    });
     this.element.style.cssText = "width:100%;height:100%;min-width:0;overflow:hidden";
     this.terminal.loadAddon(this.fit);
     window.addEventListener("offline", this.offline);
@@ -67,7 +78,9 @@ export class TerminalSession {
     });
     this.terminal.onData(data => this.input(data));
     this.terminal.onResize(size => {
-      if (this.state.phase === "connected" && this.active) this.enqueue("resize", size);
+      if (this.state.phase === "connected" && this.active && this.lifetime) {
+        this.commandQueue.enqueueResize(this.lifetime, size);
+      }
     });
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -127,7 +140,9 @@ export class TerminalSession {
               this.terminal.reset(); this.terminal.resize(frame.cols, frame.rows);
               await new Promise<void>(resolve => this.terminal.write(frame.screen, resolve));
               this.patch({ phase: "connected" }); this.measure();
-              if (this.active) this.enqueue("resize", { cols: this.terminal.cols, rows: this.terminal.rows });
+              if (this.active && this.lifetime === lifetime) {
+                this.commandQueue.enqueueResize(lifetime, { cols: this.terminal.cols, rows: this.terminal.rows });
+              }
             } else if (frame.type === "output") await new Promise<void>(resolve => this.terminal.write(frame.data, resolve));
             // Local fit owns the live grid. A server echo may lag a newer window measurement.
             else if (frame.type === "resize") continue;
@@ -141,29 +156,19 @@ export class TerminalSession {
       const fatal = error instanceof HttpError && error.status !== 409 && error.status < 500;
       this.patch({ phase: fatal ? "failed" : "disconnected", reason: error instanceof HttpError ? error.reason : undefined });
       if (!fatal) this.retry = setTimeout(() => { void this.connect(); }, 1500);
-    } finally { if (this.lifetime === lifetime) this.lifetime = undefined; }
+    } finally {
+      if (this.lifetime === lifetime) {
+        this.commandQueue.reset(undefined);
+        this.lifetime = undefined;
+      }
+    }
   }
   private input(data: string) {
-    if (this.state.phase !== "connected" || !this.active) return;
-    // Bound paste payloads and pending input. Never replay uncertain input after a disconnect.
-    if (this.queued + data.length > 64 * 1024) { this.lifetime?.abort(); return; }
-    let chunk = "";
-    for (const char of data) { chunk += char; if (chunk.length >= 4000) { this.enqueue("input", { data: chunk }); chunk = ""; } }
-    if (chunk) this.enqueue("input", { data: chunk });
-  }
-  private enqueue(action: "input" | "resize", value: { data?: string; cols?: number; rows?: number }) {
-    const lifetime = this.lifetime;
-    const size = value.data?.length ?? 0; this.queued += size;
-    this.commands = this.commands.then(async () => {
-      if (this.disposed || !this.active || this.state.phase !== "connected" || lifetime !== this.lifetime || lifetime?.signal.aborted) return;
-      await bridgeJson(await this.request(action, value, lifetime?.signal));
-    }).catch(error => {
-      // A session switch can reject a request already in flight; keep its output follower alive.
-      if (!(error instanceof HttpError && error.status === 409)) lifetime?.abort();
-    }).finally(() => { this.queued -= size; });
+    if (this.state.phase !== "connected" || !this.active || !this.lifetime) return;
+    this.commandQueue.enqueueInput(this.lifetime, data);
   }
   dispose() {
-    this.disposed = true; clearTimeout(this.retry); this.lifetime?.abort();
+    this.disposed = true; clearTimeout(this.retry); this.commandQueue.reset(undefined); this.lifetime?.abort();
     window.removeEventListener("offline", this.offline);
     window.removeEventListener("online", this.online);
     void (async () => {
