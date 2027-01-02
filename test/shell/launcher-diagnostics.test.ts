@@ -164,3 +164,114 @@ test("doctor rejects invalid or duplicate options before running checks", async 
   assert.equal(probePi.mock.callCount(), 0);
   assert.equal(output(), "");
 });
+
+test("doctor supports --json, probes live launcher health, and detects env/proxy issues without leaking tokens", async t => {
+  const output = stdout(t);
+  const agentDir = await tempDir(t);
+  let healthy = true;
+  const { origin } = await serve(t, (_req, res) => {
+    if (healthy) res.end(JSON.stringify({ current: "0.1.68" }));
+    else res.writeHead(503).end("unhealthy");
+  });
+
+  const ok = await showDoctor({
+    args: ["--json"],
+    agentDir,
+    readState: async () => ({ pid: process.pid, url: `${origin}/#${token}` }),
+    probePi: async () => "0.87.1",
+    env: { ...process.env, PI_WEBAPP_PORT: "3000", HTTP_PROXY: "http://127.0.0.1:7890", NO_PROXY: "" },
+  });
+  assert.equal(ok, true);
+  assert.doesNotMatch(output(), new RegExp(token));
+  const healthyReport = JSON.parse(output());
+  assert.equal(healthyReport.checks.find((c: { name: string }) => c.name === "Launcher state")?.code, "LAUNCHER_HEALTHY");
+  assert.equal(healthyReport.checks.find((c: { name: string }) => c.name === "Environment")?.code, "ENV_VAR_UNRECOGNIZED");
+  assert.equal(healthyReport.checks.find((c: { name: string }) => c.name === "Loopback proxy")?.code, "LOOPBACK_PROXY_HIJACK");
+
+  healthy = false;
+  const out2 = stdout(t);
+  const ok2 = await showDoctor({
+    args: ["--json"],
+    agentDir,
+    readState: async () => ({ pid: process.pid, url: `${origin}/#${token}` }),
+    probePi: async () => "0.87.1",
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  assert.equal(ok2, false);
+  assert.equal(JSON.parse(out2()).checks.find((c: { name: string }) => c.name === "Launcher state")?.code, "LAUNCHER_UNHEALTHY");
+});
+
+test("doctor --fix --dry-run previews safe repairs and --fix cleans stale launcher/staging/candidate with re-verification", async t => {
+  const agentDir = await tempDir(t);
+  const piWebDir = join(agentDir, "pi-web");
+  const statePath = join(piWebDir, "launcher.json");
+  const stopMarker = join(piWebDir, "launcher.stop");
+  const stagingDir = join(piWebDir, "hosted", "packages", "staging", "stage-abc123");
+  const upgradeDir = join(piWebDir, "upgrade");
+  const candPath = join(upgradeDir, "candidate.json");
+
+  await mkdir(stagingDir, { recursive: true });
+  await mkdir(upgradeDir, { recursive: true });
+  await writeFile(statePath, JSON.stringify({ pid: deadPid }));
+  await writeFile(stopMarker, "stale-nonce");
+  await writeFile(candPath, "{invalid-json");
+
+  const readState = async () => {
+    try { return JSON.parse(await readFile(statePath, "utf8")); }
+    catch { return null; }
+  };
+
+  // Dry-run must NOT mutate any file on disk.
+  const outDry = stdout(t);
+  const dryOk = await showDoctor({ args: ["--fix", "--dry-run", "--json"], agentDir, readState, probePi: async () => "0.87.1", env: { PATH: process.env.PATH ?? "" } });
+  assert.equal(dryOk, false);
+  const dryReport = JSON.parse(outDry());
+  assert.equal(dryReport.dryRun, true);
+  assert.ok(dryReport.summary.planned >= 3);
+  assert.ok(await lstat(statePath));
+  assert.ok(await lstat(stopMarker));
+  assert.ok(await lstat(stagingDir));
+
+  // Real repair cleans all safe issues and reverifies cleanly.
+  const outFix = stdout(t);
+  const fixOk = await showDoctor({ defaultFix: true, args: ["--json"], agentDir, readState, probePi: async () => "0.87.1", env: { PATH: process.env.PATH ?? "" } });
+  assert.equal(fixOk, true);
+  const fixReport = JSON.parse(outFix());
+  assert.equal(fixReport.reverified, true);
+  assert.equal(fixReport.checks.find((c: { name: string }) => c.name === "Launcher state")?.fixed, true);
+  await assert.rejects(lstat(statePath), { code: "ENOENT" });
+  await assert.rejects(lstat(stopMarker), { code: "ENOENT" });
+  await assert.rejects(lstat(stagingDir), { code: "ENOENT" });
+});
+
+test("doctor checks dynamic plugin prerequisites declared in installed hosted package manifests", async t => {
+  const agentDir = await tempDir(t);
+  const packagesRoot = join(agentDir, "pi-web", "hosted", "packages");
+  const verDir = join(packagesRoot, "versions", "demo-hash", "1.0.0-abc");
+  await mkdir(verDir, { recursive: true });
+  await writeFile(join(verDir, "package.json"), JSON.stringify({
+    name: "@acme/pi-demo",
+    version: "1.0.0",
+    piWebapp: {
+      apiVersion: 2,
+      prerequisites: {
+        binaries: [{ name: "definitely-missing-pi-bin-xyz", help: { darwin: "brew install demo-bin", linux: "apt install demo-bin" } }],
+      },
+    },
+  }));
+  await writeFile(join(packagesRoot, "installed.json"), JSON.stringify({
+    schema: 1,
+    revision: 1,
+    versions: {
+      "@acme/pi-demo": [{ version: "1.0.0", digest: "a".repeat(64), integrity: `sha512-${"A".repeat(86)}==`, directory: "demo-hash/1.0.0-abc", installedAt: new Date().toISOString() }],
+    },
+  }));
+
+  const out = stdout(t);
+  const ok = await showDoctor({ args: ["--json"], agentDir, readState: async () => null, probePi: async () => "0.87.1", env: { PATH: process.env.PATH ?? "" } });
+  assert.equal(ok, false);
+  const report = JSON.parse(out());
+  const prereq = report.checks.find((c: { name: string }) => c.name === "Plugin prerequisites");
+  assert.equal(prereq?.code, "PREREQUISITE_MISSING");
+  assert.match(prereq?.remediation ?? "", /demo-bin/);
+});
