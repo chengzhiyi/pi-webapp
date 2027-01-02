@@ -1,10 +1,11 @@
 import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type EventBusController, type ExtensionContext, type InlineExtension, type SessionShutdownEvent, type ToolDefinition, VERSION } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { acceptsInteraction } from "../plugins/registry/interaction-plugins.ts";
 import { invokeWebAction, requestWebInteraction, WebInteractionHost, PLUGIN_CHANGED, type ActionRequest, type WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import { BUILTIN_IDS } from "#contracts/plugins.ts";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { contentBlocks, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
+import { contentBlocks, isAssistantReplyCommitted, projectEntry, projectPluginEntries, sessionTitle, sessionSummaryFromBranch, sessionPaused, PAUSED_ENTRY, type SessionMeta, type SessionView, type ViewMessage } from "./view.ts";
 import { attachMessageTiming, MessageTimingTracker } from "./message-timing.ts";
 import { projectSessionTree } from "./tree.ts";
 import { WebPluginCatalog, pluginDevRoots } from "../plugins/registry/web-plugins.ts";
@@ -84,6 +85,7 @@ interface WorkspaceRuntime {
   tools: ToolDiagnostics;
   timings: MessageTimingTracker;
   streaming: ViewMessage | null;
+  replyAwaitingCommit?: AssistantMessage;
   networkDiagnostic?: ModelNetworkDiagnostic;
   prompts: EditablePromptQueue;
   /** Present for sessions created by a hosted plugin: background-only, never selected by creation. */
@@ -614,10 +616,15 @@ export class WorkspaceSessions {
         if (event.type === "turn_start") runtime.timings.onTurnStart();
         if (event.type === "message_start" && event.message.role === "assistant") {
           lastActivityTextLen = 0;
+          lastStreamAt = 0;
+          runtime.replyAwaitingCommit = undefined;
           runtime.timings.onAssistantStart();
         }
         if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "toolResult")) runtime.timings.onUserOrToolMessageEnd();
-        if (event.type === "message_end" && event.message.role === "assistant") runtime.timings.onAssistantEnd(event.message);
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          runtime.replyAwaitingCommit = event.message;
+          runtime.timings.onAssistantEnd(event.message);
+        }
         if (event.type === "agent_settled") runtime.timings.onSettled();
         if (detached && !runtime.closing) {
           if (event.type === "message_end" && event.message.role === "assistant") {
@@ -728,13 +735,13 @@ export class WorkspaceSessions {
             emitAssistantActivity(fullText);
           }
         }
-        if (event.type === "agent_settled") this.scheduleQueued(runtime);
-        if (["message_end", "agent_start", "agent_settled", "session_info_changed", "entry_appended", "queue_update"].includes(event.type)) {
-          if ((event.type === "message_end" && event.message.role === "assistant") || event.type === "agent_settled") {
-            runtime.streaming = null;
-            lastStreamAt = 0;
-            publish({ type: "stream", message: null });
-          }
+        if (event.type === "agent_settled") {
+          runtime.replyAwaitingCommit = undefined;
+          runtime.streaming = null;
+          this.scheduleQueued(runtime);
+        }
+        if ((event.type === "tool_execution_start" && runtime.replyAwaitingCommit)
+          || ["message_end", "agent_start", "agent_settled", "turn_end", "session_info_changed", "entry_appended", "queue_update"].includes(event.type)) {
           publish({ type: "snapshot", session: this.snapshotOf(runtime) });
           if (!this.disposed && !runtime.closing && ["message_end", "agent_start", "agent_settled", "session_info_changed"].includes(event.type)) this.onSessionsChanged();
         }
@@ -810,6 +817,12 @@ export class WorkspaceSessions {
   private snapshotOf(runtime: WorkspaceRuntime): SessionView {
     const { session, cwd, catalog } = runtime;
     const branch = session.sessionManager.getBranch();
+    // message_end precedes persistence. Retire the live copy in the snapshot
+    // that actually has the replacement, never in a separate stream event.
+    if (runtime.replyAwaitingCommit && isAssistantReplyCommitted(branch, runtime.replyAwaitingCommit)) {
+      runtime.replyAwaitingCommit = undefined;
+      runtime.streaming = null;
+    }
     const messages: ViewMessage[] = [];
     for (const entry of branch) {
       const message = projectEntry(entry);

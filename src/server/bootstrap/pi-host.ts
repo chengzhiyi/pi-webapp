@@ -4,9 +4,9 @@ import { readFileSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DefaultPackageManager, getAgentDir, ModelRuntime, SessionManager, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels, type AuthInteraction } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type AssistantMessage, type AuthInteraction } from "@earendil-works/pi-ai";
 import { startBridge, type Bridge, type BridgeHost, type ConfigChange, type ConfigView, type WorkspaceListView, type WorkspaceSessionView } from "../transport/bridge.ts";
-import { contentBlocks, projectSession, sessionTitleFromPrompt, sessionSummaryFromBranch, PAUSED_ENTRY, type SessionMeta, type ViewMessage } from "../sessions/view.ts";
+import { contentBlocks, isAssistantReplyCommitted, projectSession, sessionTitleFromPrompt, sessionSummaryFromBranch, PAUSED_ENTRY, type SessionMeta, type ViewMessage } from "../sessions/view.ts";
 import { MessageTimingTracker } from "../sessions/message-timing.ts";
 import { projectSessionTree } from "../sessions/tree.ts";
 import { WorkspaceRegistry, workspaceRegistryPath, scratchWorkspacePath, ensureScratchWorkspaceDirectory, workspaceDirectory, requireWorkspaceDirectory, WorkspaceUnavailableError } from "../workspaces/workspaces.ts";
@@ -93,6 +93,7 @@ interface SharedState {
   replacementSessionId: string | null;
   lastStreamAt: number;
   tuiStreaming: ViewMessage | null;
+  tuiReplyAwaitingCommit?: AssistantMessage;
   tuiTimings: MessageTimingTracker;
   tuiPrompts: EditablePromptQueue;
   tuiPromptSessionId: string | null;
@@ -395,7 +396,12 @@ function snapshot() {
 }
 function tuiSnapshot() {
   if (shared.current === null) throw new Error("没有活动会话");
-  return { ...projectSession(shared.current, shared.current.sessionManager.getSessionName(), shared.tuiCatalog?.ids() ?? [], shared.tuiTimings), idle: shared.current.isIdle() && !shared.tuiPrompts.sending,
+  const branch = shared.current.sessionManager.getBranch();
+  if (shared.tuiReplyAwaitingCommit && isAssistantReplyCommitted(branch, shared.tuiReplyAwaitingCommit)) {
+    shared.tuiReplyAwaitingCommit = undefined;
+    shared.tuiStreaming = null;
+  }
+  return { ...projectSession(shared.current, shared.current.sessionManager.getSessionName(), shared.tuiCatalog?.ids() ?? [], shared.tuiTimings, branch), idle: shared.current.isIdle() && !shared.tuiPrompts.sending,
     streaming: shared.tuiStreaming, queuedPrompts: shared.tuiPrompts.view(), hasPendingPrompts: shared.current.hasPendingMessages?.() ?? false,
     interactions: shared.interactions?.pending(shared.current.sessionManager.getSessionId()) ?? [] };
 }
@@ -867,6 +873,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     const mode = ctx.mode;
     const sessionId = ctx.sessionManager.getSessionId();
     const projectTrusted = ctx.isProjectTrusted?.() ?? false;
+    shared.tuiReplyAwaitingCommit = undefined;
     shared.tuiStreaming = null;
     shared.tools?.clear();
     shared.operation = undefined;
@@ -935,8 +942,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     }
   });
   pi.on("agent_end", (_event, ctx) => publishSnapshot(ctx));
-  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiStreaming = null; shared.lastStreamAt = 0; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
-  pi.on("tool_execution_start", (event, ctx) => { shared.tools?.start(event, diagnosticContext(ctx)); });
+  pi.on("agent_settled", (_event, ctx) => { shared.bridge?.breadcrumb?.("agent_end", diagnosticContext(ctx)); shared.tools?.clear(); shared.operation = undefined; shared.tuiReplyAwaitingCommit = undefined; shared.tuiStreaming = null; shared.lastStreamAt = 0; shared.tuiTimings.onSettled(); scheduleTuiQueue(); publishSnapshot(ctx); scheduleWorkspacesPublish(120); });
+  pi.on("turn_end", (_event, ctx) => publishSnapshot(ctx));
+  pi.on("tool_execution_start", (event, ctx) => {
+    shared.tools?.start(event, diagnosticContext(ctx));
+    if (shared.tuiReplyAwaitingCommit) publishSnapshot(ctx);
+  });
   pi.on("tool_execution_end", (event, ctx) => { shared.tools?.end(event, diagnosticContext(ctx)); });
   pi.on("model_select", (_event, ctx) => publishSnapshot(ctx));
   pi.on("thinking_level_select", (_event, ctx) => publishSnapshot(ctx));
@@ -944,6 +955,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (event.message.role === "user" || event.message.role === "toolResult") shared.tuiTimings.onUserOrToolMessageEnd();
     if (event.message.role === "assistant") {
       shared.lastStreamAt = 0;
+      shared.tuiReplyAwaitingCommit = event.message;
       shared.tuiTimings.onAssistantEnd(event.message);
     }
     if (event.message.role === "assistant" && event.message.stopReason === "error") {
@@ -952,13 +964,12 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       if (shared.selected === "tui") shared.bridge?.publish({ type: "error", message: event.message.errorMessage ?? "Agent response failed", errorCode: "unexpected_error", errorId, errorReported: true, inTranscript: true, ...shared.operation });
     }
     if (event.message.role === "toolResult") shared.tools?.message(event.message, diagnosticContext(ctx));
-    if (event.message.role === "assistant") shared.tuiStreaming = null;
-    if (shared.selected === "tui" && event.message.role === "assistant") shared.bridge?.publish({ type: "stream", message: null });
     publishSnapshot(ctx);
     scheduleWorkspacesPublish(120);
   });
   pi.on("session_info_changed", (_event, ctx) => publishSnapshot(ctx));
   pi.on("session_tree", (_event, ctx) => {
+    shared.tuiReplyAwaitingCommit = undefined;
     shared.tuiStreaming = null;
     shared.lastStreamAt = 0;
     shared.tuiTimings.onSettled();
@@ -990,6 +1001,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     });
   });
   pi.on("session_shutdown", async (event) => {
+    shared.tuiReplyAwaitingCommit = undefined;
     shared.tuiStreaming = null;
     shared.tuiTimings.onSettled();
     shared.tools?.clear();

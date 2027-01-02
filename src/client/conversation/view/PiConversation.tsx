@@ -968,7 +968,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
     </button>
   </span> : null;
   const editorView = <PiComposerEditor ref={textarea} value={draft} leadingChip={floatingChipView} commandBadge={commandBadge} hint={claimHint}
-          editable={canAttach} placeholder={ready && !noModels && modelsStatus === "ready" && modelSelected && isFloating ? (chipContext ? t(`询问 Pi 关于「${chipLabel}」…`, `Ask Pi about ${chipLabel}…`) : t("询问 Pi…", "Ask Pi…")) : noModels ? t("先连接模型，再开始对话", "Connect a model to start chatting") : ready && modelsStatus === "ready" && !modelSelected ? t("先选择模型，再开始对话", "Choose a model to start chatting") : ready ? (session && plugins.map((plugin) => plugin.definition.composerPlaceholder?.(session, locale)).find(Boolean) || t("给 Pi 发送消息", "Message Pi")) : t("打开 Pi 中 /web 给出的完整地址", "Open the full address provided by /web in Pi")}
+          editable={canAttach} placeholder={connection === "connecting" && session ? t("正在重新连接…", "Reconnecting…") : ready && !noModels && modelsStatus === "ready" && modelSelected && isFloating ? (chipContext ? t(`询问 Pi 关于「${chipLabel}」…`, `Ask Pi about ${chipLabel}…`) : t("询问 Pi…", "Ask Pi…")) : noModels ? t("先连接模型，再开始对话", "Connect a model to start chatting") : ready && modelsStatus === "ready" && !modelSelected ? t("先选择模型，再开始对话", "Choose a model to start chatting") : ready ? (session && plugins.map((plugin) => plugin.definition.composerPlaceholder?.(session, locale)).find(Boolean) || t("给 Pi 发送消息", "Message Pi")) : t("打开 Pi 中 /web 给出的完整地址", "Open the full address provided by /web in Pi")}
           ariaLabel={t("给当前 Pi 会话发送消息", "Send a message to the current Pi session")}
           menuOpen={commandMenu !== null || mentionOpen}
           activeOption={
@@ -1031,7 +1031,7 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
         />;
   const sendControls = running
               ? <PiPromptControls hasDraft={draft.trim().length > 0 || attachments.length > 0} canSend={canSend} canStop={canStop}
-                  pauseLabel={primaryAction?.label ?? t("暂停执行", "Pause")} pauseTitle={primaryAction?.title} pauseIcon={PrimaryIcon ? <PrimaryIcon size={16} /> : undefined}
+                  pauseLabel={primaryAction?.label ?? t("暂停执行", "Pause")} pauseTitle={primaryAction?.title ?? t("暂停本轮剩余工作", "Pause the rest of this turn")} pauseIcon={PrimaryIcon ? <PrimaryIcon size={16} /> : undefined}
                   onStop={() => { void stop(); }} />
               : primaryAction?.kind === "invoke" || primaryAction?.kind === "resume" ? <button className={inputCss.primary} type="button" aria-label={primaryAction.label} title={primaryAction.title} disabled={!canInvokePrimary} onClick={() => { void invokePrimary(); }}>{PrimaryIcon ? <PrimaryIcon size={16} /> : <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M5 2.5 13 8l-8 5.5z" fill="currentColor" /></svg>}</button>
               : <button className={inputCss.primary} type="submit" aria-label={t("发送消息", "Send message")} disabled={!canSend}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" /></svg></button>;
@@ -1261,7 +1261,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     () => [...(session?.messages ?? []), ...(pending ? [pending] : []), ...(streaming ? [streaming] : [])],
     [session?.messages, pending, streaming],
   );
-  const transcript = useHostedTranscript(session?.sessionId, incomingMessages, viewTools);
+  const transcript = useHostedTranscript(session?.sessionId, incomingMessages, viewTools, streaming !== null);
   const empty = session === null || (transcript.messages.length === 0 && activity === null);
   const dismissError = useRef(onDismissError);
   dismissError.current = onDismissError;
