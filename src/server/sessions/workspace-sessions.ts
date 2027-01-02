@@ -618,12 +618,25 @@ export class WorkspaceSessions {
           lastActivityTextLen = 0;
           lastStreamAt = 0;
           runtime.replyAwaitingCommit = undefined;
+          runtime.streaming = null;
           runtime.timings.onAssistantStart();
         }
         if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "toolResult")) runtime.timings.onUserOrToolMessageEnd();
         if (event.type === "message_end" && event.message.role === "assistant") {
+          lastStreamAt = 0;
           runtime.replyAwaitingCommit = event.message;
           runtime.timings.onAssistantEnd(event.message);
+          if (event.message.stopReason !== "error" && event.message.stopReason !== "aborted") {
+            const blocks = contentBlocks(event.message.content);
+            if (blocks.length > 0) {
+              runtime.streaming = {
+                id: "stream",
+                role: "assistant",
+                timestamp: new Date(event.message.timestamp).toISOString(),
+                blocks,
+              };
+            }
+          }
         }
         if (event.type === "agent_settled") runtime.timings.onSettled();
         if (detached && !runtime.closing) {

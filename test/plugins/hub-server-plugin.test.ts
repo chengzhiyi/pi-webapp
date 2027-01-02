@@ -1568,7 +1568,12 @@ test("cached_binary_auto_upgrades_in_background_and_restarts_managed_daemon", as
     upgradedLines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const res = await dispatchPlugin(plugin, "/api/hub/status");
     lastView = res.body as HubStatusView;
-    if (upgradedLines.length >= 2 && lastView.daemon.state === "running" && lastView.provision.version === "0.2.0") {
+    if (
+      upgradedLines.length >= 2 &&
+      lastView.daemon.state === "running" &&
+      lastView.provision.state === "ready" &&
+      lastView.provision.version === "0.2.0"
+    ) {
       break;
     }
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -1582,6 +1587,7 @@ test("cached_binary_auto_upgrades_in_background_and_restarts_managed_daemon", as
   const newPid = Number(newEntry?.split(":")[1]);
   await waitForPidExit(oldPid);
   assert.equal(isPidAlive(newPid), true);
+  assert.equal(lastView?.provision.state, "ready");
   assert.equal(lastView?.provision.version, "0.2.0");
   assert.equal(lastView?.daemon.state, "running");
   assert.equal(manifestHits, 1, "background upgrade check must be deduplicated for the current manifestUrl");
@@ -1686,10 +1692,11 @@ test("cached_binary_auto_upgrade_leaves_external_daemon_untouched", async (t) =>
   while (Date.now() < deadline) {
     const res = await dispatchPlugin(plugin, "/api/hub/status");
     lastView = res.body as HubStatusView;
-    if (lastView.provision.version === "0.2.0") break;
+    if (lastView.provision.state === "ready" && lastView.provision.version === "0.2.0") break;
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
 
+  assert.equal(lastView?.provision.state, "ready");
   assert.equal(lastView?.provision.version, "0.2.0");
   assert.equal((await execFileAsync(join(binDir, "pi-link"), ["--version"])).stdout.trim(), "pi-link 0.2.0");
   await assert.rejects(() => stat(versionLogPath), { code: "ENOENT" });
