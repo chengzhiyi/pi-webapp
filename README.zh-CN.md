@@ -242,7 +242,7 @@ pi
 | `src/contracts/` · `src/platform/telemetry/` | 跨端数据契约与共享诊断 |
 | `bin/` · `desktop/` | CLI 启动器与 Electron 外壳 |
 
-深入了解：[架构与职责划分](docs/architecture.md) · [Web 插件接入与生命周期](docs/web-plugins.md)。
+深入了解：[架构与职责划分](docs/architecture.md) · [Web 插件接入与生命周期](docs/web-plugins.md) · [后 MCP 时代的本地视觉共创层设计指南（英文）](https://github.com/chengzhiyi/colayer/blob/main/docs/guides/visual-co-creation.md)（同一套 Hosted Protocol v2 插件也可通过 [CoLayer](https://github.com/chengzhiyi/colayer) 直接运行在 Claude Code / Codex / Antigravity / Gemini CLI / Cursor 等现有 Agent 中）。
 
 ## 使用指南与开发
 
