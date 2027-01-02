@@ -605,3 +605,29 @@
 .model :global(button[data-compact]:hover:not(:disabled)) {
   color: var(--dsw-alias-label-primary);
 }
+
+/* Mobile viewports: stack input and controls onto two rows so the editor keeps
+   full typing width above the action buttons instead of collapsing to ~40px. */
+@media (max-width: 640px) {
+  .grip {
+    display: none;
+  }
+
+  .bar {
+    padding: 6px 8px;
+  }
+
+  .line {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+
+  .line:not([data-multiline]) {
+    --pi-composer-leading-chip-max-width: min(160px, calc(100% - 48px));
+  }
+
+  .controls {
+    align-self: flex-end;
+  }
+}

@@ -207,6 +207,13 @@ function updateStatus(value: unknown): value is UpdateStatus {
         && string(blocker.message))(scheduled.blockers));
 }
 
+export class UnsupportedStreamEventError extends Error {
+  constructor() {
+    super("Unsupported stream event");
+    this.name = "UnsupportedStreamEventError";
+  }
+}
+
 /** Reject malformed events before they enter UI state; errors never echo wire content. */
 export function parseBridgeEvent(value: unknown): BridgeEvent {
   if (!record(value) || !string(value.type)) throw new Error("Invalid stream event");
@@ -266,7 +273,7 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
     case "error":
       if (errorEvent(value)) return value;
       break;
-    default: throw new Error("Unsupported stream event");
+    default: throw new UnsupportedStreamEventError();
   }
   throw new Error("Invalid stream event");
 }

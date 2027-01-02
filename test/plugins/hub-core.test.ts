@@ -966,3 +966,190 @@ test("provisioner_never_overwrites_env_or_bundled_binary", async () => {
     await rm(hubDir, { recursive: true, force: true });
   }
 });
+
+test("provisioner_tolerates_slow_steady_stream_aborts_stalls_and_falls_back_to_mirrors", async () => {
+  const fixtureDir = await makeTempDir("pi-hub-resilient-");
+  const hubDirSlow = await makeTempDir("pi-hub-slow-");
+  const hubDirStall = await makeTempDir("pi-hub-stall-");
+  const hubDirMirror = await makeTempDir("pi-hub-mirror-");
+  try {
+    const { buffer: archiveBytes, sha256 } = await createVersionArchive(fixtureDir, "0.3.2");
+    const key = platformKey();
+
+    let mode: "slow" | "stall" | "mirror-fallback" = "slow";
+    let primaryHits = 0;
+    let mirrorHits = 0;
+
+    const server = await startServer(async (req, res) => {
+      if (req.url === "/manifest.json") {
+        const entry = mode === "mirror-fallback"
+          ? {
+            url: `${server.url}/primary-fail.tar.gz`,
+            mirrors: [`${server.url}/mirror-ok.tar.gz`],
+            sha256,
+            size: archiveBytes.length,
+          }
+          : {
+            url: `${server.url}/stream.tar.gz`,
+            sha256,
+            size: archiveBytes.length,
+          };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: "0.3.2", platforms: { [key]: entry } }));
+        return;
+      }
+
+      if (req.url === "/stream.tar.gz") {
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        if (mode === "slow") {
+          // Stream in 6 small chunks 50ms apart (~300ms total) > requestTimeoutMs (180ms),
+          // proving steady progress resets the stall timer instead of aborting.
+          const step = Math.max(1, Math.ceil(archiveBytes.length / 6));
+          for (let offset = 0; offset < archiveBytes.length; offset += step) {
+            res.write(archiveBytes.subarray(offset, Math.min(archiveBytes.length, offset + step)));
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          res.end();
+          return;
+        }
+        // mode === "stall": send first 16 bytes then stall indefinitely until client aborts.
+        res.write(archiveBytes.subarray(0, Math.min(16, archiveBytes.length)));
+        await new Promise((r) => setTimeout(r, 1_500));
+        if (!res.destroyed) res.end();
+        return;
+      }
+
+      if (req.url === "/primary-fail.tar.gz") {
+        primaryHits += 1;
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("upstream slow/unavailable");
+        return;
+      }
+
+      if (req.url === "/mirror-ok.tar.gz") {
+        mirrorHits += 1;
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(archiveBytes);
+        return;
+      }
+
+      res.writeHead(404).end();
+    });
+
+    try {
+      // 1. Slow steady stream succeeds even when total duration exceeds requestTimeoutMs.
+      mode = "slow";
+      const slowProvisioner = new PiLinkProvisioner({
+        hubDir: hubDirSlow,
+        env: {},
+        requestTimeoutMs: 180,
+        stallTimeoutMs: 150,
+        maxDownloadMs: 2_000,
+      });
+      const slowRes = await slowProvisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(slowRes.version, "0.3.2");
+      assert.equal((await execFileAsync(slowRes.path, ["--version"])).stdout.trim(), "pi-link 0.3.2");
+
+      // 2. Truly stalled stream aborts promptly after stallTimeoutMs.
+      mode = "stall";
+      const stallProvisioner = new PiLinkProvisioner({
+        hubDir: hubDirStall,
+        env: {},
+        requestTimeoutMs: 300,
+        stallTimeoutMs: 120,
+        maxDownloadMs: 2_000,
+      });
+      await assert.rejects(
+        () => stallProvisioner.ensureBinary(`${server.url}/manifest.json`),
+        /stalled/i,
+      );
+
+      // 3. Primary URL 503 automatically falls back to manifest mirror and verifies SHA256.
+      mode = "mirror-fallback";
+      const mirrorProvisioner = new PiLinkProvisioner({
+        hubDir: hubDirMirror,
+        env: {},
+      });
+      const mirrorRes = await mirrorProvisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(primaryHits, 1);
+      assert.equal(mirrorHits, 1);
+      assert.equal(mirrorRes.version, "0.3.2");
+      assert.equal((await execFileAsync(mirrorRes.path, ["--version"])).stdout.trim(), "pi-link 0.3.2");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDirSlow, { recursive: true, force: true });
+    await rm(hubDirStall, { recursive: true, force: true });
+    await rm(hubDirMirror, { recursive: true, force: true });
+  }
+});
+
+test("provisioner_fails_over_from_slow_trickling_primary_to_fast_mirror", async () => {
+  const fixtureDir = await makeTempDir("pi-hub-trickle-");
+  const hubDir = await makeTempDir("pi-hub-trickle-cache-");
+  try {
+    const { buffer: archiveBytes, sha256 } = await createVersionArchive(fixtureDir, "0.3.2");
+    const key = platformKey();
+    let trickleHits = 0;
+    let mirrorHits = 0;
+
+    const server = await startServer(async (req, res) => {
+      if (req.url === "/manifest.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          version: "0.3.2",
+          platforms: {
+            [key]: {
+              url: `${server.url}/trickle.tar.gz`,
+              mirrors: [`${server.url}/fast-mirror.tar.gz`],
+              sha256,
+              size: archiveBytes.length,
+            },
+          },
+        }));
+        return;
+      }
+      if (req.url === "/trickle.tar.gz") {
+        trickleHits += 1;
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        // Trickle 4 bytes every 40ms (100 B/s) so stallTimer never fires,
+        // exercising slow-trickle failover to the fast mirror.
+        for (let offset = 0; offset < archiveBytes.length && !res.destroyed; offset += 4) {
+          res.write(archiveBytes.subarray(offset, Math.min(archiveBytes.length, offset + 4)));
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        if (!res.destroyed) res.end();
+        return;
+      }
+      if (req.url === "/fast-mirror.tar.gz") {
+        mirrorHits += 1;
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(archiveBytes);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const provisioner = new PiLinkProvisioner({
+        hubDir,
+        env: {},
+        stallTimeoutMs: 5_000,
+        slowFallbackWindowMs: 160,
+        minFallbackBytesPerSec: 10_000,
+      });
+      const resolved = await provisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(trickleHits, 1);
+      assert.equal(mirrorHits, 1);
+      assert.equal(resolved.version, "0.3.2");
+      assert.equal((await execFileAsync(resolved.path, ["--version"])).stdout.trim(), "pi-link 0.3.2");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
+  }
+});

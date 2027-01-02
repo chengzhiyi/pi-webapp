@@ -11,7 +11,12 @@ import { resolveHubDir } from "./state-store.ts";
 const execFileAsync = promisify(execFile);
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
+const MAX_MIRROR_URLS = 5;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_STALL_TIMEOUT_MS = 45_000;
+const DEFAULT_MAX_DOWNLOAD_MS = 10 * 60_000;
+const DEFAULT_SLOW_FALLBACK_WINDOW_MS = 8_000;
+const DEFAULT_MIN_FALLBACK_BYTES_PER_SEC = 32 * 1024;
 const VERSION_CHECK_TIMEOUT_MS = 3_000;
 const MANIFEST_CHECK_TIMEOUT_MS = 5_000;
 const PI_LINK_VERSION_RE = /^(?:pi-link\s+)?v?(\d+\.\d+\.\d+)$/i;
@@ -42,6 +47,7 @@ export interface BinaryResolution {
 
 export interface PiLinkManifestPlatformEntry {
   url: string;
+  mirrors?: string[];
   sha256: string;
   size: number;
 }
@@ -59,6 +65,10 @@ export interface PiLinkProvisionerOptions {
   arch?: string;
   fetchImpl?: typeof fetch;
   requestTimeoutMs?: number;
+  stallTimeoutMs?: number;
+  maxDownloadMs?: number;
+  slowFallbackWindowMs?: number;
+  minFallbackBytesPerSec?: number;
 }
 
 export function platformKey(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
@@ -117,8 +127,25 @@ function parseManifest(raw: unknown): PiLinkManifest {
     if (!Number.isFinite(entry.size) || entry.size <= 0 || entry.size > MAX_ARCHIVE_BYTES) {
       throw new Error(`Invalid pi-link manifest archive size for ${key}`);
     }
+    const primaryUrl = validateHubUrl(entry.url);
+    const mirrors: string[] = [];
+    if (entry.mirrors !== undefined) {
+      if (!Array.isArray(entry.mirrors)) {
+        throw new Error(`Invalid pi-link manifest mirrors for ${key}`);
+      }
+      for (const rawMirror of entry.mirrors.slice(0, MAX_MIRROR_URLS)) {
+        if (typeof rawMirror !== "string") {
+          throw new Error(`Invalid pi-link manifest mirror URL for ${key}`);
+        }
+        const safeMirror = validateHubUrl(rawMirror);
+        if (safeMirror !== primaryUrl && !mirrors.includes(safeMirror)) {
+          mirrors.push(safeMirror);
+        }
+      }
+    }
     platforms[key] = {
-      url: validateHubUrl(entry.url),
+      url: primaryUrl,
+      ...(mirrors.length > 0 ? { mirrors } : {}),
       sha256: entry.sha256.toLowerCase(),
       size: entry.size,
     };
@@ -155,6 +182,10 @@ export class PiLinkProvisioner {
   private readonly arch: string;
   private readonly fetchImpl: typeof fetch;
   private readonly requestTimeoutMs: number;
+  private readonly stallTimeoutMs: number;
+  private readonly maxDownloadMs: number;
+  private readonly slowFallbackWindowMs: number;
+  private readonly minFallbackBytesPerSec: number;
   private inFlight: Promise<BinaryResolution> | null = null;
 
   constructor(options: PiLinkProvisionerOptions = {}) {
@@ -167,6 +198,10 @@ export class PiLinkProvisioner {
     this.arch = options.arch ?? process.arch;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.stallTimeoutMs = options.stallTimeoutMs ?? Math.min(this.requestTimeoutMs, DEFAULT_STALL_TIMEOUT_MS);
+    this.maxDownloadMs = options.maxDownloadMs ?? Math.max(this.requestTimeoutMs, DEFAULT_MAX_DOWNLOAD_MS);
+    this.slowFallbackWindowMs = options.slowFallbackWindowMs ?? DEFAULT_SLOW_FALLBACK_WINDOW_MS;
+    this.minFallbackBytesPerSec = options.minFallbackBytesPerSec ?? DEFAULT_MIN_FALLBACK_BYTES_PER_SEC;
   }
 
   async resolveExistingBinary(): Promise<BinaryResolution | null> {
@@ -220,24 +255,50 @@ export class PiLinkProvisioner {
     return parseManifest(await manifestRes.json());
   }
 
-  private async downloadAndInstallArchive(
+  private async downloadArchiveFromUrl(
+    downloadUrl: string,
     manifest: PiLinkManifest,
     entry: PiLinkManifestPlatformEntry,
+    archiveTmpPath: string,
+    hasFallback: boolean,
     onProgress?: (update: HubProvisionStatus) => void,
   ): Promise<void> {
-    let archiveTmpPath = "";
-    let extractDirTmp = "";
-    try {
-      await mkdir(this.binDir, { recursive: true, mode: 0o755 });
-      const suffix = `${process.pid}.${randomBytes(6).toString("hex")}`;
-      archiveTmpPath = join(this.binDir, `.pi-link-${suffix}.tar.gz.tmp`);
-      extractDirTmp = join(this.binDir, `.pi-link-extract-${suffix}.tmp`);
+    const controller = new AbortController();
+    let abortReason: Error | null = null;
+    const triggerAbort = (reason: Error) => {
+      if (!abortReason) abortReason = reason;
+      controller.abort(reason);
+    };
 
+    const connectTimer = setTimeout(() => {
+      triggerAbort(new Error(`Timed out connecting to download pi-link archive after ${this.requestTimeoutMs}ms`));
+    }, this.requestTimeoutMs);
+    const maxTimer = setTimeout(() => {
+      triggerAbort(new Error(`pi-link archive download exceeded maximum duration (${this.maxDownloadMs}ms)`));
+    }, this.maxDownloadMs);
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let slowFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        triggerAbort(new Error(`pi-link archive download stalled (no data for ${this.stallTimeoutMs}ms)`));
+      }, this.stallTimeoutMs);
+    };
+
+    try {
       onProgress?.(status("downloading", { progressPercent: 0, version: manifest.version }));
-      const downloadRes = await this.fetchImpl(entry.url, {
-        method: "GET",
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
-      });
+      let downloadRes: Response;
+      try {
+        downloadRes = await this.fetchImpl(downloadUrl, {
+          method: "GET",
+          signal: controller.signal,
+        });
+      } catch (error) {
+        throw abortReason ?? error;
+      } finally {
+        clearTimeout(connectTimer);
+      }
+
       if (!downloadRes.ok || !downloadRes.body) {
         throw new Error(`Failed to download pi-link archive (HTTP ${downloadRes.status})`);
       }
@@ -246,11 +307,33 @@ export class PiLinkProvisioner {
       const fileHandle = await open(archiveTmpPath, "w", 0o600);
       let bytesWritten = 0;
       let lastPercent = 0;
+      const streamStartMs = Date.now();
+      const reader = downloadRes.body.getReader();
+      if (hasFallback && this.slowFallbackWindowMs > 0 && this.minFallbackBytesPerSec > 0) {
+        slowFallbackTimer = setTimeout(() => {
+          const elapsedSecs = Math.max(0.001, (Date.now() - streamStartMs) / 1000);
+          const avgBytesPerSec = bytesWritten / elapsedSecs;
+          if (bytesWritten * 2 < entry.size && avgBytesPerSec < this.minFallbackBytesPerSec) {
+            triggerAbort(
+              new Error(
+                `pi-link archive download too slow (${Math.round(avgBytesPerSec)} B/s < ${this.minFallbackBytesPerSec} B/s); trying mirror`,
+              ),
+            );
+          }
+        }, this.slowFallbackWindowMs);
+      }
       try {
-        const reader = downloadRes.body.getReader();
+        resetStallTimer();
         while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+          let chunkResult: ReadableStreamReadResult<Uint8Array>;
+          try {
+            chunkResult = await reader.read();
+          } catch (error) {
+            throw abortReason ?? error;
+          }
+          if (chunkResult.done) break;
+          resetStallTimer();
+          const { value } = chunkResult;
           bytesWritten += value.byteLength;
           if (bytesWritten > MAX_ARCHIVE_BYTES) {
             throw new ArchiveIntegrityError("Downloaded pi-link archive exceeds maximum allowed size");
@@ -265,6 +348,7 @@ export class PiLinkProvisioner {
         }
         await fileHandle.sync();
       } finally {
+        await reader.cancel().catch(() => {});
         await fileHandle.close().catch(() => {});
       }
 
@@ -279,6 +363,45 @@ export class PiLinkProvisioner {
         throw new ArchiveIntegrityError(
           `pi-link archive SHA256 mismatch (expected ${entry.sha256}, got ${actualSha256})`,
         );
+      }
+    } finally {
+      clearTimeout(connectTimer);
+      clearTimeout(maxTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      if (slowFallbackTimer) clearTimeout(slowFallbackTimer);
+    }
+  }
+
+  private async downloadAndInstallArchive(
+    manifest: PiLinkManifest,
+    entry: PiLinkManifestPlatformEntry,
+    onProgress?: (update: HubProvisionStatus) => void,
+  ): Promise<void> {
+    let archiveTmpPath = "";
+    let extractDirTmp = "";
+    try {
+      await mkdir(this.binDir, { recursive: true, mode: 0o755 });
+      const suffix = `${process.pid}.${randomBytes(6).toString("hex")}`;
+      archiveTmpPath = join(this.binDir, `.pi-link-${suffix}.tar.gz.tmp`);
+      extractDirTmp = join(this.binDir, `.pi-link-extract-${suffix}.tmp`);
+
+      const candidates = [entry.url, ...(entry.mirrors ?? [])];
+      let lastError: unknown = null;
+      let downloaded = false;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidateUrl = candidates[i];
+        const hasFallback = i + 1 < candidates.length;
+        try {
+          await this.downloadArchiveFromUrl(candidateUrl, manifest, entry, archiveTmpPath, hasFallback, onProgress);
+          downloaded = true;
+          break;
+        } catch (error) {
+          lastError = error;
+          await rm(archiveTmpPath, { force: true }).catch(() => {});
+        }
+      }
+      if (!downloaded) {
+        throw lastError ?? new Error("Failed to download pi-link archive");
       }
 
       onProgress?.(status("extracting", { progressPercent: 100, version: manifest.version }));

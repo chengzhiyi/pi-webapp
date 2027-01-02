@@ -787,6 +787,57 @@ test("perf: ServerPerfMonitor exempts external-network and interactive routes li
   }
 });
 
+test("perf: ServerPerfMonitor exempts prompt preflight and package/upload POST routes like POST /api/message while keeping GET /api/config and local POST routes monitored", () => {
+  const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+  const monitor = new ServerPerfMonitor({
+    slowRouteMs: 500,
+    warnRouteMs: 1_500,
+    warningCooldownMs: 60_000,
+    enableTimers: false,
+    onWarning: (err, fields) => warnings.push({ message: err.message, fields }),
+  });
+  try {
+    // Prompt dispatch awaits SDK preflight (image worker resize, OAuth auth check, pre-run compaction,
+    // extension hooks, git worktree lease), package installs run npm/git, and attachment uploads hash large payloads.
+    monitor.recordHttp("POST", "/api/message", 202, 2_262, 17);
+    monitor.recordHttp("POST", "/api/side-chat/send", 202, 2_100, 128);
+    monitor.recordHttp("POST", "/api/resume", 202, 1_900, 17);
+    monitor.recordHttp("POST", "/api/prompt-queue", 202, 1_800, 17);
+    monitor.recordHttp("POST", "/api/attachment", 201, 2_400, 192);
+    monitor.recordHttp("POST", "/api/config", 200, 8_500, 512);
+
+    const preflightSnap = monitor.snapshot();
+    assert.equal(
+      warnings.length,
+      0,
+      `prompt preflight and package/upload POST routes must not emit slow_route warnings, got: ${warnings.map((w) => w.message).join(", ")}`,
+    );
+    assert.equal(preflightSnap.http.totalRequests, 6);
+    assert.equal(preflightSnap.http.slowRequests, 0);
+    const messageStats = preflightSnap.http.topSlowRoutes.find((entry) => entry.route === "POST /api/message");
+    assert.ok(messageStats, "POST /api/message timing must remain observable in /api/runtime/perf snapshot");
+    assert.equal(messageStats.count, 1);
+    assert.equal(messageStats.slowCount, 0);
+    assert.equal(messageStats.maxMs, 2_262);
+
+    // Local GET /api/config reads and local state-mutation POST routes must still emit slow_route warnings.
+    monitor.recordHttp("GET", "/api/config", 200, 1_750, 256);
+    monitor.recordHttp("POST", "/api/model", 202, 1_850, 17);
+
+    const localSnap = monitor.snapshot();
+    assert.equal(localSnap.http.slowRequests, 2);
+    assert.equal(warnings.length, 2);
+    assert.equal(warnings[0]!.fields.method, "GET");
+    assert.equal(warnings[0]!.fields.route, "/api/config");
+    assert.equal(warnings[0]!.fields.perfKind, "slow_route");
+    assert.equal(warnings[1]!.fields.method, "POST");
+    assert.equal(warnings[1]!.fields.route, "/api/model");
+    assert.equal(warnings[1]!.fields.perfKind, "slow_route");
+  } finally {
+    monitor.dispose();
+  }
+});
+
 test("perf: incremental same-session updates over /api/events use compact snapshot_patch frames without triggering large_broadcast warnings", async () => {
   const makeMessage = (index: number, payloadSize = 4_500): ViewMessage => ({
     id: `msg-${index}`,
