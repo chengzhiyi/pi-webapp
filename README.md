@@ -242,7 +242,7 @@ The **pi** desktop app bundles Node and Pi—no separate runtime installation ne
 | `src/contracts/` · `src/platform/telemetry/` | Wire contracts and shared diagnostics |
 | `bin/` · `desktop/` | CLI launcher and Electron shell |
 
-Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin integration notes](docs/web-plugins.md) for lifecycle and extension details.
+Read the [architecture and ownership guide](docs/architecture.md) or [Web plugin integration notes](docs/web-plugins.md) for lifecycle and extension details. For the broader design rationale behind stateful UI plugins, `CLI + SKILL` context economics, and unified canvas revisions—or to run the exact same Hosted Protocol v2 plugins from Claude Code, Codex, Antigravity, Gemini CLI, or Cursor—see **[Beyond Chat and MCP: Local Visual Co-Creation Guide](https://github.com/chengzhiyi/colayer/blob/main/docs/guides/visual-co-creation.md)** and [CoLayer](https://github.com/chengzhiyi/colayer).
 
 ## Guides & development
 
