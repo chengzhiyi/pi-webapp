@@ -19,6 +19,7 @@ import {
 } from "#contracts/revisions.ts";
 import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedRevertLedger, HostedRevisionStore } from "../capabilities/revisions.ts";
+import { MemorySecretStore } from "../capabilities/secrets.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions, type RestartDrainMode } from "./manager.ts";
 export type { RestartDrainMode };
@@ -102,7 +103,7 @@ export class HostedPluginIntegration {
           seq: meta.seq,
           actor: meta.actor,
           summary: meta.summary,
-          forceReload: false,
+          forceReload: meta.actor === "agent",
         });
       },
     });
@@ -165,7 +166,9 @@ export class HostedPluginIntegration {
       },
     });
     this.manager = new HostedPluginManager({ ...options,
-      ...(options.capabilities ? { capabilities: { ...options.capabilities, revisions: options.capabilities.revisions ?? this.revisions } } : {}),
+      capabilities: options.capabilities
+        ? { ...options.capabilities, revisions: options.capabilities.revisions ?? this.revisions }
+        : { secrets: new MemorySecretStore(), revisions: this.revisions },
       workspaceRules: id => workspaceRulesFor(this.trusted, id),
       invokeTimeoutMs: id => invokeTimeoutFor(this.trusted, id),
       onBackgroundChange: () => options.changed?.(),
@@ -967,6 +970,13 @@ export class HostedPluginIntegration {
     const headAfter = afterList.items[0];
     const catalogEntry = this.manager.installer.catalog.find(item => item.id === input.pluginId);
 
+    const aliasEntityIds = Array.isArray(restore.aliasEntityIds)
+      ? restore.aliasEntityIds
+        .map(raw => normalizeRevisionEntityId(raw, policy?.contribution.panelAlias.prefix))
+        .filter((id): id is string => Boolean(id && id !== entityId))
+        .filter((id, index, all) => all.indexOf(id) === index)
+      : [];
+
     let notice: RevisionRevertNotice | undefined;
     if (headBefore && headBefore.revId !== input.targetRevId) {
       notice = {
@@ -974,6 +984,7 @@ export class HostedPluginIntegration {
         pluginId: input.pluginId,
         ...(catalogEntry?.name ? { alias: catalogEntry.name } : {}),
         entityId,
+        ...(aliasEntityIds.length > 0 ? { aliasEntityIds } : {}),
         ...(restore.title || targetMeta?.title || headBefore.title
           ? { title: restore.title || targetMeta?.title || headBefore.title }
           : {}),
@@ -990,16 +1001,21 @@ export class HostedPluginIntegration {
       this.revertLedger.record(scope.sessionId, notice);
     }
 
-    this.options.onRevisionChanged?.({
-      sessionId: scope.sessionId,
-      pluginId: input.pluginId,
-      entityId,
-      revId: restore.newRevId || headAfter?.revId || input.targetRevId,
-      seq: restore.newSeq || headAfter?.seq || 0,
-      actor: "revert",
-      summary: headAfter?.summary || `Reverted to v${targetMeta?.seq ?? restore.restoredToSeq ?? "?"}`,
-      forceReload: true,
-    });
+    const broadcastSummary = headAfter?.summary || `Reverted to v${targetMeta?.seq ?? restore.restoredToSeq ?? "?"}`;
+    const broadcastRevId = restore.newRevId || headAfter?.revId || input.targetRevId;
+    const broadcastSeq = restore.newSeq || headAfter?.seq || 0;
+    for (const targetEntityId of [entityId, ...aliasEntityIds]) {
+      this.options.onRevisionChanged?.({
+        sessionId: scope.sessionId,
+        pluginId: input.pluginId,
+        entityId: targetEntityId,
+        revId: broadcastRevId,
+        seq: broadcastSeq,
+        actor: "revert",
+        summary: broadcastSummary,
+        forceReload: true,
+      });
+    }
 
     return {
       restore,
@@ -1007,13 +1023,22 @@ export class HostedPluginIntegration {
       revisions: afterList,
     };
   }
+  clearSessionReverts(sessionId: string): void {
+    this.revertLedger.clearSession(sessionId);
+  }
   private async action(input: HostedActionInput, checkpointOnly = false): Promise<unknown> {
+    if (input.action === HOSTED_REVISION_RESTORE_ACTION) {
+      throw new HostedPluginError(
+        "action_denied",
+        "Direct action calls to revision_restore are disallowed; use /api/hosted-plugins/revisions/restore",
+        { status: 403 },
+      );
+    }
     const scope = this.scope(input.sessionId);
     const policy = this.trusted.get(input.pluginId);
     const doc = this.documents.get(input.pluginId);
     const declarativeRender = doc?.mode === "declarative" && input.action === HOSTED_DECLARATIVE_RENDER_ACTION;
-    const revisionRestore = input.action === HOSTED_REVISION_RESTORE_ACTION && this.pluginSupportsRevisions(input.pluginId);
-    const allowedAction = !!policy && (policy.actions.includes(input.action) || declarativeRender || revisionRestore || (policy.selfDescribedTools === true && /^[\w.-]{1,80}$/.test(input.action)));
+    const allowedAction = !!policy && (policy.actions.includes(input.action) || declarativeRender || (policy.selfDescribedTools === true && /^[\w.-]{1,80}$/.test(input.action)));
     if (!allowedAction) throw new HostedPluginError("action_denied", "Action is not reviewed by this host", { status: 403 });
     const release = this.coordinator(input.pluginId).admitAction(input, this.viewScope(scope));
     try {

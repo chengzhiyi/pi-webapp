@@ -111,6 +111,10 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
   const tracksSafeArea = mount.kind === "workspace" || mount.kind === "editor";
   const workspaceAssetBase = card.workspaceAssetPrefix ? `${card.workspaceAssetPrefix}/${encodeURIComponent(mount.sessionId)}` : undefined;
   const [safeAreaInsets, setSafeAreaInsets] = useState<HostedSafeAreaInsets>(() => ({ ...ZERO_SAFE_AREA_INSETS }));
+  const [reportedEntityId, setReportedEntityId] = useState<string | null>(null);
+  useEffect(() => {
+    setReportedEntityId(null);
+  }, [mount.sessionId, card.pluginId, mount.kind, mount.contentId]);
   useEffect(() => {
     const observer = new MutationObserver(() => setTheme(theme()));
     observer.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
@@ -266,11 +270,19 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
         callbacks.current.fillComposer(value.text); return null;
       }
       if (method === "reportContext") {
-        if (input === null) { callbacks.current.reportContext?.(null); return null; }
+        if (input === null) {
+          setReportedEntityId(null);
+          callbacks.current.reportContext?.(null);
+          return null;
+        }
         if (!value || typeof value !== "object") throw new Error("Invalid tab context");
         const detail = typeof value.detail === "string" ? value.detail.slice(0, 200) : undefined;
         const reference = typeof value.reference === "string" ? value.reference.slice(0, 2_000) : undefined;
         const selectionRef = value.selectionRef !== undefined ? validateSelectionRefPayload(value.selectionRef) : undefined;
+        const nextEntityId = typeof value.entityId === "string" && value.entityId.trim()
+          ? value.entityId.trim().slice(0, 512)
+          : null;
+        setReportedEntityId(nextEntityId);
         callbacks.current.reportContext?.(detail || reference || selectionRef
           ? { ...(detail ? { detail } : {}), ...(reference ? { reference } : {}), ...(selectionRef ? { selectionRef } : {}) }
           : null);
@@ -628,15 +640,21 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       </>
     );
   }
-  const showRevisions = (mount.kind === "editor" || mount.kind === "workspace") && Boolean(card.supportsRevisions) && Boolean(mount.contentId);
+  const revisionEntityId = mount.kind === "editor"
+    ? (mount.contentId && mount.contentId !== "workspace" ? mount.contentId : reportedEntityId)
+    : mount.kind === "workspace"
+      ? reportedEntityId
+      : null;
+  const showRevisions = (mount.kind === "editor" || mount.kind === "workspace") && Boolean(card.supportsRevisions) && Boolean(revisionEntityId);
   const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ position: showRevisions ? "relative" : undefined, height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
-    {showRevisions && mount.contentId && (
+    {showRevisions && revisionEntityId && (
       <RevisionToolbar
-        key={`${mount.sessionId}:${card.pluginId}:${card.generation ?? 0}:${mount.contentId}`}
+        key={`${mount.sessionId}:${card.pluginId}:${card.generation ?? 0}:${revisionEntityId}`}
         sessionId={mount.sessionId}
         pluginId={card.pluginId}
-        entityId={mount.contentId}
+        entityId={revisionEntityId}
         locale={mount.locale}
+        safeAreaInsets={safeAreaInsets}
         isBusy={() => viewClient.current?.isBusy ?? false}
         isDirty={() => viewClient.current?.isDirty ?? false}
         flush={async () => {

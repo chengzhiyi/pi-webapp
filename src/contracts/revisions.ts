@@ -105,7 +105,7 @@ export interface RevisionListResult {
   entityId: string;
   headRevId: string | null;
   headSeq: number;
-  /** Latest non-agent revision immediately preceding HEAD when HEAD (or latest contiguous AI run) was authored by "agent". */
+  /** Latest non-agent revision preceding the latest contiguous "agent" run at HEAD (or the previous revision if all earlier revisions were also authored by "agent"). */
   undoAiTarget: RevisionUndoAiTarget | null;
   items: RevisionMeta[];
   hasMore: boolean;
@@ -127,6 +127,8 @@ export interface HostedRevisionRestoreInput {
 
 export interface HostedRevisionRestoreResult {
   entityId: string;
+  /** Optional secondary entity IDs aliasing the same document/canvas (e.g. `docId` <-> `file:<path>`). */
+  aliasEntityIds?: string[];
   restoredToRevId: string;
   restoredToSeq: number;
   newRevId: string;
@@ -151,6 +153,8 @@ export interface RevisionRevertNotice {
   pluginId: string;
   alias?: string;
   entityId: string;
+  /** Optional secondary entity IDs aliasing the same document/canvas so hosts match tool calls under either key. */
+  aliasEntityIds?: string[];
   title?: string;
   revertedFromRevId: string;
   revertedFromSeq: number;

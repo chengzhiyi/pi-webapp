@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createToolSearchExtension, type AgentSession, type ExtensionAPI, type ExtensionFactory, type NormalizedBuildSystemPromptOptions, type ToolDefinition, type ToolExposure, type ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { HostedScope, HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { RevisionRevertNotice } from "#contracts/revisions.ts";
-import { extractRevisionEntityId, formatRevertPromptSection, formatToolRevertNoticeBlock } from "../capabilities/revisions.ts";
+import { extractRevisionEntityIds, formatRevertPromptSection, formatToolRevertNoticeBlock } from "../capabilities/revisions.ts";
 import { assessHostedSdk, verifyHostedSdkContract, type HostedSdkAssessment } from "./sdk-contract.ts";
 
 const TOOL_SEARCH_NAME = "tool_search";
@@ -84,10 +84,10 @@ export interface HostedAgentService {
   fileExtensions?(pluginId: string): HostedFileExtensionHints | undefined;
   /** Optional hook to consume pending canvas revert notices for system prompt injection on turn start. */
   consumeRevertNoticesForPrompt?(sessionId: string): RevisionRevertNotice[];
-  /** Optional hook to peek unconsumed canvas revert notices for a specific plugin/entity. */
-  peekRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[];
-  /** Optional hook to consume unconsumed canvas revert notices for a specific plugin/entity during tool calls. */
-  consumeRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[];
+  /** Optional hook to peek unconsumed canvas revert notices for a specific plugin/entity (or aliases). */
+  peekRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string | readonly string[]): RevisionRevertNotice[];
+  /** Optional hook to consume unconsumed canvas revert notices for a specific plugin/entity (or aliases) during tool calls. */
+  consumeRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string | readonly string[]): RevisionRevertNotice[];
   /** Optional panel alias prefix (e.g. "drawing:") used to normalize entityId values from tool arguments/results. */
   panelAliasPrefix?(pluginId: string): string | undefined;
 }
@@ -454,16 +454,16 @@ export class HostedAgentAdapter {
           execute: async (_toolCallId, input, signal) => {
             if (!this.allowed(binding, id, tool)) throw new Error("Hosted tool denied by host policy");
             const prefix = this.service.panelAliasPrefix?.(id);
-            const inputEntityId = extractRevisionEntityId(input, prefix);
+            const inputEntityIds = extractRevisionEntityIds(input, prefix);
             // Provider call IDs are opaque (e.g. call_…|fc_…), not host lease IDs.
             // A fresh invocation ID also isolates reused call IDs across sessions/turns.
             let result: Awaited<ReturnType<ToolDefinition["execute"]>>;
             try {
               result = await this.service.invoke(id, { requestId: randomUUID(), scope: { ...binding.scope }, kind: "tool", action: tool.action, input }, signal);
             } catch (cause) {
-              const pending = this.service.peekRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityId) ?? [];
+              const pending = this.service.peekRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityIds.length ? inputEntityIds : undefined) ?? [];
               if (pending.length > 0) {
-                const notices = this.service.consumeRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityId) ?? pending;
+                const notices = this.service.consumeRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityIds.length ? inputEntityIds : undefined) ?? pending;
                 const noticeBlock = formatToolRevertNoticeBlock(notices);
                 const err = cause instanceof Error ? cause : new Error(String(cause));
                 const annotated = Object.assign(new Error(`${err.message}\n\n${noticeBlock}`), {
@@ -475,8 +475,13 @@ export class HostedAgentAdapter {
               throw cause;
             }
             if (this.service.consumeRevertNoticesForEntity) {
-              const resultEntityId = extractRevisionEntityId(result?.details, prefix) ?? inputEntityId;
-              const notices = this.service.consumeRevertNoticesForEntity(binding.scope.sessionId, id, resultEntityId);
+              const resultEntityIds = extractRevisionEntityIds(result?.details, prefix);
+              const candidateEntityIds = [...new Set([...resultEntityIds, ...inputEntityIds])];
+              const notices = this.service.consumeRevertNoticesForEntity(
+                binding.scope.sessionId,
+                id,
+                candidateEntityIds.length ? candidateEntityIds : undefined,
+              );
               if (notices.length > 0 && result && Array.isArray(result.content)) {
                 return {
                   ...result,

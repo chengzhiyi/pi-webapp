@@ -153,7 +153,7 @@ test("official policies keep their reviewed capabilities and design launcher met
       video_cancel: "cancel_job",
     },
     readonlyActions: ["look", "job", "manual", "qa"],
-    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel", "peers", "render_offload"],
+    actions: ["studio", "films", "create", "setup", "jobs", "job", "cancel", "peers", "render_offload", "project_save", "project_accept_candidate", "project_undo_partial"],
     checkpointActions: [],
     contribution: {
       entry: { label: "Video", description: { zh: "视频", en: "Video" }, kind: "workspace", category: "design" },

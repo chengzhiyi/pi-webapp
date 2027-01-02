@@ -1038,7 +1038,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
     if (shared.pi === pi) shared.pi = null;
     clearPendingCommandContexts();
     if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
-      if (closingSessionId) shared.peerTrust?.clearSession(closingSessionId);
+      if (closingSessionId) {
+        shared.peerTrust?.clearSession(closingSessionId);
+        shared.hosted?.clearSessionReverts(closingSessionId);
+      }
       return;
     }
     if (event.reason === "reload") return;
@@ -1133,7 +1136,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             const legacySessionIds = legacy.retainedSessions().map((session) => session.sessionId);
             try { await legacy.dispose(); }
             finally {
-              for (const sessionId of legacySessionIds) shared.peerTrust?.clearSession(sessionId);
+              for (const sessionId of legacySessionIds) {
+                shared.peerTrust?.clearSession(sessionId);
+                shared.hosted?.clearSessionReverts(sessionId);
+              }
               shared.workspaceSessions = null;
             }
           }
@@ -1157,6 +1163,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
             onSessionClosed: (sessionId) => {
               shared.peerTrust?.clearSession(sessionId);
               shared.sessionActivity?.forget(sessionId);
+              shared.hosted?.clearSessionReverts(sessionId);
             },
             onSessionActivity: (sessionId, activity) => {
               shared.sessionActivity?.record(sessionId, activity);
@@ -1493,7 +1500,10 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
               const workspace = await requireSavedOrRetained(workspaceId, id, path);
               if (shared.current?.sessionManager.getSessionId() === id) throw new Error("该会话正在 Pi 终端中使用，请在终端里切换到其他会话后再删除");
               const discarded = await shared.workspaceSessions?.discard(id) ?? null;
-              if (discarded) shared.peerTrust?.clearSession(id);
+              if (discarded) {
+                shared.peerTrust?.clearSession(id);
+                shared.hosted?.clearSessionReverts(id);
+              }
               const file = discarded?.path ?? (path || null);
               if (file) await moveSessionToTrash(file, getAgentDir());
               if (discarded?.wasActive && shared.selected === "sdk") {
