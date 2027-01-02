@@ -22,6 +22,7 @@ import {
 } from "../../src/plugins/builtin/hub/server/auth-controller.ts";
 import {
   compareSemver,
+  DEFAULT_MIN_FALLBACK_BYTES_PER_SEC,
   parsePiLinkVersion,
   PiLinkProvisioner,
   platformKey,
@@ -1140,6 +1141,10 @@ test("provisioner_fails_over_from_slow_trickling_primary_to_fast_mirror", async 
         slowFallbackWindowMs: 160,
         minFallbackBytesPerSec: 10_000,
       });
+      assert.ok(
+        DEFAULT_MIN_FALLBACK_BYTES_PER_SEC >= 200 * 1024,
+        `expected default slow-mirror fallback threshold >= 200 KiB/s, got ${DEFAULT_MIN_FALLBACK_BYTES_PER_SEC}`,
+      );
       const resolved = await provisioner.ensureBinary(`${server.url}/manifest.json`);
       assert.equal(trickleHits, 1);
       assert.equal(mirrorHits, 1);
