@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { openSync, closeSync } from "node:fs";
-import { chmod, cp, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron, chromium, expect } from "@playwright/test";
-import { saveSmokeDiagnostics, seedSmokeLocale } from "../desktop/desktop-smoke-diagnostics.mjs";
+import { removeSmokeTempDir, saveSmokeDiagnostics, seedSmokeLocale } from "../desktop/desktop-smoke-diagnostics.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const args = process.argv.slice(2);
@@ -184,6 +184,9 @@ try {
     const ownedChild = electron.process();
     await bounded(electron.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); })).catch(() => {});
     await bounded(electron.close()).catch(error => { try { ownedChild.kill("SIGKILL"); } catch {} console.error("Isolated desktop cleanup:", error.message); });
+    if (ownedChild.exitCode == null && ownedChild.signalCode == null) {
+      await bounded(new Promise(resolve => ownedChild.once("exit", resolve)), 3000).catch(() => {});
+    }
   }
   await bounded(browser?.close()).catch(error => console.error("Isolated browser cleanup:", error.message));
   // Only the fixture we just created is stopped. Never read/write the real user's state.
@@ -196,6 +199,6 @@ try {
     assert.equal(alive(current.piPid), false, "isolated legacy Pi must be reaped");
   } finally {
     if (supervisor && supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGTERM");
-    await rm(temporary, { recursive: true, force: true });
+    await removeSmokeTempDir(temporary);
   }
 }

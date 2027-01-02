@@ -1,5 +1,19 @@
-import { open, readFile, writeFile } from "node:fs/promises";
+import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+/** Remove an isolated smoke temporary directory with retries so transient Windows
+ *  file locks (e.g. Chromium SQLite journals) never mask a primary assertion failure. */
+export async function removeSmokeTempDir(dir, { maxRetries = 20, retryDelay = 150, rmImpl = rm } = {}) {
+  try {
+    await rmImpl(dir, { recursive: true, force: true, maxRetries, retryDelay });
+  } catch (error) {
+    if (error?.code === "EBUSY" || error?.code === "EPERM" || error?.code === "ENOTEMPTY") {
+      console.warn(`Smoke temp dir cleanup skipped after retries (${error.code}): ${dir}`);
+      return;
+    }
+    throw error;
+  }
+}
 
 /** Playwright's close event also waits for inherited stdio. Observe the OS
  * process first, then close only its dead parent's test-side pipe endpoints.
