@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HostedViewCoordinator } from "../../src/server/plugins/hosted/views/views.ts";
 import { FrameRegistry, type FrameAdapter } from "../../src/client/plugins/hosted/runtime/frame-adapter.ts";
+import { removedToolCalls } from "../../src/client/plugins/hosted/ui/transcript.ts";
 import type { HostedViewInput } from "../../src/contracts/hosted-plugins.ts";
+import type { ViewMessage } from "../../src/contracts/bridge-contract.ts";
 
 const scope = { ownerId: "owner", workspaceId: "workspace", sessionId: "session" };
 const identity = { pluginId: "plugin", sessionId: "session", generation: 1, mountId: "lost-realm" };
@@ -67,4 +69,34 @@ test("removed tool retirement keeps its registration/realm until real close; fai
   complete(); await retiring;
   assert.equal(registry.incarnation("session", "call"), 1);
   assert.equal(registry.incarnation("session", "sibling"), 0);
+});
+
+test("removedToolCalls retains provisional stream handoff but retires replaced committed owners", () => {
+  const callMessage = (id: string, callId = "call-1"): ViewMessage => ({
+    id,
+    role: "assistant",
+    timestamp: "2027-01-02T00:00:00Z",
+    blocks: [{ kind: "toolCall", toolName: "excalidraw_create_view", toolCallId: callId, text: "{}" }],
+  });
+  const tools = ["excalidraw_create_view"];
+  // Streaming frame adopting its committed entry ID keeps the mounted realm.
+  assert.deepEqual(
+    removedToolCalls([callMessage("streaming-provider")], [callMessage("committed-1")], tools, true, false),
+    [],
+  );
+  // Committed message kept with the same entry ID keeps the mounted realm.
+  assert.deepEqual(
+    removedToolCalls([callMessage("committed-1")], [callMessage("committed-1")], tools, false, false),
+    [],
+  );
+  // Replacing a committed entry with a different entry ID retires the old realm even if the callId repeats.
+  assert.deepEqual(
+    removedToolCalls([callMessage("committed-1")], [callMessage("committed-2")], tools, false, false),
+    ["call-1"],
+  );
+  // Dropping a provisional streaming call retires it.
+  assert.deepEqual(
+    removedToolCalls([callMessage("streaming-provider")], [], tools, true, false),
+    ["call-1"],
+  );
 });

@@ -51,6 +51,8 @@ import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceIn
 /** Optimistic presentation state is deliberately not part of the wire DTO. */
 export interface ViewMessage extends WireViewMessage { localFiles?: File[] }
 export interface SessionView extends Omit<WireSessionView, "messages" | "streaming"> {
+  /** Browser-owned: this run delivered a reply and is still settling. */
+  settlingReply?: boolean;
   messages: ViewMessage[];
   streaming?: ViewMessage | null;
 }
@@ -244,8 +246,15 @@ export function usePiBridge() {
     if (!token) {
       return;
     }
-    let streamingActive = false;
+    let latestStream: ViewMessage | null = null;
     let latestSession: SessionView | null = null;
+    let awaitingReplySnapshot = false;
+    let settlingReply = false;
+    const applyStream = (message: ViewMessage | null) => {
+      if (Boolean(message) !== Boolean(latestStream)) breadcrumb(message ? "stream_start" : "stream_end");
+      latestStream = message;
+      setStreaming(message);
+    };
     let sessionEpoch = 0;
     let resyncAbort: AbortController | null = null;
     const cancelResync = () => {
@@ -253,10 +262,39 @@ export function usePiBridge() {
       resyncAbort = null;
     };
     const applySession = (next: SessionView) => {
+      const previous = latestSession;
+      const sameRun = previous?.sessionId === next.sessionId && previous.activityId === next.activityId;
+      const latestTurnMessage = (snapshot: SessionView) => {
+        for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+          const message = snapshot.messages[i];
+          if (message?.role === "assistant" || message?.role === "user" || message?.role === "tool") return message;
+        }
+        return undefined;
+      };
+      const reply = latestTurnMessage(next);
+      settlingReply = sameRun && !next.idle && !next.streaming && reply?.role === "assistant" && !reply.error
+        && (settlingReply || latestTurnMessage(previous)?.id !== reply.id)
+        && reply.blocks.some(block => block.kind === "text" && block.text.trim())
+        && !reply.blocks.some(block => block.kind === "toolCall");
       latestSession = next;
-      setSession(next);
+      setSession(settlingReply ? { ...next, settlingReply } : next);
       setTelemetryState({ sessionId: next.sessionId, idle: next.idle, model: next.model, thinkingLevel: next.thinkingLevel, messageCount: next.messages?.length ?? 0 });
-      if (next.idle || "streaming" in next) setStreaming(next.streaming ?? null);
+      if (next.idle || !sameRun || next.streaming) {
+        awaitingReplySnapshot = false;
+        applyStream(next.streaming ?? null);
+      } else if ("streaming" in next || awaitingReplySnapshot) {
+        // Older hosts can clear the stream before a replacement is present, including on reconnect.
+        const lastReplyId = (snapshot: SessionView) => {
+          for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+            const message = snapshot.messages[i];
+            if (message?.role === "assistant") return message.id;
+          }
+          return undefined;
+        };
+        awaitingReplySnapshot = Boolean(latestStream?.blocks.some(block => block.kind === "text" && block.text.trim()))
+          && lastReplyId(previous) === lastReplyId(next);
+        if (!awaitingReplySnapshot) applyStream(null);
+      }
     };
     const stopStream = startBridgeEventStream({
       connect: (signal) => bridgeFetch("/api/events", {
@@ -307,13 +345,19 @@ export function usePiBridge() {
           }
         }
         if (event.type === "stream") {
-          const active = event.message !== null;
-          // A new assistant response proves that a transient model failure
-          // is already being retried; do not keep its duplicate composer alert.
-          if (active) setError("");
-          if (active !== streamingActive) breadcrumb(active ? "stream_start" : "stream_end");
-          streamingActive = active;
-          setStreaming(event.message);
+          // Keep visible text until a snapshot can replace it. Thinking-only and
+          // tool-only frames may disappear while the turn is still running.
+          awaitingReplySnapshot = !event.message && latestSession?.idle === false
+            && Boolean(latestStream?.blocks.some(block => block.kind === "text" && block.text.trim()));
+          if (!awaitingReplySnapshot) applyStream(event.message);
+          // A new response proves a transient model failure is being retried.
+          if (event.message) {
+            if (settlingReply) {
+              settlingReply = false;
+              setSession(latestSession);
+            }
+            setError("");
+          }
         }
         if (event.type === "side_chat") {
           setSideChats((current) => ({ ...current, [event.chat.sideChatId]: event.chat }));

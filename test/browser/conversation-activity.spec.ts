@@ -140,9 +140,53 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     await expect(activity.getByRole("status")).toHaveText(/^(正在等待工具结果|Waiting for a tool result)$/);
     addResult("slow");
     await expect(activity.getByRole("status")).toHaveText(/^(正在分析工具结果|Analyzing tool output)$/);
-    session = { ...session, idle: true, messages: [...session.messages, message("answer", "Done")] };
+
+    const reply = "Here is the complete architecture.";
+    const visibleReply = page.getByText(reply, { exact: true });
+    publishStream(message("stream", reply));
+    await expect(visibleReply).toBeVisible();
+    // Legacy hosts can clear the live copy before the transcript is updated.
+    // Observe a newer snapshot to ensure that gap has actually rendered.
+    publishStream(null);
+    session = { ...session, name: "Waiting for commit" };
     bridge.publish({ type: "snapshot", session });
+    await expect(headerTitle).toHaveText("Waiting for commit");
+    await expect(visibleReply).toBeVisible();
     await expect(activity).toHaveCount(0);
+    if (width === 390) {
+      await page.screenshot({ path: testInfo.outputPath("reply-during-handoff.png") });
+      const target = "**/api/events";
+      let resumeEvents!: () => void;
+      const gate = new Promise<void>(resolve => { resumeEvents = resolve; });
+      await page.route(target, async route => { await gate; await route.continue(); }, { times: 1 });
+      try {
+        await page.evaluate(() => {
+          window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+          window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
+        await expect(activity.getByRole("status")).toHaveText("正在重新连接");
+        await expect(elapsed).toHaveCount(0);
+        await expect(visibleReply).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("reply-during-reconnect.png") });
+        session = { ...session, name: "Restored without commit" };
+      } finally {
+        resumeEvents();
+      }
+      await expect(headerTitle).toHaveText("Restored without commit");
+      await expect(visibleReply).toBeVisible();
+      await expect(activity).toHaveCount(0);
+    }
+    session = { ...session, name: "Reply committed", messages: [...session.messages, message("answer", reply)] };
+    bridge.publish({ type: "snapshot", session });
+    await expect(headerTitle).toHaveText("Reply committed");
+    await expect(visibleReply).toHaveCount(1);
+    await expect(visibleReply).toBeVisible();
+    await expect(activity).toHaveCount(0);
+    session = { ...session, idle: true };
+    bridge.publish({ type: "snapshot", session });
+    await expect(page.getByRole("button", { name: /^(暂停执行|Pause)$/ })).toHaveCount(0);
+    await expect(editor).toBeEditable();
+    if (width === 390) await page.screenshot({ path: testInfo.outputPath("reply-completed.png") });
 
     // Send errors remove the optimistic placeholder and restore the draft.
     rejectSend = true;

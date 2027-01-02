@@ -60,9 +60,11 @@ export function conversationActivity(
   streaming: ViewMessage | null,
   connection: ConnectionState,
   pending: boolean,
-): "sending" | "working" | null {
+): "sending" | "working" | "reconnecting" | null {
+  if (connection === "connecting" && session && (!session.idle || pending)) return "reconnecting";
   if (!conversationIsWorking(session, streaming, connection, pending)) return null;
   if (streaming?.blocks.some(block => block.kind === "toolCall" || block.text.trim())) return null;
+  if (!pending && session?.settlingReply) return null;
   return pending ? "sending" : "working";
 }
 
