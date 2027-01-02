@@ -199,6 +199,9 @@ export const BLENDER: ToolchainDefinition = {
         ];
         if (transparent) argv.push("--transparent", "1");
         if (showSafeZone) argv.push("--safe-zone", "1");
+        if (i.simCache !== undefined && i.simCache !== "") {
+          argv.push("--sim-cache", relPath(i.simCache, "simCache", /\.json$/i));
+        }
         if (i.sceneBaseDir !== undefined && i.sceneBaseDir !== "" && i.sceneBaseDir !== ".") {
           argv.push("--scene-base-dir", relPath(i.sceneBaseDir, "sceneBaseDir"));
         }
@@ -285,6 +288,9 @@ export const BLENDER: ToolchainDefinition = {
         if (i.chunk !== undefined && i.chunk !== "") {
           argv.push("--chunk", relPath(i.chunk, "chunk", /\.json$/i));
         }
+        if (i.simCache !== undefined && i.simCache !== "") {
+          argv.push("--sim-cache", relPath(i.simCache, "simCache", /\.json$/i));
+        }
         if (i.renderKey !== undefined && i.renderKey !== "") {
           if (typeof i.renderKey !== "string" || !HEX_SHA256.test(i.renderKey)) {
             return bad("Invalid renderKey: expected 64-char hex sha256");
@@ -322,6 +328,8 @@ export const BLENDER: ToolchainDefinition = {
         const output = relPath(i.output, "output", /\.blend$/i);
         const time = i.time === undefined ? 0 : num(i.time, 0, 3600, "time");
         const packResources = i.packResources !== false;
+        const bakeAnimation = i.bakeAnimation === true;
+        const hasFrameRange = i.firstFrame !== undefined || i.endExclusive !== undefined;
         const argv = [
           "--background",
           "--factory-startup",
@@ -342,17 +350,45 @@ export const BLENDER: ToolchainDefinition = {
           "--pack-resources",
           packResources ? "1" : "0",
         ];
+        if (bakeAnimation) argv.push("--bake-animation", "1");
+        if (i.fps !== undefined) {
+          argv.push("--fps", String(int(i.fps, 1, 120, "fps")));
+        }
+        if (i.width !== undefined) {
+          argv.push("--width", String(int(i.width, 160, 3840, "width")));
+        }
+        if (i.height !== undefined) {
+          argv.push("--height", String(int(i.height, 120, 2160, "height")));
+        }
+        if (hasFrameRange) {
+          const firstFrame = int(i.firstFrame, 0, 1_000_000, "firstFrame");
+          const endExclusive = int(i.endExclusive, 1, 1_000_001, "endExclusive");
+          if (endExclusive <= firstFrame) return bad("endExclusive must be > firstFrame");
+          if (endExclusive - firstFrame > 7200) return bad("Export animation range exceeds maximum frame budget (7200 frames)");
+          argv.push("--first-frame", String(firstFrame), "--end-exclusive", String(endExclusive));
+        }
+        if (i.chunk !== undefined && i.chunk !== "") {
+          argv.push("--chunk", relPath(i.chunk, "chunk", /\.json$/i));
+        }
+        if (i.simCache !== undefined && i.simCache !== "") {
+          argv.push("--sim-cache", relPath(i.simCache, "simCache", /\.json$/i));
+        }
+        if (i.overwrite === true) argv.push("--overwrite", "1");
+        else if (i.overwrite === false) argv.push("--overwrite", "0");
+        if (i.reportOutput !== undefined && i.reportOutput !== "") {
+          argv.push("--report-output", relPath(i.reportOutput, "reportOutput", /\.json$/i));
+        }
         if (i.sceneBaseDir !== undefined && i.sceneBaseDir !== "" && i.sceneBaseDir !== ".") {
           argv.push("--scene-base-dir", relPath(i.sceneBaseDir, "sceneBaseDir"));
         }
         return argv;
       },
-      maxRunMs: 5 * 60_000,
+      maxRunMs: 10 * 60_000,
       concurrency: 2,
       progress: parseBlenderProgress,
       outputs: output => ({
         images: [],
-        files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.blend$/i.test(p)),
+        files: parseMarkedPaths(output, "PI3D_OUTPUT_FILE").filter(p => /\.(blend|json)$/i.test(p)),
       }),
       cleanup: i => ephemeralCleanupPaths(i, false),
     },

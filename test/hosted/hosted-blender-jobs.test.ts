@@ -42,10 +42,16 @@ if (getArg("--scene") === "sleep.pi3d" || getArg("--scene") === "scenes/_pi3d_re
 }
 if (mode === "export_blend") {
   const out = getArg("--output");
+  const reportOut = getArg("--report-output");
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, Buffer.from("BLENDER-v500-fake"));
   console.log("PI3D_PROGRESS blend exported (100%)");
   console.log("PI3D_OUTPUT_FILE " + out);
+  if (reportOut) {
+    fs.mkdirSync(path.dirname(reportOut), { recursive: true });
+    fs.writeFileSync(reportOut, JSON.stringify({ schema: "pi3d-blend-export-report/v1", bakedAnimation: getArg("--bake-animation") === "1" }));
+    console.log("PI3D_OUTPUT_FILE " + reportOut);
+  }
   console.log("ARGV_JSON " + JSON.stringify({ pre, post }));
   process.exit(0);
 }
@@ -741,4 +747,133 @@ test("blender render_sequence supports chunked frameRange, outputMode=frames, st
   assert.ok(entry!.policy.workflowJobs!.actions.includes("render_sequence"));
   assert.equal(entry!.policy.workflowJobs!.statusAction, "render_job_status");
   assert.equal(entry!.policy.workflowJobs!.cancelAction, "render_cancel");
+});
+
+test("blender export_blend & render_sequence support P1 bakeAnimation, reportOutput, and simCache with strict path validation", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-p1-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes", "_sim_cache"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_frame", "render_sequence", "export_blend"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const pkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  const staticScene = join(workspace, "scenes", "_pi3d_static_scene_p1.json");
+  const chunkPayload = join(workspace, "scenes", "_pi3d_render_chunk_bake01.json");
+  const simCache = join(workspace, "scenes", "_sim_cache", "wind_abc.json");
+  await writeFile(staticScene, "{}", "utf8");
+  await writeFile(chunkPayload, "{}", "utf8");
+  await writeFile(simCache, "{}", "utf8");
+
+  const bakeView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "export_blend",
+      args: {
+        scene: "scenes/_pi3d_static_scene_p1.json",
+        chunk: "scenes/_pi3d_render_chunk_bake01.json",
+        simCache: "scenes/_sim_cache/wind_abc.json",
+        output: "scenes/study.blend",
+        reportOutput: "scenes/study.blend.report.json",
+        bakeAnimation: true,
+        fps: 24,
+        firstFrame: 0,
+        endExclusive: 192,
+        width: 1920,
+        height: 1080,
+        overwrite: false,
+        packResources: true,
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+
+  assert.equal(bakeView.state, "done", bakeView.output);
+  assert.deepEqual(bakeView.files, ["scenes/study.blend", "scenes/study.blend.report.json"]);
+  assert.equal(await pathExists(staticScene), true, "shared static scene must persist");
+  assert.equal(await pathExists(simCache), true, "persistent simulation cache must NOT be deleted");
+  assert.equal(await pathExists(chunkPayload), false, "ephemeral chunk payload must be cleaned up");
+
+  const argvLine = bakeView.output.split("\n").find(l => l.startsWith("ARGV_JSON "));
+  assert.ok(argvLine);
+  const parsed = JSON.parse(argvLine.slice("ARGV_JSON ".length)) as { post: string[] };
+  assert.ok(parsed.post.includes("--bake-animation") && parsed.post.includes("1"));
+  assert.ok(parsed.post.includes("--fps") && parsed.post.includes("24"));
+  assert.ok(parsed.post.includes("--first-frame") && parsed.post.includes("0"));
+  assert.ok(parsed.post.includes("--end-exclusive") && parsed.post.includes("192"));
+  assert.ok(parsed.post.includes("--width") && parsed.post.includes("1920"));
+  assert.ok(parsed.post.includes("--height") && parsed.post.includes("1080"));
+  assert.ok(parsed.post.includes("--overwrite") && parsed.post.includes("0"));
+  assert.ok(parsed.post.includes("--sim-cache") && parsed.post.includes("scenes/_sim_cache/wind_abc.json"));
+  assert.ok(parsed.post.includes("--report-output") && parsed.post.includes("scenes/study.blend.report.json"));
+
+  // simCache also passes through render_sequence and render_frame
+  const seqView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_sequence",
+      args: {
+        scene: "scenes/_pi3d_static_scene_p1.json",
+        simCache: "scenes/_sim_cache/wind_abc.json",
+        outputDir: "scenes/renders/sim",
+        outputMode: "frames",
+        firstFrame: 0,
+        endExclusive: 32,
+        fps: 24,
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(seqView.state, "done", seqView.output);
+  assert.match(seqView.output, /--sim-cache.*scenes\/_sim_cache\/wind_abc\.json/);
+
+  // Reject unsafe / invalid P1 args
+  for (const badArgs of [
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", firstFrame: 10, endExclusive: 10 },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", firstFrame: 0, endExclusive: 7201 },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", reportOutput: "../escape.json" },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", reportOutput: "scenes/report.py" },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", simCache: "../escape.json" },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", simCache: "scenes/sim.py" },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", chunk: "../escape.json" },
+  ]) {
+    await assert.rejects(
+      runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "export_blend", args: badArgs, waitMs: 5000 }, pkg),
+      (e: { code?: string }) => e.code === "invalid_input",
+      JSON.stringify(badArgs),
+    );
+  }
+  await assert.rejects(
+    runner.call(
+      PLUGIN,
+      scopeOf(workspace),
+      "jobs.start",
+      {
+        command: "render_sequence",
+        args: { scene: "scenes/a.pi3d", outputDir: "scenes/out", simCache: "../escape.json", firstFrame: 0, endExclusive: 12 },
+        waitMs: 5000,
+      },
+      pkg,
+    ),
+    (e: { code?: string }) => e.code === "invalid_input",
+  );
 });
