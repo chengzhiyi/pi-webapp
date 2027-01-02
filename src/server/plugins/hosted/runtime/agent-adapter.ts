@@ -8,6 +8,7 @@ import { assessHostedSdk, verifyHostedSdkContract, type HostedSdkAssessment } fr
 const TOOL_SEARCH_NAME = "tool_search";
 const HOSTED_PLUGINS_SECTION = "hosted_plugins";
 const HOSTED_CANVAS_REVERTS_SECTION = "hosted_canvas_reverts";
+const HOSTED_WORKSPACE_TASTES_SECTION = "hosted_workspace_tastes";
 const MAX_PLUGIN_DESCRIPTION_CHARS = 180;
 const MAX_PLUGINS_SECTION_CHARS = 4096;
 const PROMPT_FILE_EXT_RE = /(?:^|[\s"'`([\\/])[^\s"'`()[\]<>]+?(\.[a-z0-9]{1,12})(?=$|[\s"'`),.;:!?\]])/gi;
@@ -90,6 +91,8 @@ export interface HostedAgentService {
   consumeRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[];
   /** Optional panel alias prefix (e.g. "drawing:") used to normalize entityId values from tool arguments/results. */
   panelAliasPrefix?(pluginId: string): string | undefined;
+  /** Optional hook to read active workspace + global creative tastes for system prompt injection on turn start. */
+  readTastePromptSection?(scope: HostedScope, activePluginIds: readonly string[]): Promise<string> | string;
 }
 interface Binding {
   pi: ExtensionAPI;
@@ -190,6 +193,7 @@ export class HostedAgentAdapter {
           for (const pluginId of binding.activatedPlugins) this.activateDeferredForPlugin(binding, pluginId);
           this.applyDeferredPluginsPrompt(binding, event?.systemPromptOptions);
           this.applyCanvasRevertsPrompt(binding, event?.systemPromptOptions);
+          await this.applyWorkspaceTastesPrompt(binding, event?.systemPromptOptions);
         }
         binding.busy = binding.compatible !== false;
       }));
@@ -373,6 +377,15 @@ export class HostedAgentAdapter {
     const notices = this.service.consumeRevertNoticesForPrompt(binding.scope.sessionId);
     if (!notices.length) return;
     options.sections[HOSTED_CANVAS_REVERTS_SECTION] = formatRevertPromptSection(notices);
+  }
+  private async applyWorkspaceTastesPrompt(binding: Binding, options: NormalizedBuildSystemPromptOptions | undefined): Promise<void> {
+    if (!options || !this.service.readTastePromptSection) return;
+    try {
+      const openPlugins = [...this.descriptors.keys()].filter(id => this.service.hasOpenView?.(id, binding.scope));
+      const activePlugins = openPlugins.length ? openPlugins : [...binding.activatedPlugins];
+      const section = await this.service.readTastePromptSection(binding.scope, activePlugins);
+      if (section && section.trim()) options.sections[HOSTED_WORKSPACE_TASTES_SECTION] = section.trim();
+    } catch { /* taste prompt enrichment must never block a turn */ }
   }
   private allowed(binding: Binding, pluginId: string, tool: HostedToolDescriptor, nested = false): boolean {
     const policy = this.service.policy(pluginId, binding.scope);

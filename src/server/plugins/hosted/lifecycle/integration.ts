@@ -19,6 +19,7 @@ import {
 } from "#contracts/revisions.ts";
 import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedRevertLedger, HostedRevisionStore } from "../capabilities/revisions.ts";
+import { HostedTasteStore } from "../capabilities/taste-store.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions, type RestartDrainMode } from "./manager.ts";
 export type { RestartDrainMode };
@@ -60,6 +61,8 @@ export interface HostedIntegrationOptions extends Omit<HostedManagerOptions, "ho
   revisions?: HostedRevisionStore;
   /** Shared revert ledger tracking user canvas reverts for Agent notifications. */
   revertLedger?: HostedRevertLedger;
+  /** Shared workspace-isolated creative taste store interoperable with CoLayer. */
+  tasteStore?: HostedTasteStore;
   /** Listener notified on host-initiated revision restore or plugin-recorded revision changes. */
   onRevisionChanged?(event: HostedRevisionChangedEvent): void;
 }
@@ -70,6 +73,7 @@ export class HostedPluginIntegration {
   readonly handlers: HostedBridgeHandlers;
   readonly revisions: HostedRevisionStore;
   readonly revertLedger: HostedRevertLedger;
+  readonly tasteStore: HostedTasteStore;
   private readonly views = new Map<string, HostedViewCoordinator>();
   private readonly documents = new Map<string, { mode: "iframe" | "declarative"; document?: string; controller?: string; secrets: string[] }>();
   private readonly externalRegistry: ExternalPluginRegistry;
@@ -91,9 +95,11 @@ export class HostedPluginIntegration {
   constructor(options: HostedIntegrationOptions) {
     this.options = options;
     this.trusted = new Map(options.policies ?? DEFAULT_POLICIES);
+    this.tasteStore = options.tasteStore ?? new HostedTasteStore();
     this.revisions = options.revisions ?? options.capabilities?.revisions ?? new HostedRevisionStore(join(options.root, "data"), {
       onRecorded: ({ pluginId, scope, meta, deduplicated }) => {
         if (deduplicated || meta.actor === "revert") return;
+        void this.tasteStore.observeRevision({ workspaceId: scope.workspaceId, cwd: scope.cwd, pluginId, meta }).catch(() => {});
         options.onRevisionChanged?.({
           sessionId: scope.sessionId,
           pluginId,
@@ -155,6 +161,11 @@ export class HostedPluginIntegration {
       peekRevertNoticesForEntity: (sessionId, pluginId, entityId) => this.revertLedger.peekForEntity(sessionId, pluginId, entityId),
       consumeRevertNoticesForEntity: (sessionId, pluginId, entityId) => this.revertLedger.consumeForEntity(sessionId, pluginId, entityId),
       panelAliasPrefix: pluginId => this.trusted.get(pluginId)?.contribution.panelAlias.prefix,
+      readTastePromptSection: async (scope, activePluginIds) => {
+        const plugin = activePluginIds.length === 1 ? activePluginIds[0] : "*";
+        const ctx = await this.tasteStore.getContext({ cwd: scope.cwd, plugin });
+        return ctx.promptBlock;
+      },
       invoke: async (id, request, signal) => {
         signal?.throwIfAborted();
         this.scope(request.scope.sessionId, request.scope);
@@ -269,6 +280,51 @@ export class HostedPluginIntegration {
       action: (input, options) => this.action(input, options?.checkpointOnly),
       revisionsList: input => this.listRevisions(input),
       revisionsRestore: input => this.restoreRevision(input),
+      tastesQuery: async input => {
+        const scope = this.scope(input.sessionId);
+        if (input.view === "context") {
+          return this.tasteStore.getContext({ cwd: scope.cwd, plugin: input.plugin, limit: input.limit });
+        }
+        if (input.view === "history") {
+          const tasteScope = input.scope === "global" ? "global" : "workspace";
+          const items = await this.tasteStore.listVersions({ scope: tasteScope, cwd: scope.cwd });
+          return { scope: tasteScope, cwd: scope.cwd, items };
+        }
+        return this.tasteStore.list({
+          cwd: scope.cwd,
+          plugin: input.plugin,
+          scope: input.scope ?? "all",
+          includeCandidates: input.includeCandidates,
+          includeDismissed: input.includeDismissed,
+        });
+      },
+      tastesMutate: async input => {
+        const scope = this.scope(input.sessionId);
+        const tasteScope = input.scope === "global" ? "global" : "workspace";
+        switch (input.operation) {
+          case "upsert":
+            return this.tasteStore.upsert({
+              cwd: scope.cwd,
+              scope: tasteScope,
+              plugin: input.plugin,
+              rule: input.rule ?? "",
+              trigger: input.trigger,
+              confidence: input.confidence,
+              actor: input.actor,
+              syncSkill: input.syncSkill,
+            });
+          case "dismiss":
+            return this.tasteStore.dismiss({ cwd: scope.cwd, scope: tasteScope, id: input.id ?? "", actor: input.actor });
+          case "promote":
+            return this.tasteStore.promoteToGlobal({ cwd: scope.cwd, id: input.id ?? "", syncSkill: input.syncSkill });
+          case "sync-skill":
+            return this.tasteStore.syncSkill({ cwd: scope.cwd, scope: tasteScope });
+          case "undo":
+            return this.tasteStore.restoreVersion({ scope: tasteScope, cwd: scope.cwd });
+          case "restore":
+            return this.tasteStore.restoreVersion({ scope: tasteScope, cwd: scope.cwd, targetSeq: input.targetSeq });
+        }
+      },
       views: async body => {
         if (body.operation === "list-pending") {
           if (typeof body.pluginId !== "string") throw new HostedPluginError("invalid_input", "Invalid plugin identity", { status: 400 });
@@ -988,6 +1044,7 @@ export class HostedPluginIntegration {
         revertedAt: Date.now(),
       };
       this.revertLedger.record(scope.sessionId, notice);
+      void this.tasteStore.observeRevert({ cwd: scope.cwd, notice }).catch(() => {});
     }
 
     this.options.onRevisionChanged?.({

@@ -8,6 +8,12 @@ import {
   type HostedRevisionRestoreApiInput,
   type RevisionScope,
 } from "#contracts/revisions.ts";
+import {
+  isTasteScope,
+  type HostedTasteOperation,
+  type TasteScope,
+  type TasteVersionActor,
+} from "#contracts/taste.ts";
 import type { HostedServicePortEntry } from "../capabilities/jobs.ts";
 
 export interface HostedWorkspaceAssetStream {
@@ -61,10 +67,14 @@ export interface HostedBridgeHandlers {
   revisionsList?(input: { sessionId: string; pluginId: string; entityId: string; scope?: RevisionScope; limit?: number; beforeSeq?: number }): Promise<unknown>;
   /** Restore a unified canvas revision for an entity in an authenticated session. */
   revisionsRestore?(input: HostedRevisionRestoreApiInput): Promise<unknown>;
+  /** Query workspace/global creative tastes, prompt context, or version history. */
+  tastesQuery?(input: { sessionId: string; view?: "list" | "context" | "history"; plugin?: string; scope?: TasteScope | "all"; includeCandidates?: boolean; includeDismissed?: boolean; limit?: number }): Promise<unknown>;
+  /** Direct-edit, undo, restore, promote, or sync workspace/global creative tastes. */
+  tastesMutate?(input: { sessionId: string; operation: HostedTasteOperation; scope?: TasteScope; plugin?: string; rule?: string; trigger?: string; confidence?: number; id?: string; targetSeq?: number; actor?: TasteVersionActor; syncSkill?: boolean }): Promise<unknown>;
 }
-export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools", "/api/hosted-plugins/inspect-external", "/api/hosted-plugins/revisions/restore"];
+export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools", "/api/hosted-plugins/inspect-external", "/api/hosted-plugins/revisions/restore", "/api/hosted-plugins/tastes"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
-export async function hostedApi(host: HostedBridgeHandlers | undefined, path: string, input: unknown, options?: { draining: boolean }): Promise<unknown> {
+export async function hostedApi(host: HostedBridgeHandlers | undefined, path: string, input: unknown, options?: { draining: boolean; method?: string }): Promise<unknown> {
   if (!host) throw new HostedPluginError("hosted_unavailable", "Hosted plugin integration is not available in this runtime", {status: 503});
   if (path === "/api/hosted-plugins") return host.inventory();
   if (path === "/api/hosted-plugins/discover") {
@@ -103,8 +113,60 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
     });
   }
+  if (path === "/api/hosted-plugins/tastes" && options?.method !== "POST") {
+    if (!host.tastesQuery) throw new HostedPluginError("hosted_unavailable", "Workspace tastes are not available in this runtime", { status: 503 });
+    const params = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const sessionId = typeof params.sessionId === "string" && params.sessionId.length > 0 && params.sessionId.length <= 200 ? params.sessionId : "";
+    if (!sessionId) throw new HostedPluginError("invalid_input", "Provide a valid sessionId", { status: 400 });
+    const view = params.view === "context" || params.view === "history" ? params.view : "list";
+    const scope = params.scope === "workspace" || params.scope === "global" || params.scope === "all" ? params.scope : undefined;
+    const plugin = typeof params.plugin === "string" && params.plugin.trim() ? params.plugin.trim().slice(0, 100) : undefined;
+    const limit = typeof params.limit === "number" && Number.isSafeInteger(params.limit) && params.limit >= 1 ? params.limit : undefined;
+    return host.tastesQuery({
+      sessionId,
+      view,
+      ...(scope ? { scope } : {}),
+      ...(plugin ? { plugin } : {}),
+      ...(params.includeCandidates === true ? { includeCandidates: true } : {}),
+      ...(params.includeDismissed === true ? { includeDismissed: true } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+  }
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HostedPluginError("invalid_input", "Expected plugin request object", {status: 400});
   const body = input as Record<string, unknown>;
+  if (path === "/api/hosted-plugins/tastes") {
+    if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; taste updates are fenced", { status: 409 });
+    if (!host.tastesMutate) throw new HostedPluginError("hosted_unavailable", "Workspace tastes are not available in this runtime", { status: 503 });
+    const sessionId = typeof body.sessionId === "string" && body.sessionId.length > 0 && body.sessionId.length <= 200 ? body.sessionId : "";
+    const operation = typeof body.operation === "string" && ["upsert", "dismiss", "promote", "sync-skill", "undo", "restore"].includes(body.operation)
+      ? body.operation as HostedTasteOperation
+      : null;
+    if (!sessionId || !operation) throw new HostedPluginError("invalid_input", "Provide valid sessionId and taste operation", { status: 400 });
+    const scope = body.scope === undefined ? undefined : isTasteScope(body.scope) ? body.scope : null;
+    if (scope === null) throw new HostedPluginError("invalid_input", "Invalid taste scope", { status: 400 });
+    const actor = body.actor === "auto" || body.actor === "human" || body.actor === "agent" || body.actor === "revert" ? body.actor as TasteVersionActor : undefined;
+    const targetSeq = typeof body.targetSeq === "number" && Number.isSafeInteger(body.targetSeq) && body.targetSeq >= 1 ? body.targetSeq : undefined;
+    if (operation === "restore" && targetSeq === undefined) throw new HostedPluginError("invalid_input", "Provide positive integer targetSeq for restore", { status: 400 });
+    if ((operation === "dismiss" || operation === "promote") && (typeof body.id !== "string" || !body.id.trim())) {
+      throw new HostedPluginError("invalid_input", "Provide taste id", { status: 400 });
+    }
+    if (operation === "upsert" && (typeof body.rule !== "string" || body.rule.trim().length < 2)) {
+      throw new HostedPluginError("invalid_input", "Provide preference rule (>= 2 chars)", { status: 400 });
+    }
+    return host.tastesMutate({
+      sessionId,
+      operation,
+      ...(scope ? { scope } : {}),
+      ...(typeof body.plugin === "string" && body.plugin.trim() ? { plugin: body.plugin.trim().slice(0, 100) } : {}),
+      ...(typeof body.rule === "string" ? { rule: body.rule } : {}),
+      ...(typeof body.trigger === "string" ? { trigger: body.trigger } : {}),
+      ...(typeof body.confidence === "number" ? { confidence: body.confidence } : {}),
+      ...(typeof body.id === "string" ? { id: body.id.trim() } : {}),
+      ...(targetSeq !== undefined ? { targetSeq } : {}),
+      ...(actor ? { actor } : {}),
+      ...(typeof body.syncSkill === "boolean" ? { syncSkill: body.syncSkill } : {}),
+    });
+  }
   if (path === "/api/hosted-plugins/views") {
     if (options?.draining && !["poll", "pollMany", "change", "ack", "close", "reconcile", "status", "cancel-initialization"].includes(String(body.operation))) throw new HostedPluginError("host_restarting", "Only existing view status/flush acknowledgements are admitted during restart", { status: 409 });
     if (body.operation !== "pollMany") return host.views(body);
