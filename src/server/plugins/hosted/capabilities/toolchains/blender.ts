@@ -59,6 +59,13 @@ function ephemeralCleanupPaths(i: Record<string, unknown>, includeLookOutput: bo
   if (typeof i.chunk === "string" && EPHEMERAL_CHUNK_PAYLOAD.test(i.chunk)) {
     paths.push(i.chunk);
   }
+  if (Array.isArray(i.chunks)) {
+    for (const c of i.chunks) {
+      if (typeof c === "string" && EPHEMERAL_CHUNK_PAYLOAD.test(c)) {
+        paths.push(c);
+      }
+    }
+  }
   if (typeof i.spec === "string" && EPHEMERAL_FORGE_SPEC.test(i.spec)) {
     paths.push(i.spec);
   }
@@ -288,6 +295,14 @@ export const BLENDER: ToolchainDefinition = {
         if (i.chunk !== undefined && i.chunk !== "") {
           argv.push("--chunk", relPath(i.chunk, "chunk", /\.json$/i));
         }
+        if (i.chunks !== undefined) {
+          if (!Array.isArray(i.chunks) || i.chunks.length === 0 || i.chunks.length > 64) {
+            return bad("Invalid chunks: expected non-empty array of at most 64 chunk paths");
+          }
+          for (const c of i.chunks) {
+            argv.push("--chunk", relPath(c, "chunks[]", /\.json$/i));
+          }
+        }
         if (i.simCache !== undefined && i.simCache !== "") {
           argv.push("--sim-cache", relPath(i.simCache, "simCache", /\.json$/i));
         }
@@ -369,6 +384,14 @@ export const BLENDER: ToolchainDefinition = {
         }
         if (i.chunk !== undefined && i.chunk !== "") {
           argv.push("--chunk", relPath(i.chunk, "chunk", /\.json$/i));
+        }
+        if (i.chunks !== undefined) {
+          if (!Array.isArray(i.chunks) || i.chunks.length === 0 || i.chunks.length > 64) {
+            return bad("Invalid chunks: expected non-empty array of at most 64 chunk paths");
+          }
+          for (const c of i.chunks) {
+            argv.push("--chunk", relPath(c, "chunks[]", /\.json$/i));
+          }
         }
         if (i.simCache !== undefined && i.simCache !== "") {
           argv.push("--sim-cache", relPath(i.simCache, "simCache", /\.json$/i));

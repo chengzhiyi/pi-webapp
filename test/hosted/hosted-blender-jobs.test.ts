@@ -846,6 +846,38 @@ test("blender export_blend & render_sequence support P1 bakeAnimation, reportOut
   assert.equal(seqView.state, "done", seqView.output);
   assert.match(seqView.output, /--sim-cache.*scenes\/_sim_cache\/wind_abc\.json/);
 
+  // Multi-chunk export_blend passes repeated --chunk flags and cleans up all ephemeral chunk files
+  const multiC0 = join(workspace, "scenes", "_pi3d_render_chunk_multi0.json");
+  const multiC1 = join(workspace, "scenes", "_pi3d_render_chunk_multi1.json");
+  await writeFile(multiC0, "{}", "utf8");
+  await writeFile(multiC1, "{}", "utf8");
+  const multiView = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "export_blend",
+      args: {
+        scene: "scenes/_pi3d_static_scene_p1.json",
+        chunks: ["scenes/_pi3d_render_chunk_multi0.json", "scenes/_pi3d_render_chunk_multi1.json"],
+        output: "scenes/study_multi.blend",
+        bakeAnimation: true,
+        fps: 24,
+        firstFrame: 0,
+        endExclusive: 192,
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+  assert.equal(multiView.state, "done", multiView.output);
+  const multiArgvLine = multiView.output.split("\n").find(l => l.startsWith("ARGV_JSON "));
+  assert.ok(multiArgvLine);
+  const multiPost = (JSON.parse(multiArgvLine.slice("ARGV_JSON ".length)) as { post: string[] }).post;
+  assert.equal(multiPost.filter(t => t === "--chunk").length, 2);
+  assert.equal(await pathExists(multiC0), false, "ephemeral multi chunk 0 must be cleaned up");
+  assert.equal(await pathExists(multiC1), false, "ephemeral multi chunk 1 must be cleaned up");
+
   // Reject unsafe / invalid P1 args
   for (const badArgs of [
     { scene: "scenes/a.pi3d", output: "scenes/a.blend", firstFrame: 10, endExclusive: 10 },
@@ -855,6 +887,9 @@ test("blender export_blend & render_sequence support P1 bakeAnimation, reportOut
     { scene: "scenes/a.pi3d", output: "scenes/a.blend", simCache: "../escape.json" },
     { scene: "scenes/a.pi3d", output: "scenes/a.blend", simCache: "scenes/sim.py" },
     { scene: "scenes/a.pi3d", output: "scenes/a.blend", chunk: "../escape.json" },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", chunks: [] },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", chunks: ["../escape.json"] },
+    { scene: "scenes/a.pi3d", output: "scenes/a.blend", chunks: ["scenes/c.py"] },
   ]) {
     await assert.rejects(
       runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "export_blend", args: badArgs, waitMs: 5000 }, pkg),
