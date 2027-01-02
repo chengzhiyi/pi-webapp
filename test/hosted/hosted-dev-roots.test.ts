@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdtemp, mkdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -669,4 +669,93 @@ test("real HostedPluginIntegration + HostedDevWatcher stay silent across pending
   assert.ok(changedAfterLanded > changedAfterParked && changedAfterLanded - changedAfterParked <= 2, `unexpected broadcast burst on landing: ${changedAfterLanded - changedAfterParked}`);
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal(changedCalls, changedAfterLanded, "watcher must remain quiet after syncing");
+});
+
+test("HostedDevWatcher publishes hosted-dev-status.json before exposing state transitions via info() or changed()", async t => {
+  const root = await tmp(t), dir = await pluginDir(root);
+  const sources = new HostedDevSources({ env: { PI_WEBAPP_HOSTED_DEV_ROOTS: dir }, configPath: join(root, "none.json") });
+  let parked = false;
+  let changedCalls = 0;
+  let infoStateOnPendingChanged: string | undefined;
+  let statusOnPendingChanged: string | undefined;
+  const statusPath = join(root, "status", "hosted-dev-status.json");
+  const switcher: DevSwitcher = {
+    update: async id => parked
+      ? { plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "pending", version: "0.1.1", pendingVersion: "0.1.2" }] }
+      : { plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "active", version: "0.1.1" }] },
+    retry: async id => ({ plugins: [{ pluginId: id, name: "Tasks", official: false, installed: true, enabled: true, phase: "pending", version: "0.1.1", pendingVersion: "0.1.2" }] }),
+  };
+  const watcher = new HostedDevWatcher({
+    sources,
+    switcher,
+    statusPath,
+    log: () => {},
+    changed: () => {
+      changedCalls += 1;
+      const currentState = watcher.info().sources[0]?.state;
+      if (parked && currentState === "pending" && statusOnPendingChanged === undefined) {
+        infoStateOnPendingChanged = currentState;
+        statusOnPendingChanged = readFileSync(statusPath, "utf8");
+      }
+    },
+  });
+
+  // Settle initial build into "synced" so hosted-dev-status.json already exists on disk.
+  await watcher.tick();
+  await watcher.tick();
+  assert.equal(watcher.info().sources[0]!.state, "synced");
+  assert.equal(JSON.parse(readFileSync(statusPath, "utf8")).plugins[DEV_ID].state, "synced");
+
+  // Introduce a second build that parks in "pending" and record its signature on the first poll.
+  parked = true;
+  await writeDist(dir, "two");
+  const future = new Date(Date.now() + 5000);
+  await utimes(join(dir, "dist", "resources.json"), future, future);
+  await watcher.tick();
+  assert.equal(watcher.info().sources[0]!.state, "synced");
+
+  // Observe info() concurrently while the settling tick applies and publishes the pending transition.
+  let settled = false;
+  let statusWhenInfoTurnedPending: string | undefined;
+  let changedWhenInfoTurnedPending: number | undefined;
+  const inspect = () => {
+    if (statusWhenInfoTurnedPending === undefined && watcher.info().sources[0]?.state === "pending") {
+      statusWhenInfoTurnedPending = readFileSync(statusPath, "utf8");
+      changedWhenInfoTurnedPending = changedCalls;
+    }
+  };
+  const tickPromise = watcher.tick().finally(() => {
+    inspect();
+    settled = true;
+  });
+  while (!settled) {
+    inspect();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  await tickPromise;
+
+  const finalStatusRaw = await readFile(statusPath, "utf8");
+  assert.equal(infoStateOnPendingChanged, "pending");
+  assert.ok(statusOnPendingChanged, "expected changed() to fire when transitioning to pending");
+  assert.equal(
+    JSON.parse(statusOnPendingChanged!).plugins[DEV_ID].state,
+    "pending",
+    "hosted-dev-status.json must already reflect pending when changed() fires",
+  );
+  assert.ok(statusWhenInfoTurnedPending, "expected info() to report pending before tick() resolved");
+  assert.equal(
+    JSON.parse(statusWhenInfoTurnedPending!).plugins[DEV_ID].state,
+    "pending",
+    "hosted-dev-status.json must already reflect pending as soon as info() reports pending",
+  );
+  assert.equal(
+    changedWhenInfoTurnedPending,
+    changedCalls,
+    "changed() must already have fired when info() begins reporting pending",
+  );
+  assert.equal(
+    finalStatusRaw,
+    statusWhenInfoTurnedPending,
+    "hosted-dev-status.json must not be rewritten after info() reports pending",
+  );
 });

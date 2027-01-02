@@ -180,6 +180,7 @@ export class HostedDevWatcher {
   private idleTicks = 0;
   private lastStatus = "";
   private lastNotices = "";
+  private publishedInfo?: HostedDevInfo;
   constructor(options: HostedDevWatcherOptions) { this.options = options; }
   /** Next poll delay in ms (reflects backoff tier when `pollMs` is not pinned). */
   get nextPollDelayMs(): number {
@@ -221,6 +222,19 @@ export class HostedDevWatcher {
     });
   }
   info(): HostedDevInfo {
+    const base = this.publishedInfo;
+    if (!base) {
+      return {
+        notices: this.options.sources.notices().map(n => ({ level: n.level, ...(n.pluginId ? { pluginId: n.pluginId } : {}), message: n.message })),
+        sources: [],
+      };
+    }
+    return {
+      notices: base.notices.map(n => ({ ...n })),
+      sources: base.sources.map(s => ({ ...s })),
+    };
+  }
+  private snapshotInfo(): HostedDevInfo {
     return {
       notices: this.options.sources.notices().map(n => ({ level: n.level, ...(n.pluginId ? { pluginId: n.pluginId } : {}), message: n.message })),
       sources: [...this.roots].map(([pluginId, r]) => ({ pluginId, root: r.root, state: r.state, ...(r.version ? { version: r.version } : {}), ...(r.code ? { code: r.code } : {}), ...(r.message ? { message: r.message } : {}) })),
@@ -295,16 +309,20 @@ export class HostedDevWatcher {
     return changed;
   }
   private async publish(): Promise<void> {
-    const info = this.info(), notices = JSON.stringify(info);
+    const info = this.snapshotInfo(), notices = JSON.stringify(info);
+    const path = this.options.statusPath;
+    if (path) {
+      const plugins = Object.fromEntries([...this.roots].map(([id, r]) => [id, { root: r.root, state: r.state, version: r.version, message: r.message, code: r.code, at: r.at }]));
+      const body = JSON.stringify({ pid: process.pid, catalog: this.options.sources.catalog.map(p => p.id), plugins, notices: info.notices });
+      if (body !== this.lastStatus) {
+        this.lastStatus = body;
+        const temporary = `${path}.${process.pid}.tmp`;
+        try { await mkdir(dirname(path), { recursive: true }); await writeFile(temporary, JSON.stringify({ ...JSON.parse(body), updatedAt: new Date().toISOString() })); await rename(temporary, path); }
+        catch { /* The status file is a convenience for tooling; never let it affect the host. */ }
+      }
+    }
+    this.publishedInfo = info;
     if (notices !== this.lastNotices) { this.lastNotices = notices; this.options.changed?.(); }
-    const path = this.options.statusPath; if (!path) return;
-    const plugins = Object.fromEntries([...this.roots].map(([id, r]) => [id, { root: r.root, state: r.state, version: r.version, message: r.message, code: r.code, at: r.at }]));
-    const body = JSON.stringify({ pid: process.pid, catalog: this.options.sources.catalog.map(p => p.id), plugins, notices: info.notices });
-    if (body === this.lastStatus) return;
-    this.lastStatus = body;
-    const temporary = `${path}.${process.pid}.tmp`;
-    try { await mkdir(dirname(path), { recursive: true }); await writeFile(temporary, JSON.stringify({ ...JSON.parse(body), updatedAt: new Date().toISOString() })); await rename(temporary, path); }
-    catch { /* The status file is a convenience for tooling; never let it affect the host. */ }
   }
 }
 /** Cheap change detector over package.json and dist/: null while either is absent (mid-build or never built). */
