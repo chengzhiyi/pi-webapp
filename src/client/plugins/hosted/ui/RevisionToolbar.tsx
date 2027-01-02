@@ -1,4 +1,6 @@
+import type { CSSProperties } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { HostedSafeAreaInsets } from "@chengzhiyi/pi-web-protocol";
 import {
   HOSTED_FRAME_REVISION_CHANGED,
   normalizeRevisionEntityId,
@@ -17,6 +19,7 @@ export interface RevisionToolbarProps {
   pluginId: string;
   entityId: string;
   locale: "zh" | "en";
+  safeAreaInsets?: HostedSafeAreaInsets;
   isBusy: () => boolean;
   isDirty: () => boolean;
   flush: () => Promise<void>;
@@ -58,6 +61,7 @@ export function RevisionToolbar({
   pluginId,
   entityId,
   locale,
+  safeAreaInsets,
   isBusy,
   isDirty,
   flush,
@@ -72,6 +76,7 @@ export function RevisionToolbar({
   const [dismissedAiRevId, setDismissedAiRevId] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const fetchSeqRef = useRef(0);
+  const lastReloadedRevIdRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -102,10 +107,25 @@ export function RevisionToolbar({
       const incomingEntity = normalizeRevisionEntityId(detail.entityId) ?? detail.entityId;
       if (incomingEntity !== normalizedEntityId) return;
       void refresh();
+      if (detail.forceReload && detail.revId && lastReloadedRevIdRef.current !== detail.revId) {
+        lastReloadedRevIdRef.current = detail.revId;
+        const adapter = getAdapter();
+        if (adapter) {
+          const payload: HostedFrameRevisionChanged = {
+            entityId: normalizedEntityId,
+            revId: detail.revId,
+            seq: detail.seq,
+            actor: detail.actor,
+            summary: detail.summary,
+            forceReload: true,
+          };
+          void adapter.call(HOSTED_FRAME_REVISION_CHANGED, payload).catch(() => {});
+        }
+      }
     };
     window.addEventListener("pi:hosted-revision-changed", onRevisionChanged);
     return () => window.removeEventListener("pi:hosted-revision-changed", onRevisionChanged);
-  }, [sessionId, pluginId, normalizedEntityId, refresh]);
+  }, [sessionId, pluginId, normalizedEntityId, refresh, getAdapter]);
 
   useEffect(() => {
     if (!open) return;
@@ -180,6 +200,7 @@ export function RevisionToolbar({
         summary: headAfter?.summary || (zh ? `已恢复至 v${targetSeq}` : `Restored to v${targetSeq}`),
         forceReload: true,
       };
+      lastReloadedRevIdRef.current = payload.revId;
 
       const adapter = getAdapter();
       if (adapter) {
@@ -215,8 +236,15 @@ export function RevisionToolbar({
   const undoTarget = data?.supportsRevisions ? data.undoAiTarget : null;
   const showUndoPill = Boolean(undoTarget && dismissedAiRevId !== undoTarget.aiRevId);
 
+  const safeStyle = safeAreaInsets
+    ? ({
+        "--rev-safe-top": `${Math.max(0, Math.round(safeAreaInsets.top || 0))}px`,
+        "--rev-safe-right": `${Math.max(0, Math.round(safeAreaInsets.right || 0))}px`,
+      } as CSSProperties)
+    : undefined;
+
   return (
-    <div ref={rootRef} className={styles.root} data-testid="hosted-revision-toolbar">
+    <div ref={rootRef} className={styles.root} style={safeStyle} data-testid="hosted-revision-toolbar">
       <div className={styles.bar}>
         <button
           type="button"

@@ -55,6 +55,7 @@ interface StoredRevisionEntry extends RevisionMeta {
   compressed: boolean;
   storedBytes: number;
   coalesceKey?: string;
+  coalesceStartedAt?: number;
   externalRefs?: RevisionExternalRef[];
 }
 
@@ -211,16 +212,24 @@ function toPublicMeta(entry: StoredRevisionEntry): RevisionMeta {
 }
 
 /**
- * Computes the 1-click Undo-AI target when HEAD is `"agent"` and at least one prior revision exists.
+ * Computes the 1-click Undo-AI target when HEAD is `"agent"`:
+ * walks backward across the contiguous `"agent"` run at HEAD to find the latest non-agent revision,
+ * falling back to `items[items.length - 2]` when all earlier revisions were also authored by `"agent"`.
  */
 export function computeUndoAiTarget(items: readonly RevisionMeta[]): RevisionUndoAiTarget | null {
   if (items.length < 2) return null;
   const head = items[items.length - 1]!;
   if (head.actor !== "agent") return null;
-  const prev = items[items.length - 2]!;
+  let target = items[items.length - 2]!;
+  for (let i = items.length - 2; i >= 0; i -= 1) {
+    if (items[i]!.actor !== "agent") {
+      target = items[i]!;
+      break;
+    }
+  }
   return {
-    targetRevId: prev.revId,
-    targetSeq: prev.seq,
+    targetRevId: target.revId,
+    targetSeq: target.seq,
     aiRevId: head.revId,
     aiSeq: head.seq,
     aiSummary: head.summary,
@@ -238,6 +247,14 @@ function pruneRevisionStream(
   if (head) protectedIds.add(head.revId);
   const undoTarget = computeUndoAiTarget(stream.items);
   if (undoTarget) protectedIds.add(undoTarget.targetRevId);
+  // Protect the most recent human/import milestone so long AI runs never evict the latest user checkpoint.
+  for (let i = stream.items.length - 1; i >= 0; i -= 1) {
+    const it = stream.items[i]!;
+    if (it.actor === "human" || it.actor === "import") {
+      protectedIds.add(it.revId);
+      break;
+    }
+  }
 
   const uniqueBytes = () => {
     const seen = new Map<string, number>();
@@ -353,6 +370,24 @@ export class HostedRevisionStore {
     }
   }
 
+  private async unlinkBlobIfUnused(pluginId: string, digest: string, compressed: boolean): Promise<void> {
+    const root = this.revRoot(pluginId);
+    const streamsDir = join(root, "streams");
+    const targetKey = `${digest}.${compressed ? "gz" : "bin"}`;
+    const streamFiles = await readdir(streamsDir).catch(() => []);
+    for (const file of streamFiles) {
+      if (!file.endsWith(".json")) continue;
+      const parsed = await readJson<RevisionStreamFile>(join(streamsDir, file), MAX_STREAM_JSON_BYTES).catch(() => null);
+      if (!parsed || !Array.isArray(parsed.items)) continue;
+      for (const entry of parsed.items) {
+        if (`${entry.sha256}.${entry.compressed ? "gz" : "bin"}` === targetKey) {
+          return;
+        }
+      }
+    }
+    await unlink(this.blobPath(pluginId, digest, compressed)).catch(() => {});
+  }
+
   private async gcOrphanBlobs(pluginId: string): Promise<void> {
     const root = this.revRoot(pluginId);
     const streamsDir = join(root, "streams");
@@ -431,9 +466,11 @@ export class HostedRevisionStore {
         && head
         && head.actor === "human"
         && head.coalesceKey === coalesceKey
-        && now - head.createdAt <= this.coalesceWindowMs
+        && now - (head.coalesceStartedAt ?? head.createdAt) <= this.coalesceWindowMs
       ) {
         const replacedDigest = head.sha256;
+        const replacedCompressed = head.compressed;
+        head.coalesceStartedAt = head.coalesceStartedAt ?? head.createdAt;
         head.title = title ?? head.title;
         head.summary = summary;
         head.sourceAction = sourceAction ?? head.sourceAction;
@@ -447,7 +484,14 @@ export class HostedRevisionStore {
         head.externalRefs = encoded.externalRefs;
         head.createdAt = now;
         await atomicJson(filePath, stream);
-        if (replacedDigest !== encoded.digest) await this.gcOrphanBlobs(pluginId);
+        if (replacedDigest !== encoded.digest) {
+          const stillUsedInStream = stream.items.some(
+            it => it.sha256 === replacedDigest && it.compressed === replacedCompressed,
+          );
+          if (!stillUsedInStream) {
+            await this.unlinkBlobIfUnused(pluginId, replacedDigest, replacedCompressed);
+          }
+        }
         return { meta: toPublicMeta(head), deduplicated: false, coalesced: true };
       }
 
@@ -465,7 +509,7 @@ export class HostedRevisionStore {
         ...(sourceAction !== undefined ? { sourceAction } : {}),
         ...(pluginRev !== undefined ? { pluginRev } : {}),
         ...(revertedFromRevId !== undefined ? { revertedFromRevId } : {}),
-        ...(coalesceKey !== undefined ? { coalesceKey } : {}),
+        ...(coalesceKey !== undefined ? { coalesceKey, coalesceStartedAt: now } : {}),
         format: encoded.format,
         encoding: encoded.encoding,
         sha256: encoded.digest,
@@ -578,7 +622,15 @@ export class HostedRevisionStore {
       const stream = await readJson<RevisionStreamFile>(filePath, MAX_STREAM_JSON_BYTES);
       const entry = stream?.items.find(item => item.revId === revId);
       if (!entry) return null;
-      const raw = await readFile(this.blobPath(pluginId, entry.sha256, entry.compressed));
+      let raw: Buffer;
+      try {
+        raw = await readFile(this.blobPath(pluginId, entry.sha256, entry.compressed));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          throw new HostedPluginError("revision_blob_missing", `Revision snapshot blob for ${revId} is missing on disk`, { status: 409 });
+        }
+        throw error;
+      }
       return { ...toPublicMeta(entry), payload: decodeRevisionPayload(entry, raw) };
     });
   }
@@ -587,6 +639,30 @@ export class HostedRevisionStore {
 interface StoredRevertEntry {
   notice: RevisionRevertNotice;
   consumed: boolean;
+}
+
+function normalizeEntityFilter(entityIdOrIds?: string | readonly string[]): Set<string> | null {
+  if (!entityIdOrIds) return null;
+  const rawList = typeof entityIdOrIds === "string" ? [entityIdOrIds] : entityIdOrIds;
+  const set = new Set<string>();
+  for (const raw of rawList) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    set.add(normalizeRevisionEntityId(raw) ?? raw.trim());
+  }
+  return set.size > 0 ? set : null;
+}
+
+function noticeMatchesEntityFilter(notice: RevisionRevertNotice, filter: Set<string> | null): boolean {
+  if (!filter) return true;
+  const primary = normalizeRevisionEntityId(notice.entityId) ?? notice.entityId;
+  if (filter.has(primary)) return true;
+  if (Array.isArray(notice.aliasEntityIds)) {
+    for (const alias of notice.aliasEntityIds) {
+      const normalized = normalizeRevisionEntityId(alias) ?? alias;
+      if (filter.has(normalized)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -620,27 +696,27 @@ export class HostedRevertLedger {
     return out;
   }
 
-  peekForEntity(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[] {
+  peekForEntity(sessionId: string, pluginId: string, entityIdOrIds?: string | readonly string[]): RevisionRevertNotice[] {
     const list = this.bySession.get(sessionId);
     if (!list || list.length === 0) return [];
-    const normalized = entityId ? normalizeRevisionEntityId(entityId) ?? entityId : undefined;
+    const filter = normalizeEntityFilter(entityIdOrIds);
     return list
       .filter(item =>
         !item.consumed
         && item.notice.pluginId === pluginId
-        && (!normalized || item.notice.entityId === normalized))
+        && noticeMatchesEntityFilter(item.notice, filter))
       .map(item => item.notice);
   }
 
-  consumeForEntity(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[] {
+  consumeForEntity(sessionId: string, pluginId: string, entityIdOrIds?: string | readonly string[]): RevisionRevertNotice[] {
     const list = this.bySession.get(sessionId);
     if (!list || list.length === 0) return [];
-    const normalized = entityId ? normalizeRevisionEntityId(entityId) ?? entityId : undefined;
+    const filter = normalizeEntityFilter(entityIdOrIds);
     const out: RevisionRevertNotice[] = [];
     for (const item of list) {
       if (item.consumed) continue;
       if (item.notice.pluginId !== pluginId) continue;
-      if (normalized && item.notice.entityId !== normalized) continue;
+      if (!noticeMatchesEntityFilter(item.notice, filter)) continue;
       item.consumed = true;
       out.push(item.notice);
     }
@@ -652,18 +728,19 @@ export class HostedRevertLedger {
   }
 }
 
-function extractEntityIdFromRecord(rec: Record<string, unknown>, panelAliasPrefix?: string): string | undefined {
+function collectEntityIdsFromRecord(rec: Record<string, unknown>, out: string[], panelAliasPrefix?: string): void {
+  const pushUnique = (id: string | null) => {
+    if (id && !out.includes(id)) out.push(id);
+  };
   for (const key of ["entityId", "contentId", "id"]) {
     const val = rec[key];
     if (typeof val === "string" && val.trim()) {
-      const normalized = normalizeRevisionEntityId(val, panelAliasPrefix);
-      if (normalized) return normalized;
+      pushUnique(normalizeRevisionEntityId(val, panelAliasPrefix));
     }
   }
   const panelId = rec.panelId;
   if (typeof panelId === "string" && panelId.trim()) {
-    const normalized = normalizeRevisionEntityId(panelId, panelAliasPrefix);
-    if (normalized) return normalized;
+    pushUnique(normalizeRevisionEntityId(panelId, panelAliasPrefix));
   }
   const domainEntries: Array<[string, string]> = [];
   for (const [k, v] of Object.entries(rec)) {
@@ -672,29 +749,31 @@ function extractEntityIdFromRecord(rec: Record<string, unknown>, panelAliasPrefi
     }
   }
   if (domainEntries.length === 1) {
-    const normalized = normalizeRevisionEntityId(domainEntries[0]![1], panelAliasPrefix);
-    if (normalized) return normalized;
+    pushUnique(normalizeRevisionEntityId(domainEntries[0]![1], panelAliasPrefix));
   }
   for (const key of ["filePath", "workspacePath", "path"]) {
     const val = rec[key];
     if (typeof val === "string" && val.trim() && !isAbsolute(val.trim())) {
-      const normalized = normalizeRevisionEntityId(`file:${val.trim().replaceAll("\\", "/")}`);
-      if (normalized) return normalized;
+      pushUnique(normalizeRevisionEntityId(`file:${val.trim().replaceAll("\\", "/")}`));
     }
   }
-  return undefined;
 }
 
-/** Plugin-agnostic best-effort extraction of the target entityId from tool input or details. */
-export function extractRevisionEntityId(value: unknown, panelAliasPrefix?: string): string | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+/** Plugin-agnostic best-effort extraction of all candidate entityIds (e.g. domain id AND file:<path>) from tool input or details. */
+export function extractRevisionEntityIds(value: unknown, panelAliasPrefix?: string): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
   const rec = value as Record<string, unknown>;
-  const direct = extractEntityIdFromRecord(rec, panelAliasPrefix);
-  if (direct) return direct;
+  const out: string[] = [];
+  collectEntityIdsFromRecord(rec, out, panelAliasPrefix);
   if (rec.details && typeof rec.details === "object" && !Array.isArray(rec.details)) {
-    return extractEntityIdFromRecord(rec.details as Record<string, unknown>, panelAliasPrefix);
+    collectEntityIdsFromRecord(rec.details as Record<string, unknown>, out, panelAliasPrefix);
   }
-  return undefined;
+  return out;
+}
+
+/** Plugin-agnostic best-effort extraction of the primary target entityId from tool input or details. */
+export function extractRevisionEntityId(value: unknown, panelAliasPrefix?: string): string | undefined {
+  return extractRevisionEntityIds(value, panelAliasPrefix)[0];
 }
 
 function formatRevertLine(notice: RevisionRevertNotice): string {

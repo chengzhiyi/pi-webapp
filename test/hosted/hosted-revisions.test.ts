@@ -15,6 +15,7 @@ import { CapabilityBroker } from "../../src/server/plugins/hosted/capabilities/b
 import { parseDeclarations } from "../../src/server/plugins/hosted/capabilities/declarations.ts";
 import {
   computeUndoAiTarget,
+  extractRevisionEntityIds,
   HostedRevertLedger,
   HostedRevisionStore,
 } from "../../src/server/plugins/hosted/capabilities/revisions.ts";
@@ -597,4 +598,121 @@ test("HTTP revision routes require auth/origin, validate inputs, and parseBridge
   });
   assert.equal(parsed.type, "hosted_revision_changed");
   assert.throws(() => parseBridgeEvent({ type: "hosted_revision_changed", event: { sessionId: "s1" } }));
+});
+
+test("Hardening: contiguous AI undo target, fixed-window coalescing, dual-alias notices, and missing-blob 409", async t => {
+  const root = await mkdtemp(join(tmpdir(), "hosted-revisions-harden-"));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+
+  let clock = 5_000_000;
+  const store = new HostedRevisionStore(root, {
+    now: () => clock,
+    maxRevisionsPerEntity: 4,
+    coalesceWindowMs: 30_000,
+  });
+
+  // 1. Fixed-window coalescing caps burst at 30s from first write (does not slide indefinitely).
+  const h1 = await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "fixed-win",
+    actor: "human",
+    summary: "Edit 1",
+    coalesceKey: "sync:fixed-win",
+    payload: { format: "doc/v1", encoding: "utf8", data: "v1" },
+  });
+  clock += 20_000;
+  const h1b = await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "fixed-win",
+    actor: "human",
+    summary: "Edit 2",
+    coalesceKey: "sync:fixed-win",
+    payload: { format: "doc/v1", encoding: "utf8", data: "v1b" },
+  });
+  assert.equal(h1b.coalesced, true);
+  assert.equal(h1b.meta.seq, h1.meta.seq);
+
+  clock += 20_000; // 40s since burst start -> must NOT coalesce
+  const h2 = await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "fixed-win",
+    actor: "human",
+    summary: "Edit 3",
+    coalesceKey: "sync:fixed-win",
+    payload: { format: "doc/v1", encoding: "utf8", data: "v2" },
+  });
+  assert.equal(h2.coalesced, undefined);
+  assert.equal(h2.meta.seq, 2);
+
+  // 2. Contiguous AI run walks back to latest non-agent revision AND pruning protects that human milestone.
+  await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "ai-run",
+    actor: "human",
+    summary: "Human baseline",
+    payload: { format: "doc/v1", encoding: "utf8", data: "h1" },
+  });
+  for (let i = 1; i <= 4; i += 1) {
+    await store.record(PLUGIN_ID, INVOCATION, {
+      entityId: "ai-run",
+      actor: "agent",
+      summary: `AI pass ${i}`,
+      payload: { format: "doc/v1", encoding: "utf8", data: `ai-${i}` },
+    });
+  }
+  const aiRunList = await store.list(PLUGIN_ID, INVOCATION, { entityId: "ai-run" });
+  assert.equal(aiRunList.undoAiTarget?.targetSeq, 1, "contiguous AI run should undo back to pre-run human baseline");
+  assert.ok(aiRunList.items.some(item => item.seq === 1), "latest human milestone must survive AI-run pruning");
+
+  // 3. All-agent stream (v1 agent -> v2 agent) falls back undoAiTarget to v1.
+  await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "all-ai",
+    actor: "agent",
+    summary: "AI create",
+    payload: { format: "doc/v1", encoding: "utf8", data: "a1" },
+  });
+  await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "all-ai",
+    actor: "agent",
+    summary: "AI patch",
+    payload: { format: "doc/v1", encoding: "utf8", data: "a2" },
+  });
+  const allAiList = await store.list(PLUGIN_ID, INVOCATION, { entityId: "all-ai" });
+  assert.equal(allAiList.undoAiTarget?.targetSeq, 1);
+  assert.equal(allAiList.undoAiTarget?.aiSeq, 2);
+
+  // 4. Dual-alias revert notice matching & multi-ID extraction.
+  const ledger = new HostedRevertLedger();
+  ledger.record("sess-dual", {
+    noticeId: "revn_dual",
+    pluginId: PLUGIN_ID,
+    entityId: "file:notes/spec.md",
+    aliasEntityIds: ["doc-xyz"],
+    revertedFromRevId: "rev_0002_x",
+    revertedFromSeq: 2,
+    revertedFromSummary: "AI rewrote intro",
+    restoredToRevId: "rev_0001_x",
+    restoredToSeq: 1,
+    currentRevId: "rev_0003_x",
+    currentSeq: 3,
+    revertedAt: Date.now(),
+  });
+  assert.deepEqual(
+    extractRevisionEntityIds({ docId: "doc-xyz", path: "notes/spec.md" }),
+    ["doc-xyz", "file:notes/spec.md"],
+  );
+  const matched = ledger.consumeForEntity("sess-dual", PLUGIN_ID, ["doc-xyz"]);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0]!.noticeId, "revn_dual");
+  assert.equal(ledger.consumeForEntity("sess-dual", PLUGIN_ID, "file:notes/spec.md").length, 0);
+
+  // 5. Missing CAS blob returns structured 409 revision_blob_missing instead of raw ENOENT.
+  const missingRec = await store.record(PLUGIN_ID, INVOCATION, {
+    entityId: "missing-blob",
+    actor: "human",
+    summary: "Will lose blob",
+    payload: { format: "doc/v1", encoding: "utf8", data: "lost" },
+  });
+  const blobsDir = join(store.revRoot(PLUGIN_ID), "blobs");
+  await rm(blobsDir, { recursive: true, force: true });
+  await assert.rejects(
+    store.get(PLUGIN_ID, INVOCATION, { entityId: "missing-blob", revId: missingRec.meta.revId }),
+    (err: unknown) => (err as { code?: string; status?: number }).code === "revision_blob_missing" && (err as { status?: number }).status === 409,
+  );
 });

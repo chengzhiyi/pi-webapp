@@ -120,7 +120,7 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
         seq: meta.seq,
         actor: meta.actor,
         summary: meta.summary,
-        forceReload: false,
+        forceReload: meta.actor === "agent",
       });
     },
   });
