@@ -1,7 +1,7 @@
 import type { BridgeEvent } from "../../contracts/bridge-contract.ts";
 import { parseBridgeEvent, UnsupportedStreamEventError } from "../../contracts/bridge-events.ts";
 import type { DiagnosticFields, ErrorCorrelation } from "../../contracts/telemetry.ts";
-import type { CorrelatedResponse } from "../app/telemetry/telemetry-fetch.ts";
+import { isBridgeTransportFailure, type CorrelatedResponse } from "../app/telemetry/telemetry-fetch.ts";
 
 export interface PageLifecycleEvent {
   persisted?: boolean;
@@ -183,7 +183,11 @@ export function startBridgeEventStream(options: BridgeEventStreamOptions): () =>
         options.onBreadcrumb(inPlannedRestartGrace ? "bridge_restarting" : "stream_disconnected", context);
         options.onConnectionChange("disconnected");
         options.onDisconnected();
-        if (!inPlannedRestartGrace) options.onError(cause instanceof Error ? cause.message : options.messages.connectFailed());
+        if (!inPlannedRestartGrace) {
+          options.onError(stage === "stream_read" || stage === "stream_end"
+            ? options.messages.connectionClosed()
+            : isBridgeTransportFailure(cause) || !(cause instanceof Error) ? options.messages.connectFailed() : cause.message);
+        }
       } finally {
         acceptsWorkspaceBootstrap = false;
       }

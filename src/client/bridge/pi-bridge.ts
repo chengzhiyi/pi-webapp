@@ -43,7 +43,7 @@ import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { HttpError } from "./http-error.ts";
 import { applySessionSnapshotPatch } from "../../contracts/session-patch.ts";
-import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
+import { bridgeFetch, bridgeJson, isBridgeTransportFailure } from "../app/telemetry/telemetry-fetch.ts";
 import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
 import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceInput } from "../../contracts/selection-reference.ts";
@@ -429,9 +429,9 @@ export function usePiBridge() {
       },
       messages: {
         invalidToken: () => t("访问令牌无效，请在 Pi 中重新输入 /web。", "Invalid access token. Run /web again in Pi."),
-        connectFailed: () => t("连接 Pi 失败", "Could not connect to Pi"),
+        connectFailed: () => t("无法连接 Pi，正在重试。", "Could not connect to Pi. Retrying…"),
         serviceStopped: () => t("Pi 网页服务已关闭，请在 Pi 中重新输入 /web。", "The Pi web service stopped. Run /web again in Pi."),
-        connectionClosed: () => t("Pi 网页连接已关闭", "The Pi web connection has closed"),
+        connectionClosed: () => t("与 Pi 的连接已中断，正在重连。", "Connection to Pi lost. Reconnecting…"),
       },
     });
     return () => {
@@ -579,7 +579,7 @@ export function usePiBridge() {
       });
       const response = uploaded.response;
       if (response.status === 404) throw new Error(t("当前 Pi 桥接服务仍是旧版。请在 Pi 中输入 /reload，再输入 /web 并打开新地址，然后重试上传。", "The Pi bridge is outdated. Run /reload, then /web in Pi, open the new address, and retry the upload."));
-      return await bridgeJson(uploaded) as AttachmentReceipt;
+      return await bridgeJson(uploaded, signal) as AttachmentReceipt;
     },
     async discardAttachment(id: string): Promise<void> {
       if (!session || connection !== "connected") return;
@@ -601,7 +601,13 @@ export function usePiBridge() {
           ...(selectionRefs?.length ? { selectionRefs } : {}),
         });
       }
-      catch (cause) { setError(cause instanceof Error ? cause.message : t("发送失败", "Send failed")); throw cause; }
+      catch (cause) {
+        setError(isBridgeTransportFailure(cause)
+          ? t("发送结果未确认，请查看会话后再决定是否重发。", "Could not confirm delivery. Check the conversation before sending again.")
+          : cause instanceof Error ? cause.message : t("发送失败", "Send failed"));
+        // Delivery may already have happened. Restore the draft, but never retry the POST here.
+        throw cause;
+      }
     },
     async prepareSelectionRef(
       pluginId: string,
@@ -628,12 +634,16 @@ export function usePiBridge() {
         ref,
       }) as Promise<SelectionRefVerifyResult>;
     },
-    async loadMessageImage(messageId: string, index: number): Promise<Blob> {
+    async loadMessageImage(messageId: string, index: number, signal: AbortSignal): Promise<Blob> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       const url = `/api/image?sessionId=${encodeURIComponent(session.sessionId)}&messageId=${encodeURIComponent(messageId)}&index=${index}`;
-      const result = await bridgeFetch(url, { headers: { Authorization: `Bearer ${token}` } });
-      if (!result.response.ok) await bridgeJson(result);
-      try { return await result.response.blob(); } catch (cause) { reportError(cause, { ...result.correlation, stage: "image_read" }); throw cause; }
+      const result = await bridgeFetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+      if (!result.response.ok) await bridgeJson(result, signal);
+      try { return await result.response.blob(); }
+      catch (cause) {
+        if (!signal.aborted) reportError(cause, { ...result.correlation, route: result.route, stage: "image_read" });
+        throw cause;
+      }
     },
     async stop() {
       if (!session || connection !== "connected") return;

@@ -118,6 +118,29 @@ for (const width of [1440, 390, 320]) test(`agent activity bridges send and firs
     publishStream(null);
     await expect(activity).toBeVisible();
     await expect(elapsed).toHaveAttribute("data-agent-elapsed", "15");
+    const lookupBatch: ViewMessage = { ...message("lookup-batch", ""), blocks: [
+      { kind: "toolCall", text: "{}", toolName: "workspace-lookup", toolCallId: "slow" },
+      { kind: "toolCall", text: "{}", toolName: "read", toolCallId: "fast" },
+    ] };
+    session = { ...session, messages: [...session.messages, lookupBatch] };
+    bridge.publish({ type: "snapshot", session });
+    await expect(activity.getByRole("status")).toHaveText(/^(正在等待 2 个工具结果|Waiting for 2 tool results)$/);
+    const addResult = (id: string) => {
+      session = { ...session, messages: [...session.messages, { ...message(`result-${id}`, "ok", "tool"), toolCallId: id }] };
+      bridge.publish({ type: "snapshot", session });
+    };
+    addResult("fast");
+    await expect(activity.getByRole("status")).toHaveText(/^(正在等待工具结果|Waiting for a tool result)$/);
+    await page.clock.fastForward(65000);
+    await expect(elapsed).toHaveAttribute("data-agent-elapsed", "80");
+    await expectAligned();
+    await page.screenshot({ path: testInfo.outputPath(`agent-tool-wait-${width}.png`) });
+    // A fresh client also sees the pending phase from its transcript snapshot.
+    await page.reload();
+    await expect(activity.getByRole("status")).toHaveText(/^(正在等待工具结果|Waiting for a tool result)$/);
+    addResult("slow");
+    await expect(activity.getByRole("status")).toHaveText(/^(正在分析工具结果|Analyzing tool output)$/);
+
     const reply = "Here is the complete architecture.";
     const visibleReply = page.getByText(reply, { exact: true });
     publishStream(message("stream", reply));
