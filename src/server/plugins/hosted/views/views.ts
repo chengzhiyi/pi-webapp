@@ -57,6 +57,13 @@ export class HostedViewCoordinator {
     }
     return false;
   }
+  /** True when this plugin currently has an open authoring view (workspace/editor/tool) in the given session. */
+  hasOpenSessionView(sessionId: string): boolean {
+    for (const view of this.views.values()) {
+      if (!this.isNonAuthoring(view.kind) && view.scope.sessionId === sessionId) return true;
+    }
+    return false;
+  }
   /** True when a switch barrier or freeze is currently active. */
   get barrierActive(): boolean { return this.switching || this.barrier !== null; }
   /** True when unconfirmed views from a prior barrier await explicit reconciliation. */

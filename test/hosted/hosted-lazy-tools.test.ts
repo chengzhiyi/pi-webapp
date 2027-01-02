@@ -644,3 +644,167 @@ test("integration.handlers.activateTools exposes deferred tools for active plugi
   assert.deepEqual(result, { ok: true, activated: true });
   assert.ok(session.getActiveToolNames().includes("sheet_read"), "activateTools exposes deferred tools in active session");
 });
+
+test("tiered progressive exposure: core-only activation, prompt extension pre-activation, BM25 keyword search, and compaction reclaim", { timeout: 25_000 }, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "hosted-tiered-exposure-"));
+  const prior = process.env.PI_CODING_AGENT_DIR, roots = process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS;
+  process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
+  process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = "";
+
+  const openViews = new Set<string>();
+  const adapter = new HostedAgentAdapter({
+    policy: () => ({ enabled: true, exposure: "deferred" }),
+    namespace: id => id === "sheets"
+      ? { name: "Sheets", description: "Local spreadsheets" }
+      : { name: "Docs", description: "Local markdown docs" },
+    hasOpenView: pluginId => openViews.has(pluginId),
+    fileExtensions: id => id === "sheets"
+      ? { defaultExtensions: [".xlsx", ".pisheet"], allExtensions: [".xlsx", ".pisheet", ".csv"] }
+      : { defaultExtensions: [".pidoc"], allExtensions: [".pidoc", ".md"] },
+    invoke: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
+  });
+
+  const workspaces = new WorkspaceSessions(() => {}, () => undefined, () => false, undefined, undefined, undefined, [], {
+    adapter,
+    scope: (dir, sessionId) => ({ cwd: dir, sessionId, workspaceId: "trusted-workspace" }),
+  });
+
+  try {
+    await workspaces.open(cwd, "new");
+    const session = workspaces.session!;
+    const sessionId = session.sessionManager.getSessionId();
+
+    await adapter.freeze();
+    adapter.change("sheets", [
+      {
+        name: "sheet_read",
+        label: "Read Sheet",
+        description: "Read workbook",
+        action: "read",
+        readonly: true,
+        tier: "core",
+        summary: "Inspect workbook cells and formulas.",
+        keywords: ["spreadsheet", "excel", "表格"],
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      } as never,
+      {
+        name: "sheet_export",
+        label: "Export Sheet",
+        description: "Export workbook to disk",
+        action: "export",
+        readonly: false,
+        tier: "extended",
+        summary: "Export workbook to .xlsx or .csv.",
+        keywords: ["xlsx", "csv", "download", "导出"],
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      } as never,
+    ]);
+    adapter.change("docs", [
+      {
+        name: "doc_read",
+        label: "Read Doc",
+        description: "Read collaborative document",
+        action: "read",
+        readonly: true,
+        tier: "core",
+        keywords: ["markdown", "文档"],
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      } as never,
+    ]);
+    adapter.thaw();
+
+    // 1. View activation loads ONLY core tools, keeping extended tools deferred.
+    openViews.add("sheets");
+    assert.equal(adapter.activatePluginTools(sessionId, "sheets"), true);
+    assert.ok(session.getActiveToolNames().includes("sheet_read"), "core tool activates when view opens");
+    assert.ok(!session.getActiveToolNames().includes("sheet_export"), "extended tool must stay deferred on view activation");
+
+    // 2. Prompt mentioning option extension (.md) does NOT eagerly activate docs;
+    //    prompt mentioning default extension (.xlsx) activates sheets core;
+    //    extended tools remain listed as extra tools and searchable via keyword/extension.
+    const model = session.modelRuntime.getModels("openai")[0]!;
+    await session.modelRuntime.setRuntimeApiKey("openai", "fixture-no-network");
+    await session.setModel(model);
+
+    const observedPrompts: string[] = [];
+    let stage = 0;
+    session.agent.streamFunction = async m => {
+      stage++;
+      observedPrompts.push(session.systemPrompt);
+      const content: AssistantMessage["content"] =
+        stage === 1
+          ? [{ type: "toolCall", id: "ts-ext", name: "tool_search", arguments: { query: "download xlsx" } }]
+          : [{ type: "text", text: "Done." }];
+      const message: AssistantMessage = {
+        role: "assistant",
+        api: m.api,
+        provider: m.provider,
+        model: m.id,
+        timestamp: Date.now(),
+        content,
+        stopReason: stage === 1 ? "toolUse" : "stop",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      };
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: message });
+      stream.push({ type: "done", reason: message.stopReason as "toolUse" | "stop", message });
+      stream.end(message);
+      return stream;
+    };
+
+    await session.prompt("Check README.md and export the workbook");
+    assert.ok(!session.getActiveToolNames().includes("doc_read"), "option-only .md mention must not pre-activate docs");
+    assert.match(observedPrompts[0]!, /extra tools: sheet_export/, "extended tools stay advertised as extra tools");
+    assert.match(observedPrompts[0]!, /表格/, "localized keywords surface in compact hosted_plugins directory");
+    assert.ok(session.getActiveToolNames().includes("sheet_export"), "tool_search must discover extended tool via keywords/extensions");
+
+    // 3. Compaction boundary reclaims closed-view plugins AND transient extended tools while preserving open views' core tools.
+    const runner = (session as unknown as { extensionRunner: { emit(event: unknown): Promise<void> } }).extensionRunner;
+    await runner.emit({ type: "session_compact", compactionEntry: { id: "c1" }, reason: "manual", fromExtension: false });
+    assert.ok(session.getActiveToolNames().includes("sheet_read"), "open view retains core tool after compaction");
+    assert.ok(!session.getActiveToolNames().includes("sheet_export"), "transient extended tool is reclaimed on compaction");
+
+    // Close the sheets view; compaction now reclaims sheet_read too.
+    openViews.delete("sheets");
+    await runner.emit({ type: "session_compact", compactionEntry: { id: "c2" }, reason: "manual", fromExtension: false });
+    assert.ok(!session.getActiveToolNames().includes("sheet_read"), "closed-view plugin tools are reclaimed on compaction");
+
+    // 4. Default file-extension mention in prompt pre-activates core tools before first model call (zero extra roundtrip).
+    stage = 10;
+    const declaredOnFirstTurn: string[][] = [];
+    session.agent.streamFunction = async (m, context) => {
+      const active = new Set<string>();
+      for (const msg of context.messages as Array<{ role: string; toolsAdded?: Array<{ name: string }>; toolsRemoved?: Array<{ name: string }> }>) {
+        if (msg.role !== "system") continue;
+        for (const removed of msg.toolsRemoved ?? []) active.delete(removed.name);
+        for (const added of msg.toolsAdded ?? []) active.add(added.name);
+      }
+      declaredOnFirstTurn.push([...active]);
+      const message: AssistantMessage = {
+        role: "assistant",
+        api: m.api,
+        provider: m.provider,
+        model: m.id,
+        timestamp: Date.now(),
+        content: [{ type: "text", text: "Ready to edit budget.xlsx" }],
+        stopReason: "stop",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      };
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: message });
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+
+    await session.prompt("Please inspect data/budget.xlsx for me");
+    assert.ok(declaredOnFirstTurn[0]!.includes("sheet_read"), "default .xlsx mention pre-activates sheets core tool on turn 1");
+    assert.ok(!declaredOnFirstTurn[0]!.includes("sheet_export"), "pre-activation still keeps extended tools deferred");
+  } finally {
+    adapter.thaw();
+    await workspaces.dispose();
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior;
+    if (roots === undefined) delete process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS; else process.env.PI_WEBAPP_PLUGIN_DEV_ROOTS = roots;
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

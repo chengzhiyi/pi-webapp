@@ -954,10 +954,14 @@ async function main() {
     catch (error) { if (error?.code !== "ENOENT") throw error; throw new Error("还没有后台日志。请先启动后台服务；前台模式的日志直接输出到终端。"); }
     return;
   }
-  if (argument === "doctor") {
-    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log("用法：pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>]"); return; }
+  if (argument === "doctor" || argument === "repair") {
+    const isRepair = argument === "repair";
+    const usage = isRepair
+      ? "用法：pi-webapp repair [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>] [--dry-run] [--json]"
+      : "用法：pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>] [--json] [--fix] [--dry-run]";
+    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) { console.log(usage); return; }
     const { showDoctor } = await import("./lib/launcher-diagnostics.mjs");
-    const passed = await showDoctor({ args: rest, readState: readLauncherState, agentDir, async probePi() {
+    const passed = await showDoctor({ args: rest, defaultFix: isRepair, readState: readLauncherState, agentDir, async probePi() {
       const cli = await locatePiCli();
       return cli ? probeVersion(process.execPath, [cli]) : probeVersion("pi");
     } });
@@ -985,7 +989,7 @@ async function main() {
     }
     return;
   }
-  const usage = "用法：pi-webapp [start] [--port <1–65535>] [--host <127.0.0.1|0.0.0.0>] [--foreground] [--no-open] [Pi 参数]\n      pi-webapp status [--json] | stop [--force] | restart\n      pi-webapp logs [--tail <N>] [--follow]\n      pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>]\n      pi-webapp --version | update [--check]";
+  const usage = "用法：pi-webapp [start] [--port <1–65535>] [--host <127.0.0.1|0.0.0.0>] [--foreground] [--no-open] [Pi 参数]\n      pi-webapp status [--json] | stop [--force] | restart\n      pi-webapp logs [--tail <N>] [--follow]\n      pi-webapp doctor [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>] [--json] [--fix] [--dry-run]\n      pi-webapp repair [--host <127.0.0.1|0.0.0.0>] [--port <1–65535>] [--dry-run] [--json]\n      pi-webapp --version | update [--check]";
   if (argument === "--help" || argument === "-h" || (argument === "start" && rest.length === 1 && ["--help", "-h"].includes(rest[0]))) { console.log(usage); return; }
   if (argument && argument !== "start" && !argument.startsWith("-")) throw new Error(usage);
   await start(argument === "start" || !argument ? rest : [argument, ...rest]);

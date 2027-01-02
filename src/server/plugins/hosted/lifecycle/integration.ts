@@ -97,6 +97,22 @@ export class HostedPluginIntegration {
         const description = entry.description.en?.trim() || entry.description.zh?.trim();
         return description ? { name: entry.name, description } : { name: entry.name };
       },
+      hasOpenView: (id, scope) => this.views.get(id)?.hasOpenSessionView(scope.sessionId) ?? false,
+      fileExtensions: id => {
+        const served = this.manager?.servedManifest(id) as { contribution?: { fileHandlers?: ReadonlyArray<{ extensions: readonly string[]; mode: "default" | "option" }> } } | null;
+        const handlers = this.trusted.get(id)?.contribution.fileHandlers ?? served?.contribution?.fileHandlers;
+        if (!handlers?.length) return undefined;
+        const defaultExtensions: string[] = [];
+        const allExtensions: string[] = [];
+        for (const handler of handlers) {
+          for (const ext of handler.extensions) {
+            const normalized = ext.toLowerCase();
+            if (!allExtensions.includes(normalized)) allExtensions.push(normalized);
+            if (handler.mode === "default" && !defaultExtensions.includes(normalized)) defaultExtensions.push(normalized);
+          }
+        }
+        return allExtensions.length ? { defaultExtensions, allExtensions } : undefined;
+      },
       invoke: async (id, request, signal) => {
         signal?.throwIfAborted();
         this.scope(request.scope.sessionId, request.scope);
