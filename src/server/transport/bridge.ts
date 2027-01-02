@@ -1117,6 +1117,23 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         } catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
         return;
       }
+      if (req.method === "GET" && path === "/api/hosted-plugins/tastes") {
+        try {
+          const sp = new URL(req.url ?? "/", origin).searchParams;
+          const limitRaw = sp.get("limit");
+          const limit = limitRaw !== null && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+          json(res, 200, await hostedApi(host.hosted, path, {
+            ...(sp.has("sessionId") ? { sessionId: sp.get("sessionId") ?? "" } : {}),
+            ...(sp.has("view") ? { view: sp.get("view") ?? "" } : {}),
+            ...(sp.has("plugin") ? { plugin: sp.get("plugin") ?? "" } : {}),
+            ...(sp.has("scope") ? { scope: sp.get("scope") ?? "" } : {}),
+            ...(sp.get("includeCandidates") === "1" || sp.get("includeCandidates") === "true" ? { includeCandidates: true } : {}),
+            ...(sp.get("includeDismissed") === "1" || sp.get("includeDismissed") === "true" ? { includeDismissed: true } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          }));
+        } catch (error) { const result = hostedHttpFailure(error); json(res, result.status, result.body); }
+        return;
+      }
       if (req.method === "POST" && HOSTED_API_PATHS.includes(path)) {
         if (!originMatches) { json(res, 403, { error: "来源不匹配" }); return; }
         if (!req.headers["content-type"]?.startsWith("application/json")) { json(res, 415, { error: "需要 JSON 请求" }); return; }
@@ -1124,7 +1141,7 @@ export async function startBridge(host: BridgeHost, webRoot: string, telemetry =
         try { body = await readJson(req, 2 * 1024 * 1024); }
         catch (error) { json(res, error instanceof Error && error.message === "请求内容过大" ? 413 : 400, {error:"插件请求内容无效或过大"}); return; }
         try {
-          const result = await hostedApi(host.hosted, path, body, { draining: restarting });
+          const result = await hostedApi(host.hosted, path, body, { draining: restarting, method: "POST" });
           if (path === "/api/hosted-plugins/action" && isRecordObject(body) && typeof body.pluginId === "string") {
             const servicePortsHeader = formatServicePortsHeader(host.hosted?.pluginServicePorts?.(body.pluginId));
             if (servicePortsHeader) res.setHeader("X-Pi-Hosted-Service-Ports", servicePortsHeader);

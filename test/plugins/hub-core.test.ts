@@ -24,6 +24,7 @@ import {
   compareSemver,
   DEFAULT_MIN_FALLBACK_BYTES_PER_SEC,
   parsePiLinkVersion,
+  piLinkBinaryName,
   PiLinkProvisioner,
   platformKey,
   UnsupportedPlatformError,
@@ -1150,6 +1151,71 @@ test("provisioner_fails_over_from_slow_trickling_primary_to_fast_mirror", async 
       assert.equal(mirrorHits, 1);
       assert.equal(resolved.version, "0.3.2");
       assert.equal((await execFileAsync(resolved.path, ["--version"])).stdout.trim(), "pi-link 0.3.2");
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+    await rm(hubDir, { recursive: true, force: true });
+  }
+});
+
+test("provisioner_handles_windows_exe_archive_and_cache_path", async () => {
+  assert.equal(piLinkBinaryName("win32"), "pi-link.exe");
+  assert.equal(piLinkBinaryName("darwin"), "pi-link");
+  assert.equal(piLinkBinaryName("linux"), "pi-link");
+
+  const fixtureDir = await makeTempDir("pi-hub-win-fixture-");
+  const hubDir = await makeTempDir("pi-hub-win-cache-");
+  try {
+    const exeSource = join(fixtureDir, "pi-link.exe");
+    const archivePath = join(fixtureDir, "pi-link-win32-x64.tar.gz");
+    await writeFile(exeSource, "MZ-fake-windows-pe-binary", "utf8");
+    await execFileAsync("tar", ["-czf", archivePath, "-C", fixtureDir, "pi-link.exe"]);
+    const archiveBytes = await readFile(archivePath);
+    const sha256 = createHash("sha256").update(archiveBytes).digest("hex");
+
+    const server = await startServer((req, res) => {
+      if (req.url === "/manifest.json") {
+        sendJson(res, 200, {
+          version: "0.3.6",
+          platforms: {
+            "win32-x64": {
+              url: `${server.url}/pi-link-win32-x64.tar.gz`,
+              sha256,
+              size: archiveBytes.length,
+            },
+          },
+        });
+        return;
+      }
+      if (req.url === "/pi-link-win32-x64.tar.gz") {
+        res.writeHead(200, {
+          "content-type": "application/gzip",
+          "content-length": archiveBytes.length,
+        });
+        res.end(archiveBytes);
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    try {
+      const provisioner = new PiLinkProvisioner({
+        hubDir,
+        env: {},
+        platform: "win32",
+        arch: "x64",
+      });
+      const resolved = await provisioner.ensureBinary(`${server.url}/manifest.json`);
+      assert.equal(resolved.path, join(hubDir, "bin", "pi-link.exe"));
+      assert.equal(resolved.source, "cache");
+      assert.equal(resolved.version, "0.3.6");
+      assert.deepEqual(await readdir(join(hubDir, "bin")), ["pi-link.exe"]);
+      assert.equal(await readFile(resolved.path, "utf8"), "MZ-fake-windows-pe-binary");
+
+      const cached = await provisioner.resolveExistingBinary();
+      assert.equal(cached?.path, join(hubDir, "bin", "pi-link.exe"));
     } finally {
       await server.close();
     }

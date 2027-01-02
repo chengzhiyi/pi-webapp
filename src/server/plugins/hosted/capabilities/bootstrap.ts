@@ -14,6 +14,7 @@ import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
 import { SessionActivityBus } from "./session-activity.ts";
 import { VoiceBrokerService, type VoiceModelRuntimeAuth } from "./voice.ts";
 import { HostedRevertLedger, HostedRevisionStore } from "./revisions.ts";
+import { HostedTasteStore } from "./taste-store.ts";
 import type { HostedRevisionChangedEvent } from "#contracts/revisions.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
@@ -66,6 +67,7 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
   voiceBroker: VoiceBrokerService;
   revisions: HostedRevisionStore;
   revertLedger: HostedRevertLedger;
+  tasteStore: HostedTasteStore;
 } {
   const approvals = new ExecuteApprovals({ describe: wiring.sessionTitle, changed: wiring.changed });
   const need = () => { const s = wiring.sessions(); if (!s) throw Object.assign(new Error("Workspace sessions are not available yet"), { code: "sessions_unavailable", status: 503 }); return s; };
@@ -105,9 +107,11 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     },
   });
   const sessionActivity = new SessionActivityBus();
+  const tasteStore = new HostedTasteStore();
   const revisions = new HostedRevisionStore(join(wiring.root, "data"), {
     onRecorded: ({ pluginId, scope, meta, deduplicated }) => {
       if (deduplicated || meta.actor === "revert") return;
+      void tasteStore.observeRevision({ workspaceId: scope.workspaceId, cwd: scope.cwd, pluginId, meta }).catch(() => {});
       wiring.onRevisionChanged?.({
         sessionId: scope.sessionId,
         pluginId,
@@ -137,6 +141,7 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     voiceBroker,
     revisions,
     revertLedger,
+    tasteStore,
     capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
       assets,
       workflowJobs,

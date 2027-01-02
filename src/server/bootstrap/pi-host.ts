@@ -747,6 +747,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       capabilities: hostedCaps.capabilities,
       revisions: hostedCaps.revisions,
       revertLedger: hostedCaps.revertLedger,
+      tasteStore: hostedCaps.tasteStore,
       onRevisionChanged: event => shared.bridge?.publish({ type: "hosted_revision_changed", event }),
       scheduledScope: hostedCaps.scheduledScope,
       approvals: hostedCaps.approvals,
