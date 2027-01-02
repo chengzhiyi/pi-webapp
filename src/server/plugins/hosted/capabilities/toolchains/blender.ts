@@ -44,7 +44,10 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[], what: st
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const ENGINES = ["cycles", "eevee"] as const;
 const DEVICES = ["auto", "metal", "cuda", "optix", "hip", "cpu"] as const;
+const OUTPUT_MODES = ["mp4", "frames"] as const;
+const HEX_SHA256 = /^[0-9a-f]{64}$/i;
 const EPHEMERAL_JOB_PAYLOAD = /^(?:[^/]+\/)*_pi3d_render_job_[a-zA-Z0-9_-]+\.json$/;
+const EPHEMERAL_CHUNK_PAYLOAD = /^(?:[^/]+\/)*_pi3d_render_chunk_[a-zA-Z0-9_-]+\.json$/;
 const EPHEMERAL_FORGE_SPEC = /^(?:[^/]+\/)*_pi3d_forge_spec_[a-zA-Z0-9_-]+\.json$/;
 const EPHEMERAL_LOOK_IMAGE = /^(?:[^/]+\/)*_pi3d_look_[a-zA-Z0-9_-]+\.png$/;
 
@@ -52,6 +55,9 @@ function ephemeralCleanupPaths(i: Record<string, unknown>, includeLookOutput: bo
   const paths: string[] = [];
   if (typeof i.scene === "string" && EPHEMERAL_JOB_PAYLOAD.test(i.scene)) {
     paths.push(i.scene);
+  }
+  if (typeof i.chunk === "string" && EPHEMERAL_CHUNK_PAYLOAD.test(i.chunk)) {
+    paths.push(i.chunk);
   }
   if (typeof i.spec === "string" && EPHEMERAL_FORGE_SPEC.test(i.spec)) {
     paths.push(i.spec);
@@ -217,15 +223,21 @@ export const BLENDER: ToolchainDefinition = {
         const width = i.width === undefined ? 1920 : int(i.width, 160, 3840, "width");
         const height = i.height === undefined ? 1080 : int(i.height, 120, 2160, "height");
         const fps = i.fps === undefined ? 24 : int(i.fps, 1, 120, "fps");
-        const startTime = i.startTime === undefined ? 0 : num(i.startTime, 0, 3600, "startTime");
-        const endTime = i.endTime === undefined ? 4 : num(i.endTime, 0, 3600, "endTime");
-        if (endTime < startTime) return bad("endTime must be >= startTime");
-        if ((endTime - startTime) * fps > 7200) return bad("Sequence exceeds maximum frame budget (7200 frames)");
+        const hasFrameRange = i.firstFrame !== undefined || i.endExclusive !== undefined;
+        const hasTimeRange = i.startTime !== undefined || i.endTime !== undefined;
+        if (hasFrameRange && hasTimeRange) {
+          return bad("Cannot specify both frameRange (firstFrame/endExclusive) and time range (startTime/endTime)");
+        }
+        const outputMode = i.outputMode === undefined ? undefined : oneOf(i.outputMode, OUTPUT_MODES, "outputMode");
+        if (outputMode === "frames" && i.mp4Output !== undefined && i.mp4Output !== "") {
+          return bad("mp4Output cannot be set when outputMode is frames");
+        }
         const samples = i.samples === undefined ? 32 : int(i.samples, 1, 512, "samples");
         const device = i.device === undefined ? "auto" : oneOf(i.device, DEVICES, "device");
         const denoise = i.denoise !== false;
         const resume = i.resume === true;
         const transparent = i.transparent === true;
+        const probeOnly = i.probeOnly === true;
         const argv = [
           "--background",
           "--factory-startup",
@@ -249,10 +261,6 @@ export const BLENDER: ToolchainDefinition = {
           String(height),
           "--fps",
           String(fps),
-          "--start-time",
-          String(startTime),
-          "--end-time",
-          String(endTime),
           "--samples",
           String(samples),
           "--device",
@@ -260,6 +268,33 @@ export const BLENDER: ToolchainDefinition = {
           "--denoise",
           denoise ? "1" : "0",
         ];
+        if (hasFrameRange) {
+          const firstFrame = int(i.firstFrame, 0, 1_000_000, "firstFrame");
+          const endExclusive = int(i.endExclusive, 1, 1_000_001, "endExclusive");
+          if (endExclusive <= firstFrame) return bad("endExclusive must be > firstFrame");
+          if (endExclusive - firstFrame > 7200) return bad("Sequence chunk exceeds maximum frame budget (7200 frames)");
+          argv.push("--first-frame", String(firstFrame), "--end-exclusive", String(endExclusive));
+        } else {
+          const startTime = i.startTime === undefined ? 0 : num(i.startTime, 0, 3600, "startTime");
+          const endTime = i.endTime === undefined ? 4 : num(i.endTime, 0, 3600, "endTime");
+          if (endTime < startTime) return bad("endTime must be >= startTime");
+          if ((endTime - startTime) * fps > 7200) return bad("Sequence exceeds maximum frame budget (7200 frames)");
+          argv.push("--start-time", String(startTime), "--end-time", String(endTime));
+        }
+        if (outputMode !== undefined) argv.push("--output-mode", outputMode);
+        if (i.chunk !== undefined && i.chunk !== "") {
+          argv.push("--chunk", relPath(i.chunk, "chunk", /\.json$/i));
+        }
+        if (i.renderKey !== undefined && i.renderKey !== "") {
+          if (typeof i.renderKey !== "string" || !HEX_SHA256.test(i.renderKey)) {
+            return bad("Invalid renderKey: expected 64-char hex sha256");
+          }
+          argv.push("--render-key", i.renderKey.toLowerCase());
+        }
+        if (i.manifestOutput !== undefined && i.manifestOutput !== "") {
+          argv.push("--manifest-output", relPath(i.manifestOutput, "manifestOutput", /\.json$/i));
+        }
+        if (probeOnly) argv.push("--probe-only", "1");
         if (resume) argv.push("--resume", "1");
         if (transparent) argv.push("--transparent", "1");
         if (i.mp4Output !== undefined && i.mp4Output !== "") {

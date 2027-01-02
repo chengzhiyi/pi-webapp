@@ -85,16 +85,23 @@ if (mode === "frame") {
 if (mode === "sequence") {
   const outDir = getArg("--output-dir");
   const mp4 = getArg("--mp4-output");
+  const manifestOut = getArg("--manifest-output");
   fs.mkdirSync(outDir, { recursive: true });
   const framePath = path.join(outDir, "frame_0001.png");
   fs.writeFileSync(framePath, Buffer.from(${JSON.stringify(PNG.toString("base64"))}, "base64"));
   console.log("PI3D_PROGRESS frame 1/2 (50%)");
   console.log("PI3D_OUTPUT_IMAGE " + framePath);
+  if (manifestOut) {
+    fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
+    fs.writeFileSync(manifestOut, JSON.stringify({ schema: "pi-frame-sequence/v1", state: "complete" }));
+    console.log("PI3D_OUTPUT_FILE " + manifestOut);
+  }
   if (mp4) {
     fs.mkdirSync(path.dirname(mp4), { recursive: true });
     fs.writeFileSync(mp4, Buffer.from("fake-mp4"));
     console.log("PI3D_OUTPUT_FILE " + mp4);
   }
+  console.log("ARGV_JSON " + JSON.stringify({ pre, post }));
   process.exit(0);
 }
 console.error("Unexpected invocation: " + JSON.stringify(argv));
@@ -630,4 +637,108 @@ test("older verified package missing newly reviewed forge script still runs rend
     ),
     (e: { code?: string }) => e.code === "capability_denied",
   );
+});
+
+test("blender render_sequence supports chunked frameRange, outputMode=frames, static-vs-chunk cleanup, and pi-3d workflowJobs", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "blender-chunk-seq-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, "ws");
+  await mkdir(join(workspace, "scenes"), { recursive: true });
+
+  const policy: JobsPolicy = {
+    toolchain: "blender",
+    commands: ["probe", "render_sequence"],
+    services: [],
+    scripts: { render: "dist/blender-bridge.py" },
+  };
+  const pkgRoot = join(root, "pkg");
+  const pkg = await makeVerifiedPackage(pkgRoot, "# verified blender bridge\n");
+  const okBin = await makeFakeBlender(join(root, "bin-ok"), "Blender 5.3.1\n");
+  const runner = new HostedJobRunner({
+    root: join(root, "tc-ok"),
+    policy: id => (id === PLUGIN ? policy : undefined),
+    systemBinaries: { blender: okBin },
+  });
+  t.after(() => runner.dispose());
+
+  // Static scene persists across chunks while ephemeral chunk payload is cleaned up
+  const staticScene = join(workspace, "scenes", "_pi3d_static_scene_abc123.json");
+  const chunkPayload = join(workspace, "scenes", "_pi3d_render_chunk_c001.json");
+  await writeFile(staticScene, "{}", "utf8");
+  await writeFile(chunkPayload, "{}", "utf8");
+  const renderKey = "a".repeat(64);
+  const view = (await runner.call(
+    PLUGIN,
+    scopeOf(workspace),
+    "jobs.start",
+    {
+      command: "render_sequence",
+      args: {
+        scene: "scenes/_pi3d_static_scene_abc123.json",
+        chunk: "scenes/_pi3d_render_chunk_c001.json",
+        outputDir: "scenes/renders/shot01",
+        outputMode: "frames",
+        firstFrame: 48,
+        endExclusive: 96,
+        fps: 24,
+        renderKey,
+        manifestOutput: "scenes/renders/shot01/manifest.json",
+        probeOnly: true,
+        engine: "cycles",
+      },
+      waitMs: 10_000,
+    },
+    pkg,
+  )) as JobView;
+
+  assert.equal(view.state, "done", view.output);
+  assert.equal(await pathExists(staticScene), true, "shared static scene JSON must NOT be deleted by chunk cleanup");
+  assert.equal(await pathExists(chunkPayload), false, "ephemeral chunk descriptor JSON must be cleaned up");
+  assert.deepEqual(view.files, ["scenes/renders/shot01/manifest.json"]);
+  const argvLine = view.output.split("\n").find(l => l.startsWith("ARGV_JSON "));
+  assert.ok(argvLine);
+  const parsed = JSON.parse(argvLine!.slice("ARGV_JSON ".length)) as { post: string[] };
+  assert.ok(parsed.post.includes("--first-frame") && parsed.post.includes("48"));
+  assert.ok(parsed.post.includes("--end-exclusive") && parsed.post.includes("96"));
+  assert.ok(parsed.post.includes("--output-mode") && parsed.post.includes("frames"));
+  assert.ok(parsed.post.includes("--chunk") && parsed.post.includes("scenes/_pi3d_render_chunk_c001.json"));
+  assert.ok(parsed.post.includes("--render-key") && parsed.post.includes(renderKey));
+  assert.ok(parsed.post.includes("--manifest-output") && parsed.post.includes("scenes/renders/shot01/manifest.json"));
+  assert.ok(parsed.post.includes("--probe-only") && parsed.post.includes("1"));
+  assert.ok(!parsed.post.includes("--start-time"));
+  assert.ok(!parsed.post.includes("--end-time"));
+
+  // Reject conflicting/invalid frameRange, outputMode, chunk, renderKey, manifestOutput
+  for (const badArgs of [
+    // Mixing frameRange and time range
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 0, endExclusive: 12, startTime: 0 },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 0, endExclusive: 12, endTime: 1 },
+    // Empty/inverted or incomplete frameRange
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 12, endExclusive: 12 },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 12, endExclusive: 10 },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 0 },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 0, endExclusive: 7201 },
+    // outputMode=frames with mp4Output
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", firstFrame: 0, endExclusive: 12, outputMode: "frames", mp4Output: "scenes/out.mp4" },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", outputMode: "invalid" },
+    // Unsafe paths / bad renderKey
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", chunk: "../escape.json" },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", chunk: "scenes/chunk.py" },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", manifestOutput: "../escape.json" },
+    { scene: "scenes/a.pi3d", outputDir: "scenes/out", renderKey: "not-a-sha256" },
+  ]) {
+    await assert.rejects(
+      runner.call(PLUGIN, scopeOf(workspace), "jobs.start", { command: "render_sequence", args: badArgs, waitMs: 5000 }, pkg),
+      (e: { code?: string }) => e.code === "invalid_input",
+      JSON.stringify(badArgs),
+    );
+  }
+
+  // Official catalog declares workflowJobs for pi-3d long-running sequence orchestration
+  const entry = OFFICIAL_ENTRIES.find(e => e.id === PLUGIN);
+  assert.ok(entry?.policy.workflowJobs);
+  assert.ok(entry!.policy.workflowJobs!.actions.includes("render_offline"));
+  assert.ok(entry!.policy.workflowJobs!.actions.includes("render_sequence"));
+  assert.equal(entry!.policy.workflowJobs!.statusAction, "render_job_status");
+  assert.equal(entry!.policy.workflowJobs!.cancelAction, "render_cancel");
 });

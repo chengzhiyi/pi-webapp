@@ -106,6 +106,13 @@ test("official policies keep their reviewed capabilities and design launcher met
         forge: "dist/blender-forge.py",
       },
     },
+    workflowJobs: {
+      actions: ["render_offline", "render_sequence"],
+      statusAction: "render_job_status",
+      cancelAction: "render_cancel",
+      maxRunMs: 7_200_000,
+      heartbeatTimeoutMs: 120_000,
+    },
     workspace: {
       files: [
         { extension: ".pi3d", binary: false, maxBytes: 4 * 1024 * 1024, createDirectory: "scenes" },
