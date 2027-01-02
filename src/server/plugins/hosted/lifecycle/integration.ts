@@ -4,7 +4,21 @@ import { join } from "node:path";
 import { HOSTED_DECLARATIVE_RENDER_ACTION, isDeclarativeFrontend, type HostedPluginManifest, type HostedScope, type HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
 import type { ExternalPluginInspection, HostedActionInput, HostedManageInput, HostedPluginCard, HostedPluginCatalog, HostedViewInput } from "#contracts/hosted-plugins.ts";
 import { SELECTION_REF_CAPABILITY } from "#contracts/selection-reference.ts";
+import {
+  HOSTED_REVISION_CAPABILITY,
+  HOSTED_REVISION_RESTORE_ACTION,
+  normalizeRevisionEntityId,
+  REVISION_LIMITS,
+  type HostedRevisionChangedEvent,
+  type HostedRevisionListResponse,
+  type HostedRevisionRestoreApiInput,
+  type HostedRevisionRestoreApiResponse,
+  type HostedRevisionRestoreResult,
+  type RevisionRevertNotice,
+  type RevisionScope,
+} from "#contracts/revisions.ts";
 import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
+import { HostedRevertLedger, HostedRevisionStore } from "../capabilities/revisions.ts";
 import { HostedAgentAdapter, type HostedAgentPolicy } from "../runtime/agent-adapter.ts";
 import { HostedPluginManager, type HostedManagerOptions, type RestartDrainMode } from "./manager.ts";
 export type { RestartDrainMode };
@@ -42,12 +56,20 @@ export interface HostedIntegrationOptions extends Omit<HostedManagerOptions, "ho
   /** Developer status file (read by `pnpm dev` in plugin workspaces). */
   devStatusPath?: string;
   devPollMs?: number;
+  /** Shared revision store (defaults to `<root>/data/<sha256(pluginId)>/revisions/`). */
+  revisions?: HostedRevisionStore;
+  /** Shared revert ledger tracking user canvas reverts for Agent notifications. */
+  revertLedger?: HostedRevertLedger;
+  /** Listener notified on host-initiated revision restore or plugin-recorded revision changes. */
+  onRevisionChanged?(event: HostedRevisionChangedEvent): void;
 }
 /** One process-wide management queue and Agent barrier for ALL hosted plugins. */
 export class HostedPluginIntegration {
   readonly manager: HostedPluginManager;
   readonly adapter: HostedAgentAdapter;
   readonly handlers: HostedBridgeHandlers;
+  readonly revisions: HostedRevisionStore;
+  readonly revertLedger: HostedRevertLedger;
   private readonly views = new Map<string, HostedViewCoordinator>();
   private readonly documents = new Map<string, { mode: "iframe" | "declarative"; document?: string; controller?: string; secrets: string[] }>();
   private readonly externalRegistry: ExternalPluginRegistry;
@@ -69,6 +91,22 @@ export class HostedPluginIntegration {
   constructor(options: HostedIntegrationOptions) {
     this.options = options;
     this.trusted = new Map(options.policies ?? DEFAULT_POLICIES);
+    this.revisions = options.revisions ?? options.capabilities?.revisions ?? new HostedRevisionStore(join(options.root, "data"), {
+      onRecorded: ({ pluginId, scope, meta, deduplicated }) => {
+        if (deduplicated || meta.actor === "revert") return;
+        options.onRevisionChanged?.({
+          sessionId: scope.sessionId,
+          pluginId,
+          entityId: meta.entityId,
+          revId: meta.revId,
+          seq: meta.seq,
+          actor: meta.actor,
+          summary: meta.summary,
+          forceReload: false,
+        });
+      },
+    });
+    this.revertLedger = options.revertLedger ?? new HostedRevertLedger();
     this.externalRegistry = new ExternalPluginRegistry(options.root);
     this.discovery = new CommunityPluginDiscovery({
       root: options.root,
@@ -113,6 +151,10 @@ export class HostedPluginIntegration {
         }
         return allExtensions.length ? { defaultExtensions, allExtensions } : undefined;
       },
+      consumeRevertNoticesForPrompt: sessionId => this.revertLedger.consumeForPrompt(sessionId),
+      peekRevertNoticesForEntity: (sessionId, pluginId, entityId) => this.revertLedger.peekForEntity(sessionId, pluginId, entityId),
+      consumeRevertNoticesForEntity: (sessionId, pluginId, entityId) => this.revertLedger.consumeForEntity(sessionId, pluginId, entityId),
+      panelAliasPrefix: pluginId => this.trusted.get(pluginId)?.contribution.panelAlias.prefix,
       invoke: async (id, request, signal) => {
         signal?.throwIfAborted();
         this.scope(request.scope.sessionId, request.scope);
@@ -123,6 +165,7 @@ export class HostedPluginIntegration {
       },
     });
     this.manager = new HostedPluginManager({ ...options,
+      ...(options.capabilities ? { capabilities: { ...options.capabilities, revisions: options.capabilities.revisions ?? this.revisions } } : {}),
       workspaceRules: id => workspaceRulesFor(this.trusted, id),
       invokeTimeoutMs: id => invokeTimeoutFor(this.trusted, id),
       onBackgroundChange: () => options.changed?.(),
@@ -224,6 +267,8 @@ export class HostedPluginIntegration {
         return { ok: true as const, activated };
       },
       action: (input, options) => this.action(input, options?.checkpointOnly),
+      revisionsList: input => this.listRevisions(input),
+      revisionsRestore: input => this.restoreRevision(input),
       views: async body => {
         if (body.operation === "list-pending") {
           if (typeof body.pluginId !== "string") throw new HostedPluginError("invalid_input", "Invalid plugin identity", { status: 400 });
@@ -641,6 +686,7 @@ export class HostedPluginIntegration {
       const overlay = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(UI_OVERLAY_CAPABILITY) && doc.document);
       const sessionEvents = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(SESSION_EVENTS_CAPABILITY));
       const voiceBroker = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(VOICE_BROKER_CAPABILITY));
+      const supportsRevisions = Boolean(activeReady && !this.recovery.has(p.id) && manifestCaps.includes(HOSTED_REVISION_CAPABILITY));
       const downloads = p.downloads ?? policy?.downloads;
       const recoveryMeta = p.recovery ?? policy?.recovery;
       const viewCoord = this.views.get(p.id);
@@ -683,6 +729,7 @@ export class HostedPluginIntegration {
           ...(overlay ? { overlay: true } : {}),
           ...(sessionEvents ? { sessionEvents: true } : {}),
           ...(voiceBroker ? { voiceBroker: true } : {}),
+          ...(supportsRevisions ? { supportsRevisions: true } : {}),
         } : {}),
       };
     }), ...(this.options.approvals?.pending().length ? { approvals: this.options.approvals.pending() } : {}) };
@@ -804,12 +851,169 @@ export class HostedPluginIntegration {
     return this.inventory();
     } finally { if (download && this.downloads.get(input.pluginId) === download) this.downloads.delete(input.pluginId); }
   }
+  private pluginSupportsRevisions(pluginId: string): boolean {
+    if (this.recovery.has(pluginId)) return false;
+    const manifest = this.manager.servedManifest(pluginId) as { capabilities?: unknown } | null;
+    if (!manifest || !Array.isArray(manifest.capabilities)) return false;
+    return manifest.capabilities.includes(HOSTED_REVISION_CAPABILITY);
+  }
+  async listRevisions(input: {
+    sessionId: string;
+    pluginId: string;
+    entityId: string;
+    scope?: RevisionScope;
+    limit?: number;
+    beforeSeq?: number;
+  }): Promise<HostedRevisionListResponse> {
+    const scope = this.scope(input.sessionId);
+    const policy = this.trusted.get(input.pluginId);
+    const entityId = normalizeRevisionEntityId(input.entityId, policy?.contribution.panelAlias.prefix);
+    if (!entityId) throw new HostedPluginError("invalid_input", "Invalid revision entityId", { status: 400 });
+    const live = this.manager.tools.find(tool => tool.pluginId === input.pluginId);
+    if (!live || !this.pluginSupportsRevisions(input.pluginId)) {
+      return {
+        entityId,
+        headRevId: null,
+        headSeq: 0,
+        undoAiTarget: null,
+        items: [],
+        hasMore: false,
+        supportsRevisions: false,
+        pluginId: input.pluginId,
+      };
+    }
+    const list = await this.revisions.listForScope(
+      input.pluginId,
+      scope,
+      {
+        entityId,
+        ...(input.scope ? { scope: input.scope } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        ...(input.beforeSeq !== undefined ? { beforeSeq: input.beforeSeq } : {}),
+      },
+      { autoFallbackScope: true },
+    );
+    return { ...list, supportsRevisions: true, pluginId: input.pluginId };
+  }
+  async restoreRevision(input: HostedRevisionRestoreApiInput): Promise<HostedRevisionRestoreApiResponse> {
+    const scope = this.scope(input.sessionId);
+    if (this.adapter.isFrozen) {
+      throw new HostedPluginError("plugin_unavailable", "Hosted plugin is switching; retry restore after switch completes", { status: 409 });
+    }
+    if (this.recovery.has(input.pluginId)) {
+      throw new HostedPluginError("plugin_unavailable", "Plugin publication recovery required", { status: 503 });
+    }
+    const live = this.manager.tools.find(tool => tool.pluginId === input.pluginId);
+    if (!live) {
+      throw new HostedPluginError("plugin_unavailable", `Plugin ${input.pluginId} is not active`, { status: 409 });
+    }
+    if (!this.pluginSupportsRevisions(input.pluginId)) {
+      throw new HostedPluginError("capability_denied", "Plugin does not declare revisions capability", { status: 400 });
+    }
+    const policy = this.trusted.get(input.pluginId);
+    const entityId = normalizeRevisionEntityId(input.entityId, policy?.contribution.panelAlias.prefix);
+    if (!entityId) throw new HostedPluginError("invalid_input", "Invalid revision entityId", { status: 400 });
+    const reason = typeof input.reason === "string" && input.reason.trim()
+      ? input.reason.trim().slice(0, REVISION_LIMITS.maxReasonLength)
+      : undefined;
+
+    const beforeList = await this.revisions.listForScope(
+      input.pluginId,
+      scope,
+      {
+        entityId,
+        ...(input.scope ? { scope: input.scope } : {}),
+        limit: REVISION_LIMITS.maxListLimit,
+      },
+      { autoFallbackScope: true },
+    );
+    const headBefore = beforeList.items[0];
+    const targetMeta = beforeList.items.find(item => item.revId === input.targetRevId);
+    const effectiveScope = input.scope ?? targetMeta?.scope ?? headBefore?.scope;
+
+    const rawResult = await this.manager.invoke(input.pluginId, live.generation, {
+      requestId: randomUUID(),
+      scope,
+      kind: "action",
+      action: HOSTED_REVISION_RESTORE_ACTION,
+      input: {
+        entityId,
+        ...(effectiveScope ? { scope: effectiveScope } : {}),
+        targetRevId: input.targetRevId,
+        ...(targetMeta ? { targetSeq: targetMeta.seq } : {}),
+        ...(reason ? { reason } : {}),
+      },
+    });
+
+    const restore = (rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+      ? rawResult
+      : {
+        entityId,
+        restoredToRevId: input.targetRevId,
+        restoredToSeq: targetMeta?.seq ?? 0,
+        newRevId: "",
+        newSeq: (headBefore?.seq ?? 0) + 1,
+      }) as HostedRevisionRestoreResult;
+
+    const afterList = await this.revisions.listForScope(
+      input.pluginId,
+      scope,
+      {
+        entityId,
+        ...(effectiveScope ? { scope: effectiveScope } : {}),
+      },
+      { autoFallbackScope: true },
+    );
+    const headAfter = afterList.items[0];
+    const catalogEntry = this.manager.installer.catalog.find(item => item.id === input.pluginId);
+
+    let notice: RevisionRevertNotice | undefined;
+    if (headBefore && headBefore.revId !== input.targetRevId) {
+      notice = {
+        noticeId: `revn_${randomUUID().slice(0, 10)}`,
+        pluginId: input.pluginId,
+        ...(catalogEntry?.name ? { alias: catalogEntry.name } : {}),
+        entityId,
+        ...(restore.title || targetMeta?.title || headBefore.title
+          ? { title: restore.title || targetMeta?.title || headBefore.title }
+          : {}),
+        revertedFromRevId: headBefore.revId,
+        revertedFromSeq: headBefore.seq,
+        revertedFromSummary: headBefore.summary,
+        restoredToRevId: input.targetRevId,
+        restoredToSeq: targetMeta?.seq ?? restore.restoredToSeq ?? 0,
+        currentRevId: restore.newRevId || headAfter?.revId || input.targetRevId,
+        currentSeq: restore.newSeq || headAfter?.seq || 0,
+        ...(reason ? { userReason: reason } : {}),
+        revertedAt: Date.now(),
+      };
+      this.revertLedger.record(scope.sessionId, notice);
+    }
+
+    this.options.onRevisionChanged?.({
+      sessionId: scope.sessionId,
+      pluginId: input.pluginId,
+      entityId,
+      revId: restore.newRevId || headAfter?.revId || input.targetRevId,
+      seq: restore.newSeq || headAfter?.seq || 0,
+      actor: "revert",
+      summary: headAfter?.summary || `Reverted to v${targetMeta?.seq ?? restore.restoredToSeq ?? "?"}`,
+      forceReload: true,
+    });
+
+    return {
+      restore,
+      ...(notice ? { notice } : {}),
+      revisions: afterList,
+    };
+  }
   private async action(input: HostedActionInput, checkpointOnly = false): Promise<unknown> {
     const scope = this.scope(input.sessionId);
     const policy = this.trusted.get(input.pluginId);
     const doc = this.documents.get(input.pluginId);
     const declarativeRender = doc?.mode === "declarative" && input.action === HOSTED_DECLARATIVE_RENDER_ACTION;
-    const allowedAction = !!policy && (policy.actions.includes(input.action) || declarativeRender || (policy.selfDescribedTools === true && /^[\w.-]{1,80}$/.test(input.action)));
+    const revisionRestore = input.action === HOSTED_REVISION_RESTORE_ACTION && this.pluginSupportsRevisions(input.pluginId);
+    const allowedAction = !!policy && (policy.actions.includes(input.action) || declarativeRender || revisionRestore || (policy.selfDescribedTools === true && /^[\w.-]{1,80}$/.test(input.action)));
     if (!allowedAction) throw new HostedPluginError("action_denied", "Action is not reviewed by this host", { status: 403 });
     const release = this.coordinator(input.pluginId).admitAction(input, this.viewScope(scope));
     try {

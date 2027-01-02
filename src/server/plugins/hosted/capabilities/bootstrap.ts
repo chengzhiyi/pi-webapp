@@ -13,6 +13,8 @@ import type { WorkflowJobsPolicy } from "../catalog/plugin-policies.ts";
 import type { WorkspaceSessions } from "#server/sessions/workspace-sessions.ts";
 import { SessionActivityBus } from "./session-activity.ts";
 import { VoiceBrokerService, type VoiceModelRuntimeAuth } from "./voice.ts";
+import { HostedRevertLedger, HostedRevisionStore } from "./revisions.ts";
+import type { HostedRevisionChangedEvent } from "#contracts/revisions.ts";
 
 type Detached = Parameters<typeof workspaceSessionsHost>[0];
 export interface HostedCapabilityWiring {
@@ -48,6 +50,8 @@ export interface HostedCapabilityWiring {
   getLoopbackOrigin?(): string | null;
   /** Optional local access policy controlling master Remote Link switch and per-machine enablement. */
   peerAccessPolicy?: PeerAccessPolicy;
+  /** Optional listener notified when a plugin records a non-revert canvas revision. */
+  onRevisionChanged?(event: HostedRevisionChangedEvent): void;
 }
 /** Synthetic session id for scheduled ticks: plugin state for ticks is workspace-level, not tied to a chat. */
 export const SCHEDULER_SESSION_ID = "scheduler";
@@ -60,6 +64,8 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
   workflowJobs: WorkflowJobService;
   sessionActivity: SessionActivityBus;
   voiceBroker: VoiceBrokerService;
+  revisions: HostedRevisionStore;
+  revertLedger: HostedRevertLedger;
 } {
   const approvals = new ExecuteApprovals({ describe: wiring.sessionTitle, changed: wiring.changed });
   const need = () => { const s = wiring.sessions(); if (!s) throw Object.assign(new Error("Workspace sessions are not available yet"), { code: "sessions_unavailable", status: 503 }); return s; };
@@ -99,6 +105,22 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     },
   });
   const sessionActivity = new SessionActivityBus();
+  const revisions = new HostedRevisionStore(join(wiring.root, "data"), {
+    onRecorded: ({ pluginId, scope, meta, deduplicated }) => {
+      if (deduplicated || meta.actor === "revert") return;
+      wiring.onRevisionChanged?.({
+        sessionId: scope.sessionId,
+        pluginId,
+        entityId: meta.entityId,
+        revId: meta.revId,
+        seq: meta.seq,
+        actor: meta.actor,
+        summary: meta.summary,
+        forceReload: false,
+      });
+    },
+  });
+  const revertLedger = new HostedRevertLedger();
   const voiceBroker = new VoiceBrokerService({
     getModelRuntime: async () => {
       const fromSessions = await wiring.sessions()?.getActiveModelRuntime();
@@ -113,12 +135,15 @@ export function hostedCapabilities(wiring: HostedCapabilityWiring): {
     workflowJobs,
     sessionActivity,
     voiceBroker,
+    revisions,
+    revertLedger,
     capabilities: { secrets: new FileSecretStore(join(wiring.root, "capability-secrets")), sessions: workspaceSessionsHost(lazy, (pluginId, sessionId) => approvals.authorize(pluginId, sessionId)),
       assets,
       workflowJobs,
       peerAdapter,
       sessionActivity,
       voice: voiceBroker,
+      revisions,
       // Inert unless a reviewed policy names a toolchain; installs on first use, not at startup.
       jobs: new HostedJobRunner({
         root: join(wiring.root, "toolchains"),

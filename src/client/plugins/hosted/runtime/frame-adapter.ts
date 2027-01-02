@@ -1,5 +1,10 @@
 import type { HostedMount, HostedViewIdentity } from "#contracts/hosted-plugins.ts";
 import {
+  HOSTED_FRAME_REVISION_CHANGED,
+  normalizeRevisionEntityId,
+  type HostedFrameRevisionChanged,
+} from "#contracts/revisions.ts";
+import {
   parseSelectionRestoreResult,
   type SelectionReference,
   type SelectionRestoreRequest,
@@ -228,6 +233,35 @@ export class FrameRegistry {
     const authoring = frames.filter(frame => !isNonAuthoring(frame.kind));
     const currentAuthoring = [...this.frames].filter(frame => frame.identity.sessionId === sessionId && !isNonAuthoring(frame.kind));
     if (authoring.length !== currentAuthoring.length || authoring.some(frame => !this.frames.has(frame))) throw new Error("Plugin views changed during flush; retry without losing your prompt");
+  }
+  /** Notify live interactive frames for `(sessionId, pluginId, entityId)` of a revision change/restore. */
+  async notifyRevisionChanged(
+    sessionId: string,
+    pluginId: string,
+    payload: HostedFrameRevisionChanged,
+    excludeMountId?: string,
+  ): Promise<boolean> {
+    const targetEntityId = normalizeRevisionEntityId(payload.entityId) ?? payload.entityId;
+    const matches = [...this.frames].filter(frame => {
+      if (frame.identity.sessionId !== sessionId || frame.identity.pluginId !== pluginId) return false;
+      if (excludeMountId && frame.identity.mountId === excludeMountId) return false;
+      if (frame.kind !== "editor" && frame.kind !== "workspace") return false;
+      if (!frame.contentId) return false;
+      const frameEntity = normalizeRevisionEntityId(frame.contentId) ?? frame.contentId;
+      return frameEntity === targetEntityId;
+    });
+    if (!matches.length) return false;
+    let delivered = false;
+    await Promise.allSettled(matches.map(async frame => {
+      try {
+        await frame.ready;
+        await frame.adapter.call(HOSTED_FRAME_REVISION_CHANGED, payload);
+        delivered = true;
+      } catch {
+        // Older or non-supporting frames may reject unknown RPC methods; degrade silently.
+      }
+    }));
+    return delivered;
   }
 }
 export const hostedFrames = new FrameRegistry();

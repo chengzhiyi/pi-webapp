@@ -717,6 +717,7 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       pluginIds: () => (shared.hostedPolicies ?? DEFAULT_POLICIES).keys(),
       sessionTitle: id => shared.workspaceSessions?.retainedSessions().find(session => session.sessionId === id)?.name,
       changed: () => shared.bridge?.publish({ type: "hosted_plugins_changed" }),
+      onRevisionChanged: event => shared.bridge?.publish({ type: "hosted_revision_changed", event }),
       invokePluginAction: (pluginId, scope, action, params, signal) => shared.hosted!.invokeWorkflowAction(pluginId, scope, action, params, signal),
       isAllowedWorkflowAction: (pluginId, action) => shared.hosted?.isAllowedWorkflowAction(pluginId, action) ?? false,
       getLoopbackOrigin: () => {
@@ -744,6 +745,9 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       ...(dev.catalog.length ? { catalog: [...OFFICIAL_PLUGINS, ...dev.catalog], policies: hostedPolicies } : {}),
       // Inert for plugins that declare no secrets/network/scheduler/sessions (every shipped plugin today).
       capabilities: hostedCaps.capabilities,
+      revisions: hostedCaps.revisions,
+      revertLedger: hostedCaps.revertLedger,
+      onRevisionChanged: event => shared.bridge?.publish({ type: "hosted_revision_changed", event }),
       scheduledScope: hostedCaps.scheduledScope,
       approvals: hostedCaps.approvals,
       hostVersion,

@@ -1,4 +1,5 @@
 import { HOSTED_CAPABILITIES } from "@chengzhiyi/pi-web-protocol";
+import { HOSTED_REVISION_CAPABILITY } from "#contracts/revisions.ts";
 import { SESSION_EVENTS_CAPABILITY, UI_OVERLAY_CAPABILITY, VOICE_BROKER_CAPABILITY } from "#contracts/voice-companion.ts";
 import { HostedPluginError } from "../runtime/errors.ts";
 
@@ -20,6 +21,8 @@ export interface CapabilityDeclarations {
   sessionEvents: boolean;
   /** Host-mediated voice broker (`voice.broker`). */
   voice: boolean;
+  /** Unified canvas revisions & AI-edit undo (`revisions`). */
+  revisions: boolean;
 }
 export const MIN_SCHEDULE_SEC = 30;
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -58,5 +61,6 @@ export function parseDeclarations(manifest: unknown): CapabilityDeclarations {
     overlay: caps.has(UI_OVERLAY_CAPABILITY),
     sessionEvents: caps.has(SESSION_EVENTS_CAPABILITY),
     voice: caps.has(VOICE_BROKER_CAPABILITY),
+    revisions: caps.has(HOSTED_REVISION_CAPABILITY),
   };
 }

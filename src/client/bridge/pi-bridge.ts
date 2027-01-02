@@ -400,6 +400,9 @@ export function usePiBridge() {
           breadcrumb("agent_error", { errorId: event.errorId, requestId: event.requestId, operationId: event.operationId });
         }
         if (event.type === "hosted_plugins_changed") setHostedPluginGeneration(value => value + 1);
+        if (event.type === "hosted_revision_changed" && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pi:hosted-revision-changed", { detail: event.event }));
+        }
         if (event.type === "session_activity" && typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("pi:session-activity", { detail: event.event }));
         }

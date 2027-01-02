@@ -85,6 +85,8 @@ export interface HostedPluginCard {
   sessionEvents?: boolean;
   /** True when this enabled plugin declares `voice.broker` for host-mediated voice capabilities. */
   voiceBroker?: boolean;
+  /** True when this enabled plugin declares `revisions` for unified version history & AI-edit undo. */
+  supportsRevisions?: boolean;
 }
 /** A plugin asked to lift a background session's read-only restriction; only the user can answer. */
 export interface HostedExecuteApproval { id: string; pluginId: string; sessionId: string; title: string }
