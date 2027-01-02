@@ -247,11 +247,27 @@ function ModelErrorCard({ error, onDismiss, onRetry, onSwitchModel }: { error: s
   </div>;
 }
 
+// Plugin tool views can rekey the rendered tile mid-turn. Keep disclosure choices with
+// the session and transcript turn ID instead of the mounted tile.
+function useTurnProcessChoices(sessionId: string | undefined) {
+  const [choices, setChoices] = useState<{ sessionId: string | undefined; byTurn: ReadonlyMap<string, boolean> }>();
+  const setProcessOpen = useCallback((turnId: string, open: boolean) => {
+    setChoices(previous => {
+      const byTurn = new Map(previous?.sessionId === sessionId ? previous?.byTurn : undefined);
+      byTurn.set(turnId, open);
+      return { sessionId, byTurn };
+    });
+  }, [sessionId]);
+  return { processChoices: choices?.sessionId === sessionId ? choices?.byTurn : undefined, setProcessOpen };
+}
+
 interface PiTurnProps {
+  processOpenOverride?: boolean;
+  setProcessOpen: (turnId: string, open: boolean) => void;
   turn: ConversationTurn; results: Map<string, ViewMessage>; model: string | null; loadImage: Props["onLoadImage"]; onInspect: (id: string) => void; onRestoreSelectionRef?: Props["onRestoreSelectionRef"]; onRetryTurn?: (promptText: string) => void; onBranchTurn?: (entryId: string) => void; onSwitchModel?: () => void; canRetryTurn?: boolean; canBranchTurn?: boolean; renderPluginSlot: Props["renderPluginSlot"]; renderToolView: Props["renderToolView"]; artifactTools: readonly string[]; viewTools: readonly string[]; hasTurnTailSlot?: boolean; running?: boolean; cwd?: string; superseded?: boolean;
 }
 
-const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect, onRestoreSelectionRef, onRetryTurn, onBranchTurn, onSwitchModel, canRetryTurn = false, canBranchTurn = false, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false }: PiTurnProps) {
+const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect, onRestoreSelectionRef, onRetryTurn, onBranchTurn, onSwitchModel, canRetryTurn = false, canBranchTurn = false, renderPluginSlot, renderToolView, artifactTools, viewTools, running = false, cwd, superseded = false, processOpenOverride, setProcessOpen }: PiTurnProps) {
   useLocale();
   const lastAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant" && message.blocks.some((block) => block.kind === "text" && block.text.trim()));
   const answerBlocks = lastAssistant?.blocks.filter((block) => block.kind === "text") ?? [];
@@ -264,11 +280,11 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
       process.push({ message, block, index });
     });
   }
-  const [open, setOpen] = useState(false);
   const toolCount = process.filter(({ block }) => block.kind === "toolCall").length;
   const messageCount = new Set(process.filter(({ block }) => block.kind !== "toolCall").map(({ message }) => message.id)).size;
   const answer = answerBlocks.map((block) => block.text).join("\n");
-  const expanded = running || open;
+  // Running only sets the default; an explicit choice wins through stream updates.
+  const expanded = processOpenOverride ?? running;
   const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(new Set());
   const failedMessages = turn.messages.filter((message) => message.role === "assistant" && message.error);
   const latestAssistant = [...turn.messages].reverse().find((message) => message.role === "assistant");
@@ -285,7 +301,7 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
   return <div className="pi-turn" data-turn={turn.index}>
     {turn.messages.filter((message) => message.role === "user" || message.role === "notice").map((message) => <PiMessage key={message.id} message={message} results={results} loadImage={loadImage} onRestoreSelectionRef={onRestoreSelectionRef} />)}
     {process.length > 0 && <>
-      {answerBlocks.length > 0 && <TurnProcess toolCount={toolCount} messageCount={messageCount} open={expanded} onToggle={() => setOpen((value) => !value)} />}
+      {answerBlocks.length > 0 && <TurnProcess toolCount={toolCount} messageCount={messageCount} open={expanded} onToggle={() => setProcessOpen(turn.id, !expanded)} />}
       {(expanded || answerBlocks.length === 0) && <div className="pi-turn-process-content">
         {process.map(({ message, block, index }) => <PiMessage key={`${message.id}-${index}`} message={{ ...message, blocks: [block] }} results={results} loadImage={loadImage} running={message.id === "stream"} cwd={cwd} onInspect={onInspect} />)}
       </div>}
@@ -300,6 +316,8 @@ const PiTurn = memo(function PiTurn({ turn, results, model, loadImage, onInspect
   </div>;
 }, (previous, next) => {
   if (previous.running !== next.running
+    || previous.processOpenOverride !== next.processOpenOverride
+    || previous.setProcessOpen !== next.setProcessOpen
     || previous.superseded !== next.superseded
     || previous.model !== next.model
     || previous.cwd !== next.cwd
@@ -336,6 +354,7 @@ export function PiSubagentHistory({ row, parent, cwd, messages, error, retry, on
 }) {
   const [tab, setTab] = useState<"chat" | "trajectory">("chat");
   const [call, setCall] = useState<string | null>(null);
+  const { processChoices, setProcessOpen } = useTurnProcessChoices(row.id);
   const task = row.subagent!;
   const results = toolResults(messages ?? []);
   const turns = conversationTurns(messages ?? []);
@@ -360,7 +379,7 @@ export function PiSubagentHistory({ row, parent, cwd, messages, error, retry, on
         {messages && (tab === "trajectory" ? <PiTrajectory messages={messages} inspectCallId={call} /> : <div className={`${chatCss.column} pi-subagent-history-column`}>
           <div className="pi-subagent-history-meta">{t("只读子任务", "Read-only subtask")} · {task.agentType} · <code>{task.agentId}</code></div>
           {task.status === "completed" && answerText && <details className="pi-subagent-instruction" open><summary>{t("任务结果", "Result")}</summary><PiMarkdown text={answerText} streaming={false} /></details>}
-          {turns.map(turn => <PiTurn key={turn.id} turn={turn} results={results} model={null} loadImage={noHistoryImage} cwd={cwd} renderPluginSlot={noPluginSlot} renderToolView={undefined} viewTools={noToolNames} artifactTools={noToolNames} superseded={turn !== turns.at(-1)} onInspect={id => { setCall(id); setTab("trajectory"); }} />)}
+          {turns.map(turn => <PiTurn key={turn.id} turn={turn} processOpenOverride={processChoices?.get(turn.id)} setProcessOpen={setProcessOpen} results={results} model={null} loadImage={noHistoryImage} cwd={cwd} renderPluginSlot={noPluginSlot} renderToolView={undefined} viewTools={noToolNames} artifactTools={noToolNames} superseded={turn !== turns.at(-1)} onInspect={id => { setCall(id); setTab("trajectory"); }} />)}
         </div>)}
       </div>
     </div></div>
@@ -1283,6 +1302,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
   const liveMessages = transcript.messages;
   const results = useMemo(() => toolResults(liveMessages), [liveMessages]);
   const turns = useMemo(() => conversationTurns(liveMessages), [liveMessages]);
+  const { processChoices, setProcessOpen } = useTurnProcessChoices(session?.sessionId);
   const [visibleTurnCount, setVisibleTurnCount] = useState(INITIAL_VISIBLE_TURNS);
   const pendingScrollRestore = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const lastScrollTop = useRef(0);
@@ -1344,7 +1364,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     const recent = turns.slice(-20);
     if (recent.length === 0 && !activity) return <p className="pi-floating-transcript-empty">{t("还没有对话。", "No messages yet.")}</p>;
     return <div className="pi-floating-transcript">
-      {recent.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+      {recent.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} processOpenOverride={processChoices?.get(turn.id)} setProcessOpen={setProcessOpen} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
       {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
     </div>;
   };
@@ -1571,7 +1591,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                   {t(`显示更早的 ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} 轮对话（共剩余 ${hiddenTurnCount} 轮）`, `Show ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} earlier turns (${hiddenTurnCount} remaining)`)}
                 </button>
               </div>}
-              {visibleTurns.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+              {visibleTurns.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} processOpenOverride={processChoices?.get(turn.id)} setProcessOpen={setProcessOpen} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
               {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
             </>
           </div></div></div> : <PiTrajectory messages={liveMessages} inspectCallId={inspectCallId} renderCallAction={renderCallAction} />}</div>}
