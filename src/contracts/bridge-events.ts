@@ -2,6 +2,7 @@ import type { BridgeEvent, SessionSnapshotPatch, SessionView, SideChatView, Upda
 import { SESSION_SCHEMA_VERSION } from "./bridge-contract.ts";
 import type { FleetSnapshotView } from "./fleet.ts";
 import type { HostedSessionActivityEvent } from "./voice-companion.ts";
+import { isHostedRevisionChangedEvent, type HostedRevisionChangedEvent } from "./revisions.ts";
 
 // Validate known fields, allow additive fields and preserve plugin-owned data as opaque.
 type RecordValue = Record<string, unknown>;
@@ -256,6 +257,12 @@ export function parseBridgeEvent(value: unknown): BridgeEvent {
       break;
     case "plugins_changed": return { type: "plugins_changed" };
     case "hosted_plugins_changed": return { type: "hosted_plugins_changed" };
+    case "hosted_revision_changed": {
+      if (isHostedRevisionChangedEvent(value.event)) {
+        return { type: "hosted_revision_changed", event: value.event as HostedRevisionChangedEvent };
+      }
+      break;
+    }
     case "session_activity": {
       const ev = value.event;
       if (record(ev) && number(ev.seq) && Number.isSafeInteger(ev.seq) && (ev.seq as number) >= 0

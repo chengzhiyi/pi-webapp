@@ -23,6 +23,7 @@ import { useHostedReconciliation } from "../views/reconciliation.tsx";
 import { HostedViewClient } from "../views/view-client.ts";
 import { downloadFile } from "./download.ts";
 import { HostedToolCard } from "../ui/ToolCard.tsx";
+import { RevisionToolbar } from "../ui/RevisionToolbar.tsx";
 import { notification, toolHeight, toolPresentation } from "../ui/tool-ui.ts";
 import { HostedPluginIcon } from "../ui/PluginIcon.tsx";
 import { hostedPluginArtwork } from "../ui/LauncherArtwork.tsx";
@@ -627,7 +628,25 @@ function HostedFrame({ card, mount, panelKind, update, open, openWorkspaceFile, 
       </>
     );
   }
-  const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
+  const showRevisions = (mount.kind === "editor" || mount.kind === "workspace") && Boolean(card.supportsRevisions) && Boolean(mount.contentId);
+  const content = <div ref={container} data-hosted-plugin={card.pluginId} style={{ position: showRevisions ? "relative" : undefined, height: mount.kind === "controller" || mount.kind === "tool" ? "auto" : "100%", minHeight: 0 }}>
+    {showRevisions && mount.contentId && (
+      <RevisionToolbar
+        key={`${mount.sessionId}:${card.pluginId}:${card.generation ?? 0}:${mount.contentId}`}
+        sessionId={mount.sessionId}
+        pluginId={card.pluginId}
+        entityId={mount.contentId}
+        locale={mount.locale}
+        isBusy={() => viewClient.current?.isBusy ?? false}
+        isDirty={() => viewClient.current?.isDirty ?? false}
+        flush={async () => {
+          await ready.current;
+          await adapter.current?.call("flush");
+          await viewClient.current?.flushed();
+        }}
+        getAdapter={() => adapter.current}
+      />
+    )}
     <iframe hidden={mount.kind === "controller"} ref={iframe} title={`${card.name} ${mount.kind}`} allow={mount.kind === "controller" ? undefined : frameAllow(card.frameAllow)} style={{ display: mount.kind === "controller" ? "none" : "block", width: "100%", height: mount.kind === "tool" ? height : "100%", border: 0 }} />
   </div>;
   return mount.kind === "tool" ? <HostedToolCard title={presentation?.title} tool={update as ToolViewProps} locale={mount.locale}>{content}</HostedToolCard> : content;

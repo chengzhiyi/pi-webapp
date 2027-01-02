@@ -1,6 +1,13 @@
 import type { FileHandle } from "node:fs/promises";
 import { HostedPluginError, failure } from "../runtime/errors.ts";
 import type { HostedActionInput, HostedManageInput } from "#contracts/hosted-plugins.ts";
+import {
+  isRevisionScope,
+  normalizeRevisionEntityId,
+  REVISION_LIMITS,
+  type HostedRevisionRestoreApiInput,
+  type RevisionScope,
+} from "#contracts/revisions.ts";
 import type { HostedServicePortEntry } from "../capabilities/jobs.ts";
 
 export interface HostedWorkspaceAssetStream {
@@ -50,8 +57,12 @@ export interface HostedBridgeHandlers {
   resolveRemoteOpen?(input: { sessionId?: string; peerId: string; path: string; pluginHint?: string }): Promise<unknown>;
   /** Inspect whether a hosted plugin is enabled and authorized to attach/restore selection references. */
   selectionRefPolicy?(pluginId: string): { available: boolean; authorized: boolean; name?: string; panels?: readonly string[] };
+  /** List unified canvas revisions for an entity in an authenticated session. */
+  revisionsList?(input: { sessionId: string; pluginId: string; entityId: string; scope?: RevisionScope; limit?: number; beforeSeq?: number }): Promise<unknown>;
+  /** Restore a unified canvas revision for an entity in an authenticated session. */
+  revisionsRestore?(input: HostedRevisionRestoreApiInput): Promise<unknown>;
 }
-export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools", "/api/hosted-plugins/inspect-external"];
+export const HOSTED_API_PATHS = ["/api/hosted-plugins/manage", "/api/hosted-plugins/action", "/api/hosted-plugins/views", "/api/hosted-plugins/approvals", "/api/hosted-plugins/secrets", "/api/hosted-plugins/activate-tools", "/api/hosted-plugins/inspect-external", "/api/hosted-plugins/revisions/restore"];
 /** Parse only authenticated wire DTOs. cwd/workspace from an iframe are never propagated. */
 export async function hostedApi(host: HostedBridgeHandlers | undefined, path: string, input: unknown, options?: { draining: boolean }): Promise<unknown> {
   if (!host) throw new HostedPluginError("hosted_unavailable", "Hosted plugin integration is not available in this runtime", {status: 503});
@@ -66,6 +77,31 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
     const from = typeof params.from === "number" && Number.isSafeInteger(params.from) ? params.from : undefined;
     const refresh = params.refresh === true;
     return host.discover({ ...(q !== undefined ? { q } : {}), ...(category !== undefined ? { category } : {}), ...(source !== undefined ? { source } : {}), ...(size !== undefined ? { size } : {}), ...(from !== undefined ? { from } : {}), ...(refresh ? { refresh: true } : {}) });
+  }
+  if (path === "/api/hosted-plugins/revisions") {
+    if (!host.revisionsList) throw new HostedPluginError("hosted_unavailable", "Canvas revisions are not available in this runtime", { status: 503 });
+    const params = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const sessionId = typeof params.sessionId === "string" && params.sessionId.length > 0 && params.sessionId.length <= 200 ? params.sessionId : "";
+    const pluginId = typeof params.pluginId === "string" && params.pluginId.length > 0 && params.pluginId.length <= 214 ? params.pluginId : "";
+    const entityId = typeof params.entityId === "string" ? params.entityId.trim() : "";
+    if (!sessionId || !pluginId || !entityId || !normalizeRevisionEntityId(entityId)) {
+      throw new HostedPluginError("invalid_input", "Provide valid sessionId, pluginId, and entityId", { status: 400 });
+    }
+    let scope: RevisionScope | undefined;
+    if (params.scope !== undefined && params.scope !== "") {
+      if (!isRevisionScope(params.scope)) throw new HostedPluginError("invalid_input", "Invalid revision scope", { status: 400 });
+      scope = params.scope;
+    }
+    const limit = typeof params.limit === "number" && Number.isSafeInteger(params.limit) && params.limit >= 1 ? params.limit : undefined;
+    const beforeSeq = typeof params.beforeSeq === "number" && Number.isSafeInteger(params.beforeSeq) && params.beforeSeq >= 1 ? params.beforeSeq : undefined;
+    return host.revisionsList({
+      sessionId,
+      pluginId,
+      entityId,
+      ...(scope ? { scope } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+    });
   }
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HostedPluginError("invalid_input", "Expected plugin request object", {status: 400});
   const body = input as Record<string, unknown>;
@@ -129,6 +165,36 @@ export async function hostedApi(host: HostedBridgeHandlers | undefined, path: st
     if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 200) throw new HostedPluginError("invalid_input", "Invalid session identity", { status: 400 });
     if (!host.activateTools) throw new HostedPluginError("hosted_unavailable", "Plugin tool activation is not available in this runtime", { status: 503 });
     return host.activateTools({ sessionId: body.sessionId, pluginId: body.pluginId });
+  }
+  if (path === "/api/hosted-plugins/revisions/restore") {
+    if (options?.draining) throw new HostedPluginError("host_restarting", "Host is updating; revision restores are fenced", { status: 409 });
+    if (!host.revisionsRestore) throw new HostedPluginError("hosted_unavailable", "Canvas revisions are not available in this runtime", { status: 503 });
+    const sessionId = typeof body.sessionId === "string" && body.sessionId.length > 0 && body.sessionId.length <= 200 ? body.sessionId : "";
+    const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
+    const targetRevId = typeof body.targetRevId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(body.targetRevId) ? body.targetRevId : "";
+    if (!sessionId || !entityId || !normalizeRevisionEntityId(entityId) || !targetRevId) {
+      throw new HostedPluginError("invalid_input", "Invalid revision restore request", { status: 400 });
+    }
+    let scope: RevisionScope | undefined;
+    if (body.scope !== undefined) {
+      if (!isRevisionScope(body.scope)) throw new HostedPluginError("invalid_input", "Invalid revision scope", { status: 400 });
+      scope = body.scope;
+    }
+    let reason: string | undefined;
+    if (body.reason !== undefined) {
+      if (typeof body.reason !== "string" || body.reason.length > REVISION_LIMITS.maxReasonLength) {
+        throw new HostedPluginError("invalid_input", "Invalid revision restore reason", { status: 400 });
+      }
+      if (body.reason.trim()) reason = body.reason.trim();
+    }
+    return host.revisionsRestore({
+      sessionId,
+      pluginId: body.pluginId,
+      entityId,
+      targetRevId,
+      ...(scope ? { scope } : {}),
+      ...(reason ? { reason } : {}),
+    });
   }
   if (path === "/api/hosted-plugins/action") {
     if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 200 || !Number.isSafeInteger(body.generation) || Number(body.generation) < 1 || typeof body.action !== "string" || !/^[\w.-]{1,80}$/.test(body.action)) throw new HostedPluginError("invalid_input", "Invalid plugin action request", {status: 400});

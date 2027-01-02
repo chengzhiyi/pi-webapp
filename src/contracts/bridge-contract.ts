@@ -2,6 +2,7 @@ import type { PluginEntry, WebInteraction } from "@chengzhiyi/pi-web-protocol";
 import type { FleetSnapshotView } from "./fleet.ts";
 import type { ErrorCorrelation } from "./telemetry.ts";
 import type { HostedSessionActivityEvent } from "./voice-companion.ts";
+import type { HostedRevisionChangedEvent } from "./revisions.ts";
 
 /** Wire DTOs only: no Pi runtime objects, Node values or browser-owned File state. */
 export const SESSION_SCHEMA_VERSION = 1 as const;
@@ -259,6 +260,7 @@ export type BridgeEvent =
   | { type: "shutdown"; reconnect?: boolean }
   | { type: "plugins_changed" }
   | { type: "hosted_plugins_changed" }
+  | { type: "hosted_revision_changed"; event: HostedRevisionChangedEvent }
   | { type: "session_activity"; event: HostedSessionActivityEvent }
   | { type: "plugin_state"; disabled: string[] }
   | { type: "snapshot"; session: SessionView }

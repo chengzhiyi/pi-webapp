@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { createToolSearchExtension, type AgentSession, type ExtensionAPI, type ExtensionFactory, type NormalizedBuildSystemPromptOptions, type ToolDefinition, type ToolExposure, type ToolNamespace } from "@earendil-works/pi-coding-agent";
 import type { HostedScope, HostedToolDescriptor } from "@chengzhiyi/pi-web-protocol";
+import type { RevisionRevertNotice } from "#contracts/revisions.ts";
+import { extractRevisionEntityId, formatRevertPromptSection, formatToolRevertNoticeBlock } from "../capabilities/revisions.ts";
 import { assessHostedSdk, verifyHostedSdkContract, type HostedSdkAssessment } from "./sdk-contract.ts";
 
 const TOOL_SEARCH_NAME = "tool_search";
 const HOSTED_PLUGINS_SECTION = "hosted_plugins";
+const HOSTED_CANVAS_REVERTS_SECTION = "hosted_canvas_reverts";
 const MAX_PLUGIN_DESCRIPTION_CHARS = 180;
 const MAX_PLUGINS_SECTION_CHARS = 4096;
 const PROMPT_FILE_EXT_RE = /(?:^|[\s"'`([\\/])[^\s"'`()[\]<>]+?(\.[a-z0-9]{1,12})(?=$|[\s"'`),.;:!?\]])/gi;
@@ -79,6 +82,14 @@ export interface HostedAgentService {
   hasOpenView?(pluginId: string, scope: HostedScope): boolean;
   /** Optional file extensions handled by this plugin for BM25 indexing and prompt file pre-activation. */
   fileExtensions?(pluginId: string): HostedFileExtensionHints | undefined;
+  /** Optional hook to consume pending canvas revert notices for system prompt injection on turn start. */
+  consumeRevertNoticesForPrompt?(sessionId: string): RevisionRevertNotice[];
+  /** Optional hook to peek unconsumed canvas revert notices for a specific plugin/entity. */
+  peekRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[];
+  /** Optional hook to consume unconsumed canvas revert notices for a specific plugin/entity during tool calls. */
+  consumeRevertNoticesForEntity?(sessionId: string, pluginId: string, entityId?: string): RevisionRevertNotice[];
+  /** Optional panel alias prefix (e.g. "drawing:") used to normalize entityId values from tool arguments/results. */
+  panelAliasPrefix?(pluginId: string): string | undefined;
 }
 interface Binding {
   pi: ExtensionAPI;
@@ -178,6 +189,7 @@ export class HostedAgentAdapter {
           }
           for (const pluginId of binding.activatedPlugins) this.activateDeferredForPlugin(binding, pluginId);
           this.applyDeferredPluginsPrompt(binding, event?.systemPromptOptions);
+          this.applyCanvasRevertsPrompt(binding, event?.systemPromptOptions);
         }
         binding.busy = binding.compatible !== false;
       }));
@@ -356,6 +368,12 @@ export class HostedAgentAdapter {
     }
     options.sections[HOSTED_PLUGINS_SECTION] = lines.join("\n");
   }
+  private applyCanvasRevertsPrompt(binding: Binding, options: NormalizedBuildSystemPromptOptions | undefined): void {
+    if (!options || !this.service.consumeRevertNoticesForPrompt) return;
+    const notices = this.service.consumeRevertNoticesForPrompt(binding.scope.sessionId);
+    if (!notices.length) return;
+    options.sections[HOSTED_CANVAS_REVERTS_SECTION] = formatRevertPromptSection(notices);
+  }
   private allowed(binding: Binding, pluginId: string, tool: HostedToolDescriptor, nested = false): boolean {
     const policy = this.service.policy(pluginId, binding.scope);
     return this.sdkContract?.supported === true && binding.compatible === true && policy.enabled && (!policy.allowlist || policy.allowlist.includes(tool.name))
@@ -435,9 +453,38 @@ export class HostedAgentAdapter {
           parameters: structuredClone(tool.parameters) as ToolDefinition["parameters"], exposure,
           execute: async (_toolCallId, input, signal) => {
             if (!this.allowed(binding, id, tool)) throw new Error("Hosted tool denied by host policy");
+            const prefix = this.service.panelAliasPrefix?.(id);
+            const inputEntityId = extractRevisionEntityId(input, prefix);
             // Provider call IDs are opaque (e.g. call_…|fc_…), not host lease IDs.
             // A fresh invocation ID also isolates reused call IDs across sessions/turns.
-            return this.service.invoke(id, { requestId: randomUUID(), scope: { ...binding.scope }, kind: "tool", action: tool.action, input }, signal);
+            let result: Awaited<ReturnType<ToolDefinition["execute"]>>;
+            try {
+              result = await this.service.invoke(id, { requestId: randomUUID(), scope: { ...binding.scope }, kind: "tool", action: tool.action, input }, signal);
+            } catch (cause) {
+              const pending = this.service.peekRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityId) ?? [];
+              if (pending.length > 0) {
+                const notices = this.service.consumeRevertNoticesForEntity?.(binding.scope.sessionId, id, inputEntityId) ?? pending;
+                const noticeBlock = formatToolRevertNoticeBlock(notices);
+                const err = cause instanceof Error ? cause : new Error(String(cause));
+                const annotated = Object.assign(new Error(`${err.message}\n\n${noticeBlock}`), {
+                  ...((cause && typeof cause === "object") ? cause : {}),
+                  revertNotices: notices,
+                });
+                throw annotated;
+              }
+              throw cause;
+            }
+            if (this.service.consumeRevertNoticesForEntity) {
+              const resultEntityId = extractRevisionEntityId(result?.details, prefix) ?? inputEntityId;
+              const notices = this.service.consumeRevertNoticesForEntity(binding.scope.sessionId, id, resultEntityId);
+              if (notices.length > 0 && result && Array.isArray(result.content)) {
+                return {
+                  ...result,
+                  content: [{ type: "text" as const, text: formatToolRevertNoticeBlock(notices) }, ...result.content],
+                };
+              }
+            }
+            return result;
           },
         };
         binding.pi.registerTool(definition); binding.definitions.set(tool.name, definition);

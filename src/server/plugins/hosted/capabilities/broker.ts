@@ -18,6 +18,7 @@ import { isWorkflowJobId, type WorkflowJobService } from "#server/assets/workflo
 import type { HostedSessionActivityQuery } from "#contracts/voice-companion.ts";
 import type { SessionActivityBus } from "./session-activity.ts";
 import type { VoiceBrokerService } from "./voice.ts";
+import type { HostedRevisionStore } from "./revisions.ts";
 
 export interface CapabilityBrokerOptions extends NetworkDeps {
   sessions?: SessionsHost;
@@ -34,12 +35,15 @@ export interface CapabilityBrokerOptions extends NetworkDeps {
   voice?: VoiceBrokerService;
   /** Read-only sanitized session activity stream (`session.events`). */
   sessionActivity?: SessionActivityBus;
+  /** Unified canvas revision history store (`revisions`). */
+  revisions?: HostedRevisionStore;
 }
 const METHODS = new Set(["network.fetch", "sessions.create", "sessions.send", "sessions.abort", "sessions.release", "sessions.events"]);
 const ASSET_METHODS = new Set(["assets.list", "assets.stat", "assets.reportPoster", "assets.snapshot", "assets.rollback"]);
 const WORKFLOW_METHODS = new Set(["jobs.dispatch", "peers.list"]);
 const VOICE_METHODS = new Set(["voice.capabilities", "voice.mintRealtimeSession", "voice.synthesize", "voice.transcribe"]);
 const ACTIVITY_METHODS = new Set(["session.activity"]);
+const REVISION_METHODS = new Set(["revisions.record", "revisions.list", "revisions.get"]);
 /** Extension point for the state broker: declared-capability methods only. Secrets have no read method by design. */
 export class CapabilityBroker {
   private readonly options: CapabilityBrokerOptions;
@@ -50,6 +54,7 @@ export class CapabilityBroker {
       || WORKFLOW_METHODS.has(method)
       || VOICE_METHODS.has(method)
       || ACTIVITY_METHODS.has(method)
+      || REVISION_METHODS.has(method)
       || !!this.options.jobs?.handles(method)
       || (!!this.options.workflowJobs && (method === "jobs.status" || method === "jobs.cancel"));
   }
@@ -77,6 +82,15 @@ export class CapabilityBroker {
       if (!declared.sessionEvents) throw new HostedPluginError("capability_denied", "Plugin did not declare session.events", { status: 403 });
       if (!this.options.sessionActivity) throw new HostedPluginError("hosted_unavailable", "Session activity stream is unavailable", { status: 503 });
       return this.options.sessionActivity.query(invocation.scope.sessionId, body as HostedSessionActivityQuery);
+    }
+    if (REVISION_METHODS.has(method)) {
+      if (!declared.revisions) throw new HostedPluginError("capability_denied", "Plugin did not declare revisions", { status: 403 });
+      if (!this.options.revisions) throw new HostedPluginError("hosted_unavailable", "Revisions service is unavailable", { status: 503 });
+      switch (method) {
+        case "revisions.record": return this.options.revisions.record(pluginId, invocation, input);
+        case "revisions.list": return this.options.revisions.list(pluginId, invocation, input);
+        case "revisions.get": return this.options.revisions.get(pluginId, invocation, input);
+      }
     }
     if (ASSET_METHODS.has(method)) {
       if (!declared.workspaceAssets) throw new HostedPluginError("capability_denied", "Plugin did not declare workspace.assets", { status: 403 });

@@ -1,6 +1,7 @@
 import { accessToken } from "../../../bridge/access-token.ts";
 import { bridgeFetch } from "../../../app/telemetry/telemetry-fetch.ts";
 import type { CommunityPluginDiscoveryResult, ExternalPluginInspection, HostedActionInput, HostedManageInput, HostedPluginCatalog, HostedPendingView, HostedViewInput, HostedViewReply } from "#contracts/hosted-plugins.ts";
+import type { HostedRevisionListResponse, HostedRevisionRestoreApiInput, HostedRevisionRestoreApiResponse, RevisionScope } from "#contracts/revisions.ts";
 export async function hostedRequest<T>(path: string, input?: unknown, signal?: AbortSignal, telemetry?: { expectedNetworkFailure?: boolean }): Promise<T> {
   const token = accessToken();
   const { response } = await bridgeFetch(`/api/hosted-plugins${path}`, { method: input === undefined ? "GET" : "POST", credentials: "same-origin", signal,
@@ -27,6 +28,22 @@ export const hostedApi = {
     hostedRequest<ExternalPluginInspection>("/inspect-external", input, signal, { expectedNetworkFailure: true }),
   manage: (input: HostedManageInput) => hostedRequest<HostedPluginCatalog>("/manage", input),
   action: (input: HostedActionInput) => hostedRequest<unknown>("/action", input),
+  revisionsList: (
+    params: { sessionId: string; pluginId: string; entityId: string; scope?: RevisionScope; limit?: number; beforeSeq?: number },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams({
+      sessionId: params.sessionId,
+      pluginId: params.pluginId,
+      entityId: params.entityId,
+    });
+    if (params.scope) sp.set("scope", params.scope);
+    if (params.limit !== undefined) sp.set("limit", String(params.limit));
+    if (params.beforeSeq !== undefined) sp.set("beforeSeq", String(params.beforeSeq));
+    return hostedRequest<HostedRevisionListResponse>(`/revisions?${sp.toString()}`, undefined, signal);
+  },
+  revisionsRestore: (input: HostedRevisionRestoreApiInput, signal?: AbortSignal) =>
+    hostedRequest<HostedRevisionRestoreApiResponse>("/revisions/restore", input, signal),
   activateTools: (sessionId: string, pluginId: string) => hostedRequest<{ ok: true; activated: boolean }>("/activate-tools", { sessionId, pluginId }),
   decide: (id: string, decision: "allow" | "deny") => hostedRequest<HostedPluginCatalog>("/approvals", { id, decision }),
   secret: (pluginId: string, name: string, value: string | null) => hostedRequest<HostedPluginCatalog>("/secrets", { pluginId, name, value }),

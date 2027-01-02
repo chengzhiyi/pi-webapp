@@ -8,6 +8,8 @@ import { hostedViewPoller, HostedViewPoller } from "./view-poller.ts";
 export class HostedViewClient {
   private token = "";
   get capability() { return { viewToken: this.token, mountId: this.identity.mountId }; }
+  get isDirty(): boolean { return this.dirty; }
+  get isBusy(): boolean { return this.busy; }
   private stopped = false;
   private closed = false;
   private closing?: Promise<void>;
