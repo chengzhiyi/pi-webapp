@@ -279,6 +279,13 @@
             "forge": "dist/blender-forge.py"
           }
         },
+        "workflowJobs": {
+          "actions": ["render_offline", "render_sequence"],
+          "statusAction": "render_job_status",
+          "cancelAction": "render_cancel",
+          "maxRunMs": 7200000,
+          "heartbeatTimeoutMs": 120000
+        },
         "workspace": {
           "files": [
             { "extension": ".pi3d", "binary": false, "maxBytes": 4194304, "createDirectory": "scenes" },
