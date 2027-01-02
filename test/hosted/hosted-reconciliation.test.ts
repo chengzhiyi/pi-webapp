@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HostedViewCoordinator } from "../../src/server/plugins/hosted/views/views.ts";
 import { FrameRegistry, type FrameAdapter } from "../../src/client/plugins/hosted/runtime/frame-adapter.ts";
-import { removedToolCalls } from "../../src/client/plugins/hosted/ui/transcript.ts";
+import { onlyTrailingStreamChanged, removedToolCalls } from "../../src/client/plugins/hosted/ui/transcript.ts";
 import type { HostedViewInput } from "../../src/contracts/hosted-plugins.ts";
 import type { ViewMessage } from "../../src/contracts/bridge-contract.ts";
 
@@ -99,4 +99,10 @@ test("removedToolCalls retains provisional stream handoff but retires replaced c
     removedToolCalls([callMessage("streaming-provider")], [], tools, true, false),
     ["call-1"],
   );
+  // Replacing a provisional streaming call with another call or text must not take the fast path.
+  const user: ViewMessage = { id: "u1", role: "user", timestamp: "2027-01-02T00:00:00Z", blocks: [{ kind: "text", text: "draw" }] };
+  const textStream: ViewMessage = { id: "stream", role: "assistant", timestamp: "2027-01-02T00:00:00Z", blocks: [{ kind: "text", text: "retrying" }] };
+  assert.equal(onlyTrailingStreamChanged([user, callMessage("stream", "call-1")], [user, callMessage("stream", "call-1")], true, true, tools), true);
+  assert.equal(onlyTrailingStreamChanged([user, callMessage("stream", "call-1")], [user, callMessage("stream", "call-2")], true, true, tools), false);
+  assert.equal(onlyTrailingStreamChanged([user, callMessage("stream", "call-1")], [user, textStream], true, true, tools), false);
 });

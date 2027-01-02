@@ -36,23 +36,37 @@ export function removedToolCalls(
 }
 
 /** Fast O(N) pointer check when only an ephemeral trailing stream message was appended or updated. */
-function onlyTrailingStreamChanged(
+export function onlyTrailingStreamChanged(
   previous: ViewMessage[],
   next: ViewMessage[],
   previousHasStreaming: boolean,
   nextHasStreaming: boolean,
+  tools: readonly string[] = [],
 ): boolean {
-  const prevSettledLen = previous.length > 0 && (previousHasStreaming || previous[previous.length - 1]?.id === "stream")
-    ? previous.length - 1
-    : previous.length;
-  const nextSettledLen = next.length > 0 && (nextHasStreaming || next[next.length - 1]?.id === "stream")
-    ? next.length - 1
-    : next.length;
+  const prevHasProvisional = previous.length > 0 && (previousHasStreaming || previous[previous.length - 1]?.id === "stream");
+  const nextHasProvisional = next.length > 0 && (nextHasStreaming || next[next.length - 1]?.id === "stream");
+  const prevSettledLen = prevHasProvisional ? previous.length - 1 : previous.length;
+  const nextSettledLen = nextHasProvisional ? next.length - 1 : next.length;
   if (prevSettledLen !== nextSettledLen) return false;
   for (let i = 0; i < prevSettledLen; i++) {
     if (previous[i] !== next[i]) return false;
   }
-  return nextSettledLen < next.length;
+  if (!nextHasProvisional) return false;
+  if (prevHasProvisional && tools.length > 0) {
+    // A provisional stream frame that drops or replaces a hosted tool call must still go
+    // through removedToolCalls so its mounted realm closes cleanly before unmount.
+    const prevTrailing = previous[previous.length - 1]!;
+    const nextTrailing = next[next.length - 1]!;
+    const nextCalls = new Set(
+      nextTrailing.blocks
+        .filter(block => block.kind === "toolCall" && tools.includes(block.toolName ?? ""))
+        .map(block => block.toolCallId!),
+    );
+    if (prevTrailing.blocks.some(block => block.kind === "toolCall" && tools.includes(block.toolName ?? "") && !nextCalls.has(block.toolCallId!))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Keep the actual React owners/realms until their identity-bound close completes. */
@@ -69,7 +83,7 @@ export function useHostedTranscript(
   const [attempt, retry] = useState(0);
   if (state.sessionId !== sessionId) setState({ sessionId, messages: incoming, hasStreaming, retiring: [] });
   else if (!state.retiring.length && (state.messages !== incoming || state.hasStreaming !== hasStreaming)) {
-    if (onlyTrailingStreamChanged(state.messages, incoming, state.hasStreaming, hasStreaming)) {
+    if (onlyTrailingStreamChanged(state.messages, incoming, state.hasStreaming, hasStreaming, tools)) {
       if (state.messages[state.messages.length - 1] !== incoming[incoming.length - 1] || state.hasStreaming !== hasStreaming) {
         setState({ ...state, messages: incoming, hasStreaming });
       }
