@@ -75,6 +75,10 @@ export function platformKey(platform: NodeJS.Platform = process.platform, arch: 
   return `${platform}-${arch}`;
 }
 
+export function piLinkBinaryName(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "pi-link.exe" : "pi-link";
+}
+
 export function parsePiLinkVersion(stdout: string): string | null {
   const firstLine = stdout.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
   const match = PI_LINK_VERSION_RE.exec(firstLine);
@@ -101,11 +105,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function isExecutableFile(filePath: string): Promise<boolean> {
+async function isExecutableFile(filePath: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
   try {
     const info = await stat(filePath);
     if (!info.isFile()) return false;
-    await access(filePath, constants.X_OK);
+    await access(filePath, platform === "win32" ? constants.F_OK : constants.X_OK);
     return true;
   } catch {
     return false;
@@ -175,6 +179,7 @@ function sha256Matches(actualHex: string, expectedHex: string): boolean {
 export class PiLinkProvisioner {
   private readonly hubDir: string;
   private readonly binDir: string;
+  private readonly binaryName: string;
   private readonly cacheBinaryPath: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly bundledBinaryPath?: string;
@@ -192,10 +197,11 @@ export class PiLinkProvisioner {
     this.env = options.env ?? process.env;
     this.hubDir = options.hubDir ?? resolveHubDir(this.env);
     this.binDir = join(this.hubDir, "bin");
-    this.cacheBinaryPath = join(this.binDir, "pi-link");
-    this.bundledBinaryPath = options.bundledBinaryPath;
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
+    this.binaryName = piLinkBinaryName(this.platform);
+    this.cacheBinaryPath = join(this.binDir, this.binaryName);
+    this.bundledBinaryPath = options.bundledBinaryPath;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.stallTimeoutMs = options.stallTimeoutMs ?? Math.min(this.requestTimeoutMs, DEFAULT_STALL_TIMEOUT_MS);
@@ -206,13 +212,13 @@ export class PiLinkProvisioner {
 
   async resolveExistingBinary(): Promise<BinaryResolution | null> {
     const envBin = this.env.PI_LINK_BIN?.trim();
-    if (envBin && await isExecutableFile(envBin)) {
+    if (envBin && await isExecutableFile(envBin, this.platform)) {
       return { path: envBin, source: "env", version: null };
     }
-    if (this.bundledBinaryPath && await isExecutableFile(this.bundledBinaryPath)) {
+    if (this.bundledBinaryPath && await isExecutableFile(this.bundledBinaryPath, this.platform)) {
       return { path: this.bundledBinaryPath, source: "bundled", version: null };
     }
-    if (await isExecutableFile(this.cacheBinaryPath)) {
+    if (await isExecutableFile(this.cacheBinaryPath, this.platform)) {
       return { path: this.cacheBinaryPath, source: "cache", version: null };
     }
     return null;
@@ -415,7 +421,7 @@ export class PiLinkProvisioner {
         .map((line) => line.trim())
         .filter((line) => line.length > 0 && line !== "." && line !== "./")
         .map((line) => line.replace(/^\.\//, ""));
-      if (entries.length !== 1 || entries[0] !== "pi-link") {
+      if (entries.length !== 1 || entries[0] !== this.binaryName) {
         throw new ArchiveIntegrityError(`Unexpected pi-link archive entries: ${entries.join(", ") || "(empty)"}`);
       }
 
@@ -426,14 +432,18 @@ export class PiLinkProvisioner {
         windowsHide: true,
       });
 
-      const extractedPath = join(extractDirTmp, "pi-link");
+      const extractedPath = join(extractDirTmp, this.binaryName);
       const extractedStat = await lstat(extractedPath);
       if (!extractedStat.isFile()) {
         throw new ArchiveIntegrityError("Extracted pi-link entry is not a regular file");
       }
-      await chmod(extractedPath, 0o755);
+      if (process.platform !== "win32") {
+        await chmod(extractedPath, 0o755);
+      }
       await rename(extractedPath, this.cacheBinaryPath);
-      await chmod(this.cacheBinaryPath, 0o755);
+      if (process.platform !== "win32") {
+        await chmod(this.cacheBinaryPath, 0o755);
+      }
     } finally {
       if (archiveTmpPath) await rm(archiveTmpPath, { force: true }).catch(() => {});
       if (extractDirTmp) await rm(extractDirTmp, { recursive: true, force: true }).catch(() => {});
