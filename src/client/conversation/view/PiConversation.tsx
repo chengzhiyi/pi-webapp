@@ -1239,7 +1239,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     () => [...(session?.messages ?? []), ...(pending ? [pending] : []), ...(streaming ? [streaming] : [])],
     [session?.messages, pending, streaming],
   );
-  const transcript = useHostedTranscript(session?.sessionId, incomingMessages, viewTools);
+  const transcript = useHostedTranscript(session?.sessionId, incomingMessages, viewTools, streaming !== null);
   const empty = session === null || (transcript.messages.length === 0 && activity === null);
   const dismissError = useRef(onDismissError);
   dismissError.current = onDismissError;

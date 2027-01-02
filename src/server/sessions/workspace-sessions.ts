@@ -617,6 +617,7 @@ export class WorkspaceSessions {
         if (event.type === "message_start" && event.message.role === "assistant") {
           lastActivityTextLen = 0;
           lastStreamAt = 0;
+          runtime.replyAwaitingCommit = undefined;
           runtime.timings.onAssistantStart();
         }
         if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "toolResult")) runtime.timings.onUserOrToolMessageEnd();
