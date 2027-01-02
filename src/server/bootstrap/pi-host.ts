@@ -938,6 +938,8 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
   pi.on("message_start", (event) => {
     if (event.message.role === "assistant") {
       shared.lastStreamAt = 0;
+      shared.tuiReplyAwaitingCommit = undefined;
+      shared.tuiStreaming = null;
       shared.tuiTimings.onAssistantStart();
     }
   });
@@ -957,6 +959,17 @@ export default function piWeb(pi: ExtensionAPI, openPage: (url: string) => Promi
       shared.lastStreamAt = 0;
       shared.tuiReplyAwaitingCommit = event.message;
       shared.tuiTimings.onAssistantEnd(event.message);
+      if (event.message.stopReason !== "error" && event.message.stopReason !== "aborted") {
+        const blocks = contentBlocks(event.message.content);
+        if (blocks.length > 0) {
+          shared.tuiStreaming = {
+            id: "stream",
+            role: "assistant",
+            timestamp: new Date(event.message.timestamp).toISOString(),
+            blocks,
+          };
+        }
+      }
     }
     if (event.message.role === "assistant" && event.message.stopReason === "error") {
       shared.tuiAgentError = true;
