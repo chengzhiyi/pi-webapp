@@ -137,6 +137,123 @@ for (const enabled of [true, false]) {
   });
 }
 
+test("a lost send response keeps the draft and warns before resending on mobile", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "zh"));
+  const f = await fixture(page);
+  let sends = 0;
+  await page.route("**/api/message", (route) => {
+    sends++;
+    return route.abort("connectionreset");
+  });
+  try {
+    await open(page, f.bridge);
+    await f.sdkReady;
+    const textbox = page.getByRole("textbox");
+    await textbox.fill("这条消息需要确认是否已发送");
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect(page.getByText("发送结果未确认，请查看会话后再决定是否重发。")).toBeVisible();
+    await expect(textbox).toHaveText("这条消息需要确认是否已发送");
+    await expect.poll(() => f.browserEvents.find((event) => event.stage === "network")?.diagnostic).toMatchObject({ route: "/api/message", operationId: expect.any(String) });
+    expect(sends).toBe(1);
+    await page.screenshot({ path: testInfo.outputPath("mobile-send-unconfirmed.png") });
+  } finally {
+    await f.bridge.close();
+  }
+});
+
+test("a transport failure during upload offers a retry without sending a message", async ({ page }) => {
+  const f = await fixture(page, false);
+  let uploads = 0;
+  let sends = 0;
+  page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/message") sends++; });
+  await page.addInitScript(() => localStorage.setItem("pi-web-locale", "en"));
+  await page.route("**/api/attachment?*", (route) => {
+    uploads++;
+    return route.abort("connectionreset");
+  });
+  try {
+    await open(page, f.bridge);
+    await page.locator('input[type="file"]').setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("test") });
+    await expect(page.getByRole("alert").getByText("Attachment upload interrupted. Please retry the upload.", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Retry upload note.txt", exact: true }).click();
+    await expect.poll(() => uploads).toBe(2);
+    expect(sends).toBe(0);
+  } finally {
+    await f.bridge.close();
+  }
+});
+
+test("structured API rejection remains visible rather than being called a network failure", async ({ page }) => {
+  const f = await fixture(page, false);
+  await page.route("**/api/message", (route) => route.fulfill({ status: 409, json: { error: "The selected session changed" } }));
+  try {
+    await open(page, f.bridge);
+    await page.getByRole("textbox").fill("Synthetic send with API rejection");
+    await page.getByRole("button", { name: /^(发送消息|Send message)$/ }).click();
+    await expect(page.getByText("The selected session changed")).toBeVisible();
+  } finally {
+    await f.bridge.close();
+  }
+});
+
+for (const stalledAt of ["headers", "body"] as const) {
+  test(`history image timeout aborts stalled ${stalledAt} and retry loads the image`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.clock.install();
+    await page.addInitScript(({ stalledAt }) => {
+      localStorage.setItem("pi-web-locale", "zh");
+      const fetchImpl = window.fetch.bind(window);
+      let first = true;
+      window.fetch = async (input, init) => {
+        if (!String(input).startsWith("/api/image?")) return fetchImpl(input, init);
+        if (!first) return fetchImpl(input, init);
+        first = false;
+        document.body.dataset.testImage = "started";
+        const onAbort = (reject: (reason: unknown) => void) => {
+          init?.signal?.addEventListener("abort", () => {
+            document.body.dataset.testImage = "aborted";
+            reject(init.signal?.reason);
+          }, { once: true });
+        };
+        if (stalledAt === "headers") return new Promise<Response>((_resolve, reject) => onAbort(reject));
+        return new Response(new ReadableStream({ start: (controller) => onAbort((cause) => controller.error(cause)) }), {
+          headers: { "Content-Type": "image/png" },
+        });
+      };
+    }, { stalledAt });
+    const f = await fixture(page, false, { snapshot: () => ({
+      ...snapshot,
+      messages: [{ id: "photo-message", role: "user", timestamp: "2026-01-01T00:00:00Z", blocks: [{ kind: "image", text: "image/png" }] }],
+    }) });
+    let retries = 0;
+    await page.route("**/api/image?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(Object.fromEntries(query)).toEqual({ sessionId: snapshot.sessionId, messageId: "photo-message", index: "0" });
+      retries++;
+      return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVf8AAAAASUVORK5CYII=", "base64") });
+    });
+    try {
+      await open(page, f.bridge);
+      await expect(page.locator("body")).toHaveAttribute("data-test-image", "started");
+      await expect(page.getByText("加载中", { exact: true })).toBeVisible();
+      if (stalledAt === "body") await page.screenshot({ path: testInfo.outputPath("mobile-image-loading.png") });
+      await page.clock.fastForward(15_000);
+      const retry = page.getByRole("button", { name: "图片加载失败，重试", exact: true });
+      await expect(retry).toBeVisible();
+      await expect(page.locator("body")).toHaveAttribute("data-test-image", "aborted");
+      if (stalledAt === "body") await page.screenshot({ path: testInfo.outputPath("mobile-image-retry.png") });
+      await retry.click();
+      await expect(page.getByRole("button", { name: "预览 图片", exact: true })).toBeEnabled();
+      await expect(page.getByRole("img", { name: "图片", exact: true })).toBeVisible();
+      expect(retries).toBe(1);
+    } finally {
+      await f.bridge.close();
+    }
+  });
+}
+
 test("malformed key events are ignored and normal keyboard navigation still works", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -171,6 +288,7 @@ for (const failure of ["read", "end"] as const) {
     const requestId = "550e8400-e29b-41d4-a716-446655440000";
     await page.addInitScript(
       ({ snapshot, requestId, failure }) => {
+        localStorage.setItem("pi-web-locale", "en");
         const originalFetch = window.fetch;
         let injected = false;
         window.fetch = async (...args) => {
@@ -197,6 +315,7 @@ for (const failure of ["read", "end"] as const) {
       await f.sdkReady;
       const reconnected = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/events");
       await page.evaluate(() => (window as unknown as { failTestStream(): void }).failTestStream());
+      await expect(page.getByText("Connection to Pi lost. Reconnecting…")).toBeVisible();
       await expect.poll(() => f.browserEvents.length).toBe(1);
       expect(f.browserEvents[0]?.diagnostic).toMatchObject({ stage: `stream_${failure}`, requestId, route: "/api/events", connection: "disconnected" });
       await reconnected;

@@ -123,4 +123,27 @@ test("early startup failures without state/log remain diagnosable without readin
   assert.ok(source.indexOf('stage("initial-ui-ready")') < source.indexOf("await page.reload("));
   assert.ok(source.includes('waitUntil: "domcontentloaded"')); assert.ok(!source.includes("--no-sandbox"));
   assert.ok(source.includes("sandbox: true"));
+  assert.ok(source.includes("removeSmokeTempDir("));
+  assert.ok(source.includes("/api/update/cancel"));
+});
+
+test("removeSmokeTempDir retries and ignores residual EBUSY/EPERM locks so teardown never masks assertions", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-smoke-rm-"));
+  await smokeDiagnostics.removeSmokeTempDir(dir);
+  await assert.rejects(readFile(join(dir, "missing")));
+
+  let observedOptions;
+  await assert.doesNotReject(smokeDiagnostics.removeSmokeTempDir(dir, {
+    maxRetries: 5,
+    retryDelay: 10,
+    rmImpl: async (_target, options) => {
+      observedOptions = options;
+      throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+    },
+  }));
+  assert.deepEqual(observedOptions, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+
+  await assert.rejects(smokeDiagnostics.removeSmokeTempDir(dir, {
+    rmImpl: async () => { throw Object.assign(new Error("unexpected"), { code: "EINVAL" }); },
+  }), /unexpected/);
 });

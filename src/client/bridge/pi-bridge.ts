@@ -43,7 +43,7 @@ import { accessToken } from "./access-token.ts";
 import { startBridgeEventStream } from "./event-stream.ts";
 import { HttpError } from "./http-error.ts";
 import { applySessionSnapshotPatch } from "../../contracts/session-patch.ts";
-import { bridgeFetch, bridgeJson } from "../app/telemetry/telemetry-fetch.ts";
+import { bridgeFetch, bridgeJson, isBridgeTransportFailure } from "../app/telemetry/telemetry-fetch.ts";
 import { breadcrumb, ignoreError, isPageUnloading, markPageUnloading, reportError, setTelemetryState } from "../app/telemetry/telemetry.ts";
 import type { PluginManagementView, PluginToggle } from "../../contracts/plugins.ts";
 import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceInput } from "../../contracts/selection-reference.ts";
@@ -51,6 +51,8 @@ import type { SelectionRefVerifyResult, SelectionReference, SelectionReferenceIn
 /** Optimistic presentation state is deliberately not part of the wire DTO. */
 export interface ViewMessage extends WireViewMessage { localFiles?: File[] }
 export interface SessionView extends Omit<WireSessionView, "messages" | "streaming"> {
+  /** Browser-owned: this run delivered a reply and is still settling. */
+  settlingReply?: boolean;
   messages: ViewMessage[];
   streaming?: ViewMessage | null;
 }
@@ -244,8 +246,15 @@ export function usePiBridge() {
     if (!token) {
       return;
     }
-    let streamingActive = false;
+    let latestStream: ViewMessage | null = null;
     let latestSession: SessionView | null = null;
+    let awaitingReplySnapshot = false;
+    let settlingReply = false;
+    const applyStream = (message: ViewMessage | null) => {
+      if (Boolean(message) !== Boolean(latestStream)) breadcrumb(message ? "stream_start" : "stream_end");
+      latestStream = message;
+      setStreaming(message);
+    };
     let sessionEpoch = 0;
     let resyncAbort: AbortController | null = null;
     const cancelResync = () => {
@@ -253,10 +262,39 @@ export function usePiBridge() {
       resyncAbort = null;
     };
     const applySession = (next: SessionView) => {
+      const previous = latestSession;
+      const sameRun = previous?.sessionId === next.sessionId && previous.activityId === next.activityId;
+      const latestTurnMessage = (snapshot: SessionView) => {
+        for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+          const message = snapshot.messages[i];
+          if (message?.role === "assistant" || message?.role === "user" || message?.role === "tool") return message;
+        }
+        return undefined;
+      };
+      const reply = latestTurnMessage(next);
+      settlingReply = sameRun && !next.idle && !next.streaming && reply?.role === "assistant" && !reply.error
+        && (settlingReply || latestTurnMessage(previous)?.id !== reply.id)
+        && reply.blocks.some(block => block.kind === "text" && block.text.trim())
+        && !reply.blocks.some(block => block.kind === "toolCall");
       latestSession = next;
-      setSession(next);
+      setSession(settlingReply ? { ...next, settlingReply } : next);
       setTelemetryState({ sessionId: next.sessionId, idle: next.idle, model: next.model, thinkingLevel: next.thinkingLevel, messageCount: next.messages?.length ?? 0 });
-      if (next.idle || "streaming" in next) setStreaming(next.streaming ?? null);
+      if (next.idle || !sameRun || next.streaming) {
+        awaitingReplySnapshot = false;
+        applyStream(next.streaming ?? null);
+      } else if ("streaming" in next || awaitingReplySnapshot) {
+        // Older hosts can clear the stream before a replacement is present, including on reconnect.
+        const lastReplyId = (snapshot: SessionView) => {
+          for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+            const message = snapshot.messages[i];
+            if (message?.role === "assistant") return message.id;
+          }
+          return undefined;
+        };
+        awaitingReplySnapshot = Boolean(latestStream?.blocks.some(block => block.kind === "text" && block.text.trim()))
+          && lastReplyId(previous) === lastReplyId(next);
+        if (!awaitingReplySnapshot) applyStream(null);
+      }
     };
     const stopStream = startBridgeEventStream({
       connect: (signal) => bridgeFetch("/api/events", {
@@ -307,13 +345,19 @@ export function usePiBridge() {
           }
         }
         if (event.type === "stream") {
-          const active = event.message !== null;
-          // A new assistant response proves that a transient model failure
-          // is already being retried; do not keep its duplicate composer alert.
-          if (active) setError("");
-          if (active !== streamingActive) breadcrumb(active ? "stream_start" : "stream_end");
-          streamingActive = active;
-          setStreaming(event.message);
+          // Keep visible text until a snapshot can replace it. Thinking-only and
+          // tool-only frames may disappear while the turn is still running.
+          awaitingReplySnapshot = !event.message && latestSession?.idle === false
+            && Boolean(latestStream?.blocks.some(block => block.kind === "text" && block.text.trim()));
+          if (!awaitingReplySnapshot) applyStream(event.message);
+          // A new response proves a transient model failure is being retried.
+          if (event.message) {
+            if (settlingReply) {
+              settlingReply = false;
+              setSession(latestSession);
+            }
+            setError("");
+          }
         }
         if (event.type === "side_chat") {
           setSideChats((current) => ({ ...current, [event.chat.sideChatId]: event.chat }));
@@ -385,9 +429,9 @@ export function usePiBridge() {
       },
       messages: {
         invalidToken: () => t("访问令牌无效，请在 Pi 中重新输入 /web。", "Invalid access token. Run /web again in Pi."),
-        connectFailed: () => t("连接 Pi 失败", "Could not connect to Pi"),
+        connectFailed: () => t("无法连接 Pi，正在重试。", "Could not connect to Pi. Retrying…"),
         serviceStopped: () => t("Pi 网页服务已关闭，请在 Pi 中重新输入 /web。", "The Pi web service stopped. Run /web again in Pi."),
-        connectionClosed: () => t("Pi 网页连接已关闭", "The Pi web connection has closed"),
+        connectionClosed: () => t("与 Pi 的连接已中断，正在重连。", "Connection to Pi lost. Reconnecting…"),
       },
     });
     return () => {
@@ -535,7 +579,7 @@ export function usePiBridge() {
       });
       const response = uploaded.response;
       if (response.status === 404) throw new Error(t("当前 Pi 桥接服务仍是旧版。请在 Pi 中输入 /reload，再输入 /web 并打开新地址，然后重试上传。", "The Pi bridge is outdated. Run /reload, then /web in Pi, open the new address, and retry the upload."));
-      return await bridgeJson(uploaded) as AttachmentReceipt;
+      return await bridgeJson(uploaded, signal) as AttachmentReceipt;
     },
     async discardAttachment(id: string): Promise<void> {
       if (!session || connection !== "connected") return;
@@ -557,7 +601,13 @@ export function usePiBridge() {
           ...(selectionRefs?.length ? { selectionRefs } : {}),
         });
       }
-      catch (cause) { setError(cause instanceof Error ? cause.message : t("发送失败", "Send failed")); throw cause; }
+      catch (cause) {
+        setError(isBridgeTransportFailure(cause)
+          ? t("发送结果未确认，请查看会话后再决定是否重发。", "Could not confirm delivery. Check the conversation before sending again.")
+          : cause instanceof Error ? cause.message : t("发送失败", "Send failed"));
+        // Delivery may already have happened. Restore the draft, but never retry the POST here.
+        throw cause;
+      }
     },
     async prepareSelectionRef(
       pluginId: string,
@@ -584,12 +634,16 @@ export function usePiBridge() {
         ref,
       }) as Promise<SelectionRefVerifyResult>;
     },
-    async loadMessageImage(messageId: string, index: number): Promise<Blob> {
+    async loadMessageImage(messageId: string, index: number, signal: AbortSignal): Promise<Blob> {
       if (!session || connection !== "connected") throw new Error(t("Pi 会话不可用", "Pi session is unavailable"));
       const url = `/api/image?sessionId=${encodeURIComponent(session.sessionId)}&messageId=${encodeURIComponent(messageId)}&index=${index}`;
-      const result = await bridgeFetch(url, { headers: { Authorization: `Bearer ${token}` } });
-      if (!result.response.ok) await bridgeJson(result);
-      try { return await result.response.blob(); } catch (cause) { reportError(cause, { ...result.correlation, stage: "image_read" }); throw cause; }
+      const result = await bridgeFetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+      if (!result.response.ok) await bridgeJson(result, signal);
+      try { return await result.response.blob(); }
+      catch (cause) {
+        if (!signal.aborted) reportError(cause, { ...result.correlation, route: result.route, stage: "image_read" });
+        throw cause;
+      }
     },
     async stop() {
       if (!session || connection !== "connected") return;

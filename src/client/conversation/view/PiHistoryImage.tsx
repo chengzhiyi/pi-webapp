@@ -3,6 +3,8 @@ import { ImageLightbox } from "./ImageLightbox.tsx";
 import css from "./MessageImage.module.css";
 import { localize as t } from "#ui/locale/preference.ts";
 
+const IMAGE_LOAD_TIMEOUT_MS = 15_000;
+
 // Bound the image long edge without upscaling.
 function singleFit(width: number, height: number) {
   const natural = width / height;
@@ -22,7 +24,7 @@ export function PiHistoryImage({ name, messageId, index, file, tile, loadImage }
   index: number;
   file?: File;
   tile: boolean;
-  loadImage: (messageId: string, index: number) => Promise<Blob>;
+  loadImage: (messageId: string, index: number, signal: AbortSignal) => Promise<Blob>;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -32,23 +34,36 @@ export function PiHistoryImage({ name, messageId, index, file, tile, loadImage }
   const loader = useRef(loadImage);
   loader.current = loadImage;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The retry button advances the attempt to reload the same image.
   useEffect(() => {
-    let live = true;
-    let objectUrl: string | null = null;
     setUrl(null);
     setFailed(false);
     setSize(null);
+    setOpen(false);
     if (file) {
-      objectUrl = URL.createObjectURL(file);
-      setUrl(objectUrl);
-    } else {
-      void loader.current(messageId, index).then((blob) => {
-        const next = URL.createObjectURL(blob);
-        if (live) { objectUrl = next; setUrl(next); }
-        else URL.revokeObjectURL(next);
-      }).catch(() => { if (live) setFailed(true); });
+      const previewUrl = URL.createObjectURL(file);
+      setUrl(previewUrl);
+      return () => URL.revokeObjectURL(previewUrl);
     }
-    return () => { live = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    const deadline = setTimeout(() => {
+      controller.abort();
+      setFailed(true);
+    }, IMAGE_LOAD_TIMEOUT_MS);
+    void loader.current(messageId, index, controller.signal).then((blob) => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    }).finally(() => clearTimeout(deadline));
+    return () => {
+      clearTimeout(deadline);
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [file, messageId, index, attempt]);
 
   const fit = !tile && size ? singleFit(size.width, size.height) : null;

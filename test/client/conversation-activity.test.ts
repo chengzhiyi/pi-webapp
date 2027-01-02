@@ -55,8 +55,25 @@ test("derives stage details for thinking start and post-tool processing while pr
       { id: "a1", role: "assistant", timestamp: "2026-01-01", blocks: [{ kind: "toolCall", toolName: "read", toolCallId: "c1", text: "{}" }] },
     ],
   };
-  assert.equal(conversationActivityDetail(runningTool, null, false, "zh"), "正在执行 读取文件");
-  assert.equal(conversationActivityDetail(runningTool, null, false, "en"), "Running reading file");
+  assert.equal(conversationActivityDetail(runningTool, null, false, "zh"), "正在读取文件");
+  assert.equal(conversationActivityDetail(runningTool, null, false, "en"), "Reading a file");
+});
+
+test("a fast parallel tool result must not conceal a slower tool still blocking the reply", () => {
+  const assistant = { ...stream([
+    { kind: "toolCall", toolName: "workspace-lookup", toolCallId: "slow", text: "{}" },
+    { kind: "toolCall", toolName: "read", toolCallId: "fast", text: "{}" },
+    { kind: "thinking", text: "" },
+  ]), id: "a1" };
+  const result = (id: string): ViewMessage => ({ ...stream([]), id: `result-${id}`, role: "tool", toolCallId: id });
+  const busy = { ...session, idle: false, messages: [assistant] };
+  assert.equal(conversationActivityDetail(busy, null, false, "en"), "Waiting for 2 tool results");
+  // Unrelated results and notices don't settle calls. Technical extension names stay in the trajectory.
+  const pendingLookup = { ...busy, messages: [assistant, result("fast"), result("unrelated"), { ...stream([]), role: "notice" as const }] };
+  assert.equal(conversationActivityDetail(pendingLookup, null, false, "zh"), "正在等待工具结果");
+  assert.equal(conversationActivityDetail(pendingLookup, null, false, "en"), "Waiting for a tool result");
+  assert.equal(conversationActivityDetail({ ...pendingLookup, messages: [...pendingLookup.messages, result("slow")] }, null, false, "en"), "Analyzing tool output");
+  assert.equal(conversationActivityDetail({ ...pendingLookup, messages: [...pendingLookup.messages, { ...stream([]), role: "user" }] }, null, false, "en"), undefined);
 });
 
 test("live answers, reasoning, and tool calls replace the placeholder", () => {
@@ -86,6 +103,10 @@ test("completion, pause, errors, disconnection, and human-input waits do not ani
   assert.equal(conversationActivity(session, null, "connected", false), null);
   assert.equal(conversationActivity(null, null, "connected", true), null);
   assert.equal(conversationActivity({ ...session, idle: false }, null, "disconnected", true), null);
+  assert.equal(conversationActivity({ ...session, idle: false }, stream([{ kind: "text", text: "Still visible" }]), "connecting", false), "reconnecting");
+  assert.equal(conversationActivity(session, null, "connecting", false), null);
+  assert.equal(conversationActivity({ ...session, idle: false, settlingReply: true }, null, "connected", false), null);
+  assert.equal(conversationActivity({ ...session, idle: false, settlingReply: true }, null, "connected", true), "sending");
   assert.equal(conversationActivity({ ...session, idle: false }, { ...stream([]), error: "Failed" }, "connected", false), null);
   const interaction: NonNullable<SessionView["interactions"]>[number] = { requestId: "request", sessionId: session.sessionId, pluginId: "example", kind: "confirm", data: {} };
   assert.equal(conversationActivity({ ...session, idle: false, interactions: [interaction] }, null, "connected", false), null);

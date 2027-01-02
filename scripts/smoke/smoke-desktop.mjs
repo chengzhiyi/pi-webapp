@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { _electron, chromium, expect } from "@playwright/test";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { saveSmokeDiagnostics, seedSmokeLocale, waitForDesktopProcessExit } from "../desktop/desktop-smoke-diagnostics.mjs";
+import { removeSmokeTempDir, saveSmokeDiagnostics, seedSmokeLocale, waitForDesktopProcessExit } from "../desktop/desktop-smoke-diagnostics.mjs";
 import { localize as native, setDesktopLocale } from "../../desktop/src/app/locale.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -186,9 +186,19 @@ try {
   assert.equal(preview.canRestart, true, "the actual installed shell must admit preview updates");
   assert.equal(preview.requiresDesktopUpgrade, undefined);
   assert.equal(JSON.parse(await readFile(join(agentDir, "pi-web", "update-preferences.json"), "utf8")).channel, "alpha");
-  const blocked = await fetch(`${address.origin}/api/update`, { method: "POST", headers: { ...authorization, "Content-Type": "application/json" }, body: JSON.stringify({ sessionId }) });
-  assert.equal(blocked.status, 409, "an open terminal must block package restarts");
-  assert.match((await blocked.json()).error, /终端/);
+  const blocked = await fetch(`${address.origin}/api/update`, { method: "POST", signal: AbortSignal.timeout(10000),
+    headers: { ...authorization, "Content-Type": "application/json", Origin: address.origin }, body: JSON.stringify({ sessionId }) });
+  assert.equal(blocked.status, 202, "an open terminal must schedule rather than immediately restart package updates");
+  const scheduled = await blocked.json();
+  assert.equal(scheduled.accepted, true);
+  assert.equal(scheduled.status, "scheduled");
+  assert.equal(scheduled.canForce, true);
+  assert.ok(Array.isArray(scheduled.blockers) && scheduled.blockers.some(blocker => blocker?.kind === "terminal"),
+    "scheduled update blockers must report the open terminal");
+  const cancelled = await fetch(`${address.origin}/api/update/cancel`, { method: "POST", signal: AbortSignal.timeout(10000),
+    headers: { ...authorization, "Content-Type": "application/json", Origin: address.origin }, body: JSON.stringify({ sessionId, scope: "all" }) });
+  assert.equal(cancelled.status, 200, "cancelling the scheduled update must succeed cleanly");
+  assert.equal((await cancelled.json()).cancelled, true);
   assert.equal((await fetch(`${address.origin}/api/update/version`, { signal: AbortSignal.timeout(10000) })).status, 401);
   const files = await fetch(`${address.origin}/api/workspace/files/list`, { method: "POST", signal: AbortSignal.timeout(10000),
     headers: { ...authorization, "Content-Type": "application/json", Origin: address.origin },
@@ -326,6 +336,9 @@ try {
     const ownedChild = electron.process();
     await bounded(electron.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 2, checkboxChecked: false }); })).catch(() => {});
     await bounded(electron.close()).catch(() => { try { ownedChild.kill("SIGKILL"); } catch {} });
+    if (ownedChild.exitCode == null && ownedChild.signalCode == null) {
+      await bounded(new Promise(resolve => ownedChild.once("exit", resolve)), 3000).catch(() => {});
+    }
   }
   // Clean up only this test's isolated service, even when startup/UI assertions fail.
   try {
@@ -336,5 +349,5 @@ try {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   } catch { /* Already stopped. */ }
-  await rm(temporary, { recursive: true, force: true });
+  await removeSmokeTempDir(temporary);
 }

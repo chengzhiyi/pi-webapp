@@ -60,32 +60,26 @@ export function conversationActivity(
   streaming: ViewMessage | null,
   connection: ConnectionState,
   pending: boolean,
-): "sending" | "working" | null {
+): "sending" | "working" | "reconnecting" | null {
+  if (connection === "connecting" && session && (!session.idle || pending)) return "reconnecting";
   if (!conversationIsWorking(session, streaming, connection, pending)) return null;
   if (streaming?.blocks.some(block => block.kind === "toolCall" || block.text.trim())) return null;
+  if (!pending && session?.settlingReply) return null;
   return pending ? "sending" : "working";
 }
 
-function friendlyToolName(name: string | undefined, locale: "zh" | "en"): string {
-  const labels: Record<string, [string, string]> = {
-    bash: ["终端命令", "shell command"],
-    pwsh: ["终端命令", "shell command"],
-    read: ["读取文件", "reading file"],
-    write: ["写入文件", "writing file"],
-    edit: ["编辑文件", "editing file"],
-    grep: ["搜索代码", "searching files"],
-    glob: ["查找文件", "finding files"],
-  };
-  const mapped = name ? labels[name] : undefined;
-  if (mapped) return textFor(locale, mapped[0], mapped[1]);
-  return name || textFor(locale, "工具", "a tool");
+function toolActivity(name: string | undefined, locale: "zh" | "en"): string {
+  switch (name) {
+    case "bash": case "pwsh": return textFor(locale, "正在运行命令", "Running a command");
+    case "read": return textFor(locale, "正在读取文件", "Reading a file");
+    case "write": return textFor(locale, "正在写入文件", "Writing a file");
+    case "edit": return textFor(locale, "正在编辑文件", "Editing a file");
+    case "grep": case "glob": return textFor(locale, "正在搜索文件", "Searching files");
+    default: return textFor(locale, "正在等待工具结果", "Waiting for a tool result");
+  }
 }
 
-/**
- * Optional human-friendly stage label shown in AgentActivity during working gaps
- * (e.g. empty thinking start, between tool calls, or after a tool finishes).
- * Returns undefined for initial plain waiting so default "Working / 正在处理" copy stays intact.
- */
+/** Explain gaps using the current turn's committed calls and matching results, not draft tool arguments. */
 export function conversationActivityDetail(
   session: SessionView | null,
   streaming: ViewMessage | null,
@@ -97,26 +91,24 @@ export function conversationActivityDetail(
   if (lastStreamBlock?.kind === "thinking") {
     return textFor(locale, "正在思考", "Thinking");
   }
-  const messages = session.messages;
-  let lastUserIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === "user") {
-      lastUserIndex = i;
-      break;
+  const resultIds = new Set<string>();
+  let hasResults = false;
+  for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+    const message = session.messages[i]!;
+    if (message.role === "user") break;
+    if (message.role === "tool") {
+      hasResults = true;
+      if (message.toolCallId) resultIds.add(message.toolCallId);
+      continue;
     }
-  }
-  const tail = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : messages;
-  const latest = tail.at(-1);
-  if (!latest) return undefined;
-  if (latest.role === "tool") {
-    return textFor(locale, "正在分析工具结果", "Analyzing tool output");
-  }
-  if (latest.role === "assistant") {
-    const lastBlock = latest.blocks.at(-1);
-    if (lastBlock?.kind === "toolCall") {
-      const name = friendlyToolName(lastBlock.toolName, locale);
-      return textFor(locale, `正在执行 ${name}`, `Running ${name}`);
+    if (message.role !== "assistant") continue;
+    const outstanding = message.blocks.filter(block => block.kind === "toolCall"
+      && block.toolCallId && !resultIds.has(block.toolCallId));
+    if (outstanding.length > 1) {
+      return textFor(locale, `正在等待 ${outstanding.length} 个工具结果`, `Waiting for ${outstanding.length} tool results`);
     }
+    if (outstanding.length === 1) return toolActivity(outstanding[0]?.toolName, locale);
+    break;
   }
-  return undefined;
+  return hasResults ? textFor(locale, "正在分析工具结果", "Analyzing tool output") : undefined;
 }
