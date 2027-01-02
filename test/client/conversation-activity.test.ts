@@ -86,6 +86,10 @@ test("completion, pause, errors, disconnection, and human-input waits do not ani
   assert.equal(conversationActivity(session, null, "connected", false), null);
   assert.equal(conversationActivity(null, null, "connected", true), null);
   assert.equal(conversationActivity({ ...session, idle: false }, null, "disconnected", true), null);
+  assert.equal(conversationActivity({ ...session, idle: false }, stream([{ kind: "text", text: "Still visible" }]), "connecting", false), "reconnecting");
+  assert.equal(conversationActivity(session, null, "connecting", false), null);
+  assert.equal(conversationActivity({ ...session, idle: false, settlingReply: true }, null, "connected", false), null);
+  assert.equal(conversationActivity({ ...session, idle: false, settlingReply: true }, null, "connected", true), "sending");
   assert.equal(conversationActivity({ ...session, idle: false }, { ...stream([]), error: "Failed" }, "connected", false), null);
   const interaction: NonNullable<SessionView["interactions"]>[number] = { requestId: "request", sessionId: session.sessionId, pluginId: "example", kind: "confirm", data: {} };
   assert.equal(conversationActivity({ ...session, idle: false, interactions: [interaction] }, null, "connected", false), null);

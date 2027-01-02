@@ -1,5 +1,5 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type AssistantMessage } from "@earendil-works/pi-ai";
 import { displayUserMessage } from "#contracts/user-message.ts";
 import type { PluginEntry } from "@chengzhiyi/pi-web-protocol";
 import type { SessionView, SubagentNotice, ViewBlock, ViewMessage } from "#contracts/bridge-contract.ts";
@@ -175,8 +175,16 @@ export function sessionTitle(name: string | undefined, messages: ViewMessage[]):
   return sessionTitleFromPrompt(name, firstUser?.blocks.filter((block) => block.kind === "text").map((block) => block.text).join("\n"));
 }
 
-export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = [], timings?: MessageTimingTracker): SessionView {
-  const branch = ctx.sessionManager.getBranch();
+/** The SDK passes the same message object to message_end and to the session manager. */
+export function isAssistantReplyCommitted(branch: readonly SessionEntry[], reply: AssistantMessage): boolean {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry?.type === "message" && entry.message.role === "assistant") return entry.message === reply;
+  }
+  return false;
+}
+
+export function projectSession(ctx: ExtensionContext, name?: string, pluginIds: readonly string[] = [], timings?: MessageTimingTracker, branch = ctx.sessionManager.getBranch()): SessionView {
   const messages: ViewMessage[] = [];
   for (const entry of branch) {
     const message = projectEntry(entry);

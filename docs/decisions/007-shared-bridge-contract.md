@@ -48,6 +48,12 @@ bridge `protocolVersion` (used for extension reload compatibility), and plugin
 `apiVersion` remain separate concerns. No protocol-version bump is necessary for
 this ownership refactor and validation of already-declared fields.
 
+## Live assistant reply handoff
+
+`message_end` can arrive before the SDK appends the assistant entry to the active branch. The host must not use that event to clear a live reply. Full snapshots and snapshot patches replace live text and deliver its committed entry together. Snapshots taken for reconnect use the same projection rule. A tool-call reply can be committed before the overall run is idle.
+
+While connected to an older host, the browser keeps a visible live reply through an early stream clear until a replacement snapshot advances that run's transcript or the run settles. A different session or activity never inherits the old reply.
+
 ## Extension rules
 
 Add or change a wire field in the shared contract, then update its producer,
