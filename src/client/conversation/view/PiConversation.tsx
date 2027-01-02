@@ -52,6 +52,7 @@ import { localize as t, useLocale } from "#ui/locale/preference.ts";
 import { randomUUID } from "../../bridge/random-uuid.ts";
 import { useConversationScroll } from "../model/use-conversation-scroll.ts";
 import { parseModelError } from "../../bridge/model-error.ts";
+import { isBridgeTransportFailure } from "../../app/telemetry/telemetry-fetch.ts";
 import { subagentNoticeText } from "../model/subagent-notice.ts";
 import { subagentStatusText, subagentTitle } from "../model/subagent-session-labels.ts";
 import type { WorkspaceSessionView } from "../../../contracts/bridge-contract.ts";
@@ -116,7 +117,7 @@ interface Props {
   onSend: (text: string, attachments: string[], delivery?: PromptDelivery, selectionRefs?: readonly SelectionReference[]) => Promise<void>;
   onRestoreSelectionRef?: (ref: SelectionReference) => Promise<SelectionRestoreResult>;
   onUpdateQueuedPrompt: (id: string, revision: number, action: QueuedPromptAction) => Promise<void>;
-  onLoadImage: (messageId: string, index: number) => Promise<Blob>;
+  onLoadImage: (messageId: string, index: number, signal: AbortSignal) => Promise<Blob>;
   onUpload: (file: File, signal?: AbortSignal) => Promise<AttachmentReceipt>;
   onDiscardAttachment: (id: string) => Promise<void>;
   onCompact: () => Promise<void>;
@@ -714,8 +715,10 @@ function PiInputBar({ hero, projectPicker, suspended = false, floating = null, f
       if (removedKeys.current.has(key)) { void onDiscardAttachment(receipt.id).catch(() => {}); return; }
       setAttachments((current) => current.map((item) => item.key === key ? { ...item, status: "ready", receipt, error: undefined } : item));
     }).catch((cause) => {
-      if (removedKeys.current.has(key)) return;
-      const message = cause instanceof Error ? cause.message : t("上传失败", "Upload failed");
+      if (controller.signal.aborted || removedKeys.current.has(key)) return;
+      const message = isBridgeTransportFailure(cause)
+        ? t("附件上传中断。请重试上传。", "Attachment upload interrupted. Please retry the upload.")
+        : cause instanceof Error ? cause.message : t("上传失败", "Upload failed");
       setAttachmentError(message);
       setAttachments((current) => current.map((item) => item.key === key ? { ...item, status: "error", error: message } : item));
     }).finally(() => { if (uploadControllers.current.get(key) === controller) uploadControllers.current.delete(key); });
@@ -1341,7 +1344,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
     const recent = turns.slice(-20);
     if (recent.length === 0 && !activity) return <p className="pi-floating-transcript-empty">{t("还没有对话。", "No messages yet.")}</p>;
     return <div className="pi-floating-transcript">
-      {recent.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+      {recent.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
       {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
     </div>;
   };
@@ -1568,7 +1571,7 @@ export function PiConversation({ floating = null, composerFill, composerSelectio
                   {t(`显示更早的 ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} 轮对话（共剩余 ${hiddenTurnCount} 轮）`, `Show ${Math.min(TURN_WINDOW_STEP, hiddenTurnCount)} earlier turns (${hiddenTurnCount} remaining)`)}
                 </button>
               </div>}
-              {visibleTurns.map((turn) => <PiTurn turn={turn} key={toolViewTurnKey(turn, viewTools)} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
+              {visibleTurns.map((turn) => <PiTurn turn={turn} key={`${session?.sessionId}:${toolViewTurnKey(turn, viewTools)}`} results={results} model={session?.model ?? null} loadImage={onLoadImage} cwd={session?.cwd} renderPluginSlot={renderPluginSlot} renderToolView={renderToolView} viewTools={viewTools} artifactTools={artifactTools} hasTurnTailSlot={hasTurnTailSlot} running={turn === turns.at(-1) && !session?.idle || turn.messages.some((message) => message.id === "stream")} superseded={turn !== turns.at(-1)} onInspect={inspect} onRestoreSelectionRef={turnRestoreSelectionRef} onRetryTurn={retryTurn} onBranchTurn={turnBranch} onSwitchModel={switchModel} canRetryTurn={canRetryTurn} canBranchTurn={canBranchTurn} />)}
               {activity && <AgentActivity state={activity} elapsedSeconds={elapsedSeconds} detail={activityDetail} />}
             </>
           </div></div></div> : <PiTrajectory messages={liveMessages} inspectCallId={inspectCallId} renderCallAction={renderCallAction} />}</div>}
